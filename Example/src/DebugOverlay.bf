@@ -130,8 +130,8 @@ public class DebugOverlay
 		const int32 textX = panelX + 14;
 
 		int32 textY = panelY + 10;
-		DrawRectangle(panelX, panelY, panelWidth, 246, .(20, 24, 32, 205));
-		DrawRectangleLines(panelX, panelY, panelWidth, 246, .(90, 110, 140, 230));
+		DrawRectangle(panelX, panelY, panelWidth, 280, .(20, 24, 32, 205));
+		DrawRectangleLines(panelX, panelY, panelWidth, 280, .(90, 110, 140, 230));
 
 		DrawText(scope $"FPS {GetFPS()}   tick {world.TickCount}", textX, textY, fontSize, RAYWHITE);
 		textY += lineHeight;
@@ -144,7 +144,10 @@ public class DebugOverlay
 		DrawText(scope $"manifolds {world.GetManifoldCacheCount()}   contact events {world.GetContactEventCount()}   sensor events {world.GetSensorEventCount()}", textX, textY, fontSize, RAYWHITE);
 		textY += lineHeight;
 
-		DrawText(scope $"constraints {world.GetSolverConstraintCount()}   warm started {world.GetWarmStartedConstraintCount()}   colors {world.GetConstraintColorCount()}", textX, textY, fontSize, RAYWHITE);
+		DrawText(scope $"constraints {world.GetSolverConstraintCount()}   warm started {world.GetWarmStartedConstraintCount()}   rows {world.GetConstraintRowCount()}", textX, textY, fontSize, RAYWHITE);
+		textY += lineHeight;
+
+		DrawText(scope $"joints {world.GetJointCount()}   colors {world.GetConstraintColorCount()}   breaks {world.GetTotalJointBreakCount()}", textX, textY, fontSize, RAYWHITE);
 		textY += lineHeight;
 
 		if (world.WorkerCount == 0)
@@ -159,13 +162,13 @@ public class DebugOverlay
 		DrawText("state hash ", textX, textY, fontSize, RAYWHITE);
 		textY += lineHeight;
 
-		DrawText("[B] AABBs   [C] contacts   [H] HUD   [T] threads", textX, textY, fontSize, LIGHTGRAY);
+		DrawText("[B] AABBs   [C] contacts   [J] joints   [H] HUD   [T] threads", textX, textY, fontSize, LIGHTGRAY);
 		textY += lineHeight;
 
 		DrawText("[1] circle [2] box [3] capsule [4] polygon", textX, textY, fontSize, LIGHTGRAY);
 		textY += lineHeight;
 
-		DrawText("[LMB] impulse blast   [RMB] random spawn   [X] clear spawned", textX, textY, fontSize, LIGHTGRAY);
+		DrawText("[LMB] drag body / blast   [RMB] random spawn   [X] clear spawned", textX, textY, fontSize, LIGHTGRAY);
 
 		// Unused in the HUD itself, but kept so a narrow window cannot clip the
 		// controls into the scene unintentionally.

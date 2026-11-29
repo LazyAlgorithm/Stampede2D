@@ -89,6 +89,9 @@ public class PhysicsWorld
 
 	private uint64 tickCount = 0;
 
+	// Diagnostic cumulative break count (not serialized, not hashed).
+	private int totalJointBreakCount = 0;
+
 	private Stopwatch stopwatch = new .() ~ delete _;
 	private double lastStepTime = 0.0;
 
@@ -1009,6 +1012,24 @@ public class PhysicsWorld
 		}
 	}
 
+	// Copy of a joint's runtime metadata (type, flags, bodies, break thresholds,
+	// last reaction). Used by debug rendering and diagnostics.
+	public bool TryGetJointMeta(JointId id, out JointMeta meta)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				meta = .();
+				return false;
+			}
+
+			meta = joints.metas[index];
+			return true;
+		}
+	}
+
 	public bool TryGetJointReaction(JointId id, out float force, out float torque)
 	{
 		using (syncMonitor.Enter())
@@ -1412,6 +1433,14 @@ public class PhysicsWorld
 			return jointEvents.breakEvents.Count;
 	}
 
+	// Cumulative number of joints broken since the world was created. Diagnostic
+	// only (never part of the state hash); drives the HUD and the break flash.
+	public int GetTotalJointBreakCount()
+	{
+		using (syncMonitor.Enter())
+			return totalJointBreakCount;
+	}
+
 	public bool TryGetJointBreakEvent(int index, out JointBreakEvent breakEvent)
 	{
 		using (syncMonitor.Enter())
@@ -1465,6 +1494,15 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return solver.ConstraintCount;
+	}
+
+	// Total scalar constraint rows solved last tick: each contact point contributes
+	// a normal and a friction row, plus every active joint row (limit, motor,
+	// spring and point rows included).
+	public int GetConstraintRowCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.ConstraintCount * 2 + jointSolver.RowCount;
 	}
 
 	// How many contact constraints of the last Step() found their cached impulse.
@@ -2465,6 +2503,7 @@ public class PhysicsWorld
 			return;
 
 		jointEvents.SortByJointId();
+		totalJointBreakCount += jointEvents.breakEvents.Count;
 		for (int i = 0; i < jointEvents.breakEvents.Count; i++)
 		{
 			JointBreakEvent event = jointEvents.breakEvents[i];

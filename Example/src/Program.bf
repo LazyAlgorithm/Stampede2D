@@ -3,6 +3,8 @@ using System.Collections;
 using RaylibBeef;
 using Stampede2D;
 using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Joints;
 using static RaylibBeef.Raylib;
 
 namespace Example;
@@ -68,8 +70,8 @@ class Program
 				return JointGrooveRatchetBreakableTests.Run();
 		}
 
-		const int32 screenWidth = 1200;
-		const int32 screenHeight = 800;
+		const int32 screenWidth = 1500;
+		const int32 screenHeight = 900;
 		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
 
 		SetConfigFlags(.FLAG_MSAA_4X_HINT);
@@ -85,6 +87,8 @@ class Program
 		List<Visualizer> sceneVisualizers = scope .();
 		List<Visualizer> spawnedVisualizers = scope .();
 		DebugOverlay overlay = scope .(screenWidth, screenHeight);
+		JointVisualizer jointVisualizer = scope .(world, screenHeight);
+		JointId dragJoint = JointId.Invalid;
 		int32 spawnSequence = 0;
 
 		// Chain terrain: one static chain body with several shallow slopes. The
@@ -198,11 +202,13 @@ class Program
 		sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(-0.55f, 0.0f), false, false));
 		sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(0.55f, 0.0f), false, false));
 
+		BuildJointShowcase(world, sceneVisualizers, screenHeight);
+
 		world.Simulate();
 
 		while (!WindowShouldClose())
 		{
-			HandleInput(world, spawnedVisualizers, overlay, ref spawnSequence, screenHeight);
+			HandleInput(world, spawnedVisualizers, overlay, jointVisualizer, ref dragJoint, ref spawnSequence, screenHeight);
 
 			float alpha = world.Alpha;
 
@@ -214,6 +220,7 @@ class Program
 			for (Visualizer visualizer in spawnedVisualizers)
 				visualizer.Draw(alpha);
 
+			jointVisualizer.Draw(alpha);
 			overlay.Draw(world, alpha);
 
 			EndDrawing();
@@ -311,7 +318,8 @@ class Program
 		return suiteFailures == 0 ? 0 : 1;
 	}
 
-	private static void HandleInput(PhysicsWorld world, List<Visualizer> spawnedVisualizers, DebugOverlay overlay, ref int32 spawnSequence, int32 screenHeight)
+	private static void HandleInput(PhysicsWorld world, List<Visualizer> spawnedVisualizers, DebugOverlay overlay,
+		JointVisualizer jointVisualizer, ref JointId dragJoint, ref int32 spawnSequence, int32 screenHeight)
 	{
 		if (IsKeyPressed(.KEY_B))
 			overlay.ToggleAabbs();
@@ -319,6 +327,8 @@ class Program
 			overlay.ToggleContacts();
 		if (IsKeyPressed(.KEY_H))
 			overlay.ToggleHud();
+		if (IsKeyPressed(.KEY_J))
+			jointVisualizer.Toggle();
 
 		if (IsKeyPressed(.KEY_T))
 		{
@@ -340,11 +350,286 @@ class Program
 		if (IsMouseButtonPressed(.MOUSE_BUTTON_RIGHT))
 			spawnedVisualizers.Add(SpawnRandom(world, mouseWorld, screenHeight, spawnSequence++));
 
+		// Left mouse drags a dynamic body with a mouse joint; clicking empty
+		// space keeps the old radial impulse blast control.
 		if (IsMouseButtonPressed(.MOUSE_BUTTON_LEFT))
-			ApplyBlastImpulse(world, mouseWorld, 4.5f, 12.0f);
+		{
+			BodyId grabbed = FindBodyAt(world, mouseWorld);
+			if (grabbed.IsValid)
+				dragJoint = world.AddMouseJoint(grabbed, mouseWorld);
+			else
+				ApplyBlastImpulse(world, mouseWorld, 4.5f, 12.0f);
+		}
+
+		if (dragJoint.IsValid && IsMouseButtonDown(.MOUSE_BUTTON_LEFT))
+			world.SetJointTarget(dragJoint, mouseWorld);
+
+		if (dragJoint.IsValid && IsMouseButtonReleased(.MOUSE_BUTTON_LEFT))
+		{
+			world.DestroyJoint(dragJoint);
+			dragJoint = .Invalid;
+		}
 
 		if (IsKeyPressed(.KEY_X))
 			ClearVisualizers(spawnedVisualizers);
+	}
+
+	private static BodyId FindBodyAt(PhysicsWorld world, nVector2 point)
+	{
+		BodyId best = BodyId.Invalid;
+		float bestDistance = float.MaxValue;
+		int slotCount = world.GetBodySlotCount();
+		for (int slot = 0; slot < slotCount; slot++)
+		{
+			BodyId id = world.GetBodyIdAtSlot(slot);
+			if (!id.IsValid || world.IsStatic(id))
+				continue;
+
+			AABB aabb;
+			if (!world.TryGetBodyAABB(id, out aabb) || !aabb.IsValid || !aabb.Contains(point))
+				continue;
+
+			nVector2 position;
+			if (!world.TryGetPosition(id, out position))
+				continue;
+
+			float distance = (position - point).LengthSquared;
+			if (distance < bestDistance)
+			{
+				bestDistance = distance;
+				best = id;
+			}
+		}
+		return best;
+	}
+
+	// One compact island per joint type. Every demo is anchored to static posts
+	// or to the world so it keeps running inside the fixed showcase view.
+	private static void BuildJointShowcase(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		BuildRevoluteBridge(world, visualizers, screenHeight);
+		BuildRopeBridge(world, visualizers, screenHeight);
+		BuildMotorCar(world, visualizers, screenHeight);
+		BuildRagdoll(world, visualizers, screenHeight);
+		BuildPulleyCrane(world, visualizers, screenHeight);
+		BuildGearPair(world, visualizers, screenHeight);
+		BuildSpringOscillator(world, visualizers, screenHeight);
+		BuildGrooveSlider(world, visualizers, screenHeight);
+		BuildBreakableJoint(world, visualizers, screenHeight);
+	}
+
+	// Five hinged planks suspended between two posts: a revolute chain that sags
+	// under gravity while every plank stays pinned to its neighbours.
+	private static void BuildRevoluteBridge(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody postA = world.AddBody(.(0.9f, 4.8f), 1.0f, true);
+		postA.AddBoxShape(0.2f, 0.5f, 0.0f, 0.7f);
+		visualizers.Add(new Box(world, postA, 0.2f * pixelsPerMeter, 0.5f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody postB = world.AddBody(.(4.9f, 4.8f), 1.0f, true);
+		postB.AddBoxShape(0.2f, 0.5f, 0.0f, 0.7f);
+		visualizers.Add(new Box(world, postB, 0.2f * pixelsPerMeter, 0.5f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody previous = postA;
+		float previousAnchorX = 0.9f;
+		for (int plankIndex = 0; plankIndex < 5; plankIndex++)
+		{
+			float x = 1.3f + 0.8f * (float)plankIndex;
+			Rigidbody plank = world.AddBody(.(x, 4.8f), 0.8f);
+			plank.AddBoxShape(0.76f, 0.14f, 0.1f, 0.6f);
+			visualizers.Add(new Box(world, plank, 0.76f * pixelsPerMeter, 0.14f * pixelsPerMeter, BLUE, screenHeight));
+
+			world.AddRevoluteJoint(previous.id, plank.id, .(previousAnchorX, 4.8f));
+			previous = plank;
+			previousAnchorX = x + 0.4f;
+		}
+
+		world.AddRevoluteJoint(previous.id, postB.id, .(4.9f, 4.8f));
+	}
+
+	// Five planks tied end to end by rigid distance joints (the "rope") between
+	// two static posts; the chain sags into a catenary but cannot stretch.
+	private static void BuildRopeBridge(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody postA = world.AddBody(.(5.9f, 5.4f), 1.0f, true);
+		postA.AddBoxShape(0.18f, 0.45f, 0.0f, 0.7f);
+		visualizers.Add(new Box(world, postA, 0.18f * pixelsPerMeter, 0.45f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody postB = world.AddBody(.(9.2f, 5.4f), 1.0f, true);
+		postB.AddBoxShape(0.18f, 0.45f, 0.0f, 0.7f);
+		visualizers.Add(new Box(world, postB, 0.18f * pixelsPerMeter, 0.45f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody previous = postA;
+		for (int plankIndex = 0; plankIndex < 5; plankIndex++)
+		{
+			float x = 6.35f + 0.6f * (float)plankIndex;
+			Rigidbody plank = world.AddBody(.(x, 5.4f), 0.6f);
+			plank.AddBoxShape(0.56f, 0.12f, 0.1f, 0.6f);
+			visualizers.Add(new Box(world, plank, 0.56f * pixelsPerMeter, 0.12f * pixelsPerMeter, PINK, screenHeight));
+
+			float restLength = plankIndex == 0 ? 0.45f : 0.6f;
+			DistanceJointDef link = DistanceJointDef.Hard(previous.id, plank.id, .Zero, .Zero, restLength);
+			world.AddDistanceJoint(link);
+			previous = plank;
+		}
+
+		DistanceJointDef endLink = DistanceJointDef.Hard(previous.id, postB.id, .Zero, .Zero, 0.45f);
+		world.AddDistanceJoint(endLink);
+	}
+
+	// A frozen-rotation chassis on two wheel joints with suspension and motors:
+	// the car settles on the chain terrain and drives to the right.
+	private static void BuildMotorCar(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody chassis = world.AddBody(.(17.0f, 3.6f), 3.0f, false, 1.0f, true);
+		chassis.AddBoxShape(1.8f, 0.42f, 0.15f, 0.6f);
+		visualizers.Add(new Box(world, chassis, 1.8f * pixelsPerMeter, 0.42f * pixelsPerMeter, RED, screenHeight));
+
+		float[2] wheelOffsets = .(-0.65f, 0.65f);
+		for (int wheelIndex = 0; wheelIndex < 2; wheelIndex++)
+		{
+			nVector2 wheelPosition = .(17.0f + wheelOffsets[wheelIndex], 3.2f);
+			Rigidbody wheel = world.AddBody(wheelPosition, 0.7f);
+			wheel.SetCircleShape(0.34f, 0.05f, 0.95f);
+			visualizers.Add(new Circle(world, wheel, 0.34f, DARKGRAY, screenHeight));
+
+			JointId wheelJoint = world.AddWheelJoint(chassis.id, wheel.id, wheelPosition, .(0.0f, 1.0f));
+			world.SetJointSuspension(wheelJoint, 5.0f, 0.7f);
+			world.SetJointMotor(wheelJoint, true, -5.5f, 45.0f);
+		}
+	}
+
+	// A torso pinned to the world with two limited shoulders and two limited hips,
+	// so the ragdoll swings like a puppet instead of collapsing on the floor.
+	private static void BuildRagdoll(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody torso = world.AddBody(.(23.2f, 13.7f), 2.0f);
+		torso.AddBoxShape(0.8f, 1.2f, 0.1f, 0.6f);
+		visualizers.Add(new Box(world, torso, 0.8f * pixelsPerMeter, 1.2f * pixelsPerMeter, BEIGE, screenHeight));
+
+		world.AddRevoluteJoint(torso.id, .(23.2f, 14.3f));
+
+		float[2] sides = .(-1.0f, 1.0f);
+		for (int sideIndex = 0; sideIndex < 2; sideIndex++)
+		{
+			float side = sides[sideIndex];
+
+			Rigidbody arm = world.AddBody(.(23.2f + side * 0.45f, 13.25f), 0.6f);
+			arm.AddBoxShape(0.16f, 0.7f, 0.1f, 0.6f);
+			visualizers.Add(new Box(world, arm, 0.16f * pixelsPerMeter, 0.7f * pixelsPerMeter, MAROON, screenHeight));
+			JointId shoulder = world.AddRevoluteJoint(torso.id, arm.id, .(23.2f + side * 0.4f, 13.6f));
+			world.SetJointLimits(shoulder, true, -0.9f, 0.9f);
+
+			nVector2 hipPosition = .(23.2f + side * 0.15f, 12.65f);
+			Rigidbody leg = world.AddBody(hipPosition, 0.8f);
+			leg.AddBoxShape(0.18f, 0.9f, 0.1f, 0.6f);
+			visualizers.Add(new Box(world, leg, 0.18f * pixelsPerMeter, 0.9f * pixelsPerMeter, MAROON, screenHeight));
+			JointId hip = world.AddRevoluteJoint(torso.id, leg.id, .(23.2f + side * 0.15f, 13.1f));
+			world.SetJointLimits(hip, true, -0.7f, 0.7f);
+		}
+	}
+
+	// Counterweight-driven block and tackle. The ratio-2 pulley is statically
+	// balanced (2 * 2.5 kg counterweight = 5 kg load), so it simply hangs; an
+	// initial downward nudge on the counterweight hauls the load up, and linear
+	// damping brings the pair to rest before either rope reaches its ground
+	// anchor (a passed anchor would flip the rope direction and destabilize it).
+	private static void BuildPulleyCrane(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody counterweight = world.AddBody(.(27.0f, 12.3f), 2.5f);
+		counterweight.AddBoxShape(0.45f, 0.45f, 0.1f, 0.6f);
+		counterweight.linearDamping = 0.5f;
+		counterweight.velocity = .(0.0f, -0.8f);
+		visualizers.Add(new Box(world, counterweight, 0.45f * pixelsPerMeter, 0.45f * pixelsPerMeter, GOLD, screenHeight));
+
+		Rigidbody load = world.AddBody(.(29.2f, 11.5f), 5.0f);
+		load.AddBoxShape(0.8f, 0.8f, 0.1f, 0.6f);
+		load.linearDamping = 0.5f;
+		visualizers.Add(new Box(world, load, 0.8f * pixelsPerMeter, 0.8f * pixelsPerMeter, PURPLE, screenHeight));
+
+		world.AddPulleyJoint(counterweight.id, load.id,
+			.(27.0f, 14.8f), .(29.2f, 14.8f),
+			.(27.0f, 12.3f), .(29.2f, 11.5f), 2.0f);
+	}
+
+	// Two world-pinned discs coupled by a gear joint (ratio 2) and driven by a
+	// simple motor on the left disc; the right disc turns at half speed backwards.
+	private static void BuildGearPair(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		Rigidbody gearA = world.AddBody(.(25.6f, 4.2f), 1.0f, false, 0.0f);
+		gearA.SetCircleShape(0.45f, 0.2f, 0.6f);
+		visualizers.Add(new Circle(world, gearA, 0.45f, BLUE, screenHeight));
+
+		Rigidbody gearB = world.AddBody(.(27.3f, 4.2f), 1.0f, false, 0.0f);
+		gearB.SetCircleShape(0.45f, 0.2f, 0.6f);
+		visualizers.Add(new Circle(world, gearB, 0.45f, VIOLET, screenHeight));
+
+		JointId pinA = world.AddRevoluteJoint(gearA.id, .(25.6f, 4.2f));
+		JointId pinB = world.AddRevoluteJoint(gearB.id, .(27.3f, 4.2f));
+		world.AddGearJoint(pinA, pinB, 2.0f);
+		world.AddSimpleMotor(gearA.id, 2.0f, 30.0f);
+	}
+
+	// A body hanging from a fixed world anchor on a soft spring, launched sideways
+	// so it visibly oscillates in both axes.
+	private static void BuildSpringOscillator(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		Rigidbody oscillator = world.AddBody(.(24.5f, 6.0f), 1.0f);
+		oscillator.SetCircleShape(0.28f, 0.3f, 0.5f);
+		oscillator.velocity = .(1.2f, 0.0f);
+		visualizers.Add(new Circle(world, oscillator, 0.28f, GREEN, screenHeight));
+
+		world.AddSpringJoint(oscillator.id, .(24.5f, 8.4f), 1.6f, 1.4f, 0.15f);
+	}
+
+	// A knob constrained to a static rail: it slides freely along the groove and
+	// stops hard at both endpoints.
+	private static void BuildGrooveSlider(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody rail = world.AddBody(.(26.0f, 2.2f), 1.0f, true);
+		rail.AddBoxShape(3.2f, 0.1f, 0.0f, 0.7f);
+		visualizers.Add(new Box(world, rail, 3.2f * pixelsPerMeter, 0.1f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody knob = world.AddBody(.(25.0f, 2.2f), 1.0f);
+		knob.SetCircleShape(0.22f, 0.2f, 0.5f);
+		knob.velocity = .(2.2f, 0.0f);
+		visualizers.Add(new Circle(world, knob, 0.22f, ORANGE, screenHeight));
+
+		world.AddGrooveJoint(rail.id, knob.id, .(24.5f, 2.2f), .(27.5f, 2.2f), .(25.0f, 2.2f));
+	}
+
+	// A heavy weight hanging from a static post on a hard, breakable distance
+	// joint. It holds under gravity but snaps when blasted or hit; the flash is
+	// drawn by JointVisualizer and the break count climbs in the HUD.
+	private static void BuildBreakableJoint(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+
+		Rigidbody anchorPost = world.AddBody(.(29.3f, 16.6f), 1.0f, true);
+		anchorPost.AddBoxShape(0.16f, 0.16f, 0.0f, 0.6f);
+		visualizers.Add(new Box(world, anchorPost, 0.16f * pixelsPerMeter, 0.16f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+		Rigidbody weight = world.AddBody(.(29.3f, 15.0f), 2.0f);
+		weight.AddBoxShape(0.5f, 0.5f, 0.1f, 0.6f);
+		visualizers.Add(new Box(world, weight, 0.5f * pixelsPerMeter, 0.5f * pixelsPerMeter, MAROON, screenHeight));
+
+		DistanceJointDef breakable = DistanceJointDef.Hard(anchorPost.id, weight.id, .Zero, .Zero, 1.6f);
+		breakable.breakable = true;
+		breakable.breakForce = 60.0f;
+		breakable.breakTorque = float.MaxValue;
+		world.AddDistanceJoint(breakable);
 	}
 
 	private static nVector2 MouseWorldPosition(int32 screenHeight)
