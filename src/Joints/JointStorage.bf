@@ -38,12 +38,16 @@ public class JointStorage
 	public List<JointMeta> metas = new .() ~ delete _;
 	public List<DistanceJoint> distanceJoints = new .() ~ delete _;
 	public List<RevoluteJoint> revoluteJoints = new .() ~ delete _;
+	public List<PrismaticJoint> prismaticJoints = new .() ~ delete _;
+	public List<WheelJoint> wheelJoints = new .() ~ delete _;
 	public List<MouseJoint> mouseJoints = new .() ~ delete _;
 	public List<AuxJoint> auxJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
 	public List<int> freeRevoluteJoints = new .() ~ delete _;
+	public List<int> freePrismaticJoints = new .() ~ delete _;
+	public List<int> freeWheelJoints = new .() ~ delete _;
 	public List<int> freeMouseJoints = new .() ~ delete _;
 	public List<int> freeAuxJoints = new .() ~ delete _;
 
@@ -315,6 +319,195 @@ public class JointStorage
 			AttachToChain(index, bodyIndexB);
 	}
 
+	public JointId CreatePrismaticJoint(PrismaticJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreatePrismaticJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Prismatic (slider) joint. The reference angle
+	// and the axis are captured from the current body transforms; limits are
+	// normalized so lower <= upper, and the local axis is normalized with a
+	// deterministic fallback when the def carries a zero axis.
+	public void ApplyCreatePrismaticJoint(JointId id, PrismaticJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerTranslation = def.lowerTranslation;
+		float upperTranslation = def.upperTranslation;
+		if (upperTranslation < lowerTranslation)
+		{
+			float swap = lowerTranslation;
+			lowerTranslation = upperTranslation;
+			upperTranslation = swap;
+		}
+
+		nVector2 axis = def.localAxisA.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(1.0f, 0.0f);
+
+		int poolIndex = AllocatePrismaticSlot();
+		PrismaticJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.localAxisA = axis;
+		joint.referenceAngle = referenceAngle;
+		joint.lowerTranslation = lowerTranslation;
+		joint.upperTranslation = upperTranslation;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorForce = def.maxMotorForce > 0.0f ? def.maxMotorForce : 0.0f;
+		prismaticJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.enableLimit)
+			flags = flags | .EnableLimit;
+		if (def.enableMotor)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Prismatic;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateWheelJoint(WheelJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateWheelJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Wheel joint. The suspension axis is captured
+	// from body A's current transform and the spring flags follow frequency.
+	public void ApplyCreateWheelJoint(JointId id, WheelJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		nVector2 axis = def.localAxisA.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(0.0f, 1.0f);
+
+		int poolIndex = AllocateWheelSlot();
+		WheelJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.localAxisA = axis;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.dampingRatio;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		wheelJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.frequency > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.enableMotor && joint.maxMotorTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Wheel;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
 	public JointId CreateMouseJoint(MouseJointDef def)
 	{
 		JointId id = ReserveSlot();
@@ -505,6 +698,10 @@ public class JointStorage
 				freeDistanceJoints.Add(meta.poolIndex);
 			case .Revolute:
 				freeRevoluteJoints.Add(meta.poolIndex);
+			case .Prismatic:
+				freePrismaticJoints.Add(meta.poolIndex);
+			case .Wheel:
+				freeWheelJoints.Add(meta.poolIndex);
 			case .Mouse:
 				freeMouseJoints.Add(meta.poolIndex);
 			case .DampedRotarySpring:
@@ -629,10 +826,45 @@ public class JointStorage
 			return true;
 		}
 
+		if (meta.type == .Prismatic && meta.poolIndex < prismaticJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref prismaticJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorForce = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .Wheel && meta.poolIndex < wheelJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref wheelJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
 		return false;
 	}
 
-	// Queued limit setter. Revolute and rotary-limit joints consume it; the
+	// Queued limit setter. Revolute and rotary-limit joints treat the bounds as
+	// angles; a prismatic joint treats them as translations along its axis. The
 	// bodies are still woken by the command application.
 	public bool SetLimits(JointId id, bool enabled, float lower, float upper)
 	{
@@ -687,7 +919,51 @@ public class JointStorage
 			return true;
 		}
 
+		if (meta.type == .Prismatic && meta.poolIndex < prismaticJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref prismaticJoints[meta.poolIndex];
+			joint.lowerTranslation = newLower;
+			joint.upperTranslation = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
 		return false;
+	}
+
+	// Queued suspension setter for wheel joints. A frequency of zero makes the
+	// suspension rigid (the axial row becomes an equality), so the cached spring
+	// impulse is reset whenever the tune changes.
+	public bool SetSuspension(JointId id, float frequency, float dampingRatio)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Wheel || meta.poolIndex < 0 || meta.poolIndex >= wheelJoints.Count)
+			return false;
+
+		var joint = ref wheelJoints[meta.poolIndex];
+		joint.frequency = frequency > 0.0f ? frequency : 0.0f;
+		joint.dampingRatio = dampingRatio;
+		joint.springImpulse = 0.0f;
+
+		if (joint.frequency > 0.0f)
+			meta.flags = meta.flags | .UseSpring;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.UseSpring);
+
+		metas[index] = meta;
+		return true;
 	}
 
 	// Queued mouse-target setter. Moving the target also resets the accumulated
@@ -718,6 +994,34 @@ public class JointStorage
 		}
 
 		joint = revoluteJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetPrismaticJoint(JointId id, out PrismaticJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Prismatic
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= prismaticJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = prismaticJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetWheelJoint(JointId id, out WheelJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Wheel
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= wheelJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = wheelJoints[metas[index].poolIndex];
 		return true;
 	}
 
@@ -819,8 +1123,10 @@ public class JointStorage
 	public int GetBufferCapacity()
 	{
 		return metas.Capacity + distanceJoints.Capacity + revoluteJoints.Capacity
+			+ prismaticJoints.Capacity + wheelJoints.Capacity
 			+ mouseJoints.Capacity + auxJoints.Capacity + freeMetas.Capacity
 			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
+			+ freePrismaticJoints.Capacity + freeWheelJoints.Capacity
 			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
 			+ destroyScratch.Capacity;
 	}
@@ -856,6 +1162,40 @@ public class JointStorage
 
 		RevoluteJoint joint = default;
 		revoluteJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocatePrismaticSlot()
+	{
+		int poolIndex;
+		if (freePrismaticJoints.Count > 0)
+			poolIndex = freePrismaticJoints.PopBack();
+		else
+		{
+			poolIndex = prismaticJoints.Count;
+			PrismaticJoint fresh = default;
+			prismaticJoints.Add(fresh);
+		}
+
+		PrismaticJoint joint = default;
+		prismaticJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateWheelSlot()
+	{
+		int poolIndex;
+		if (freeWheelJoints.Count > 0)
+			poolIndex = freeWheelJoints.PopBack();
+		else
+		{
+			poolIndex = wheelJoints.Count;
+			WheelJoint fresh = default;
+			wheelJoints.Add(fresh);
+		}
+
+		WheelJoint joint = default;
+		wheelJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

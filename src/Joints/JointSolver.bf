@@ -42,6 +42,13 @@ public class JointSolver
 	const uint8 RoleMotor = 4;
 	const uint8 RoleSpring = 5;
 
+	// Prismatic/Wheel rows whose impulses are not angular-only. The perpendicular
+	// rows and the prismatic angular-equality row need their own roles so Publish
+	// can write each accumulator back to the matching field.
+	const uint8 RolePrismaticPerp = 6;
+	const uint8 RolePrismaticAngular = 7;
+	const uint8 RoleWheelPerp = 8;
+
 	const uint8 MouseRowX = 0;
 	const uint8 MouseRowY = 1;
 
@@ -144,6 +151,10 @@ public class JointSolver
 			AssembleDistance(jointIndex, meta, deltaTime);
 		case .Revolute:
 			AssembleRevolute(jointIndex, meta, deltaTime);
+		case .Prismatic:
+			AssemblePrismatic(jointIndex, meta, deltaTime);
+		case .Wheel:
+			AssembleWheel(jointIndex, meta, deltaTime);
 		case .Mouse:
 			AssembleMouse(jointIndex, meta, deltaTime);
 		case .DampedRotarySpring:
@@ -456,6 +467,300 @@ public class JointSolver
 			joint.upperImpulse = 0.0f;
 		}
 
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f;
+		if (useMotor && angularMass > Epsilon)
+		{
+			float maxImpulse = joint.maxMotorTorque * deltaTime;
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.bias = -joint.motorSpeed;
+			row.lowerImpulse = -maxImpulse;
+			row.upperImpulse = maxImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+			AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+		}
+		else
+			joint.motorImpulse = 0.0f;
+	}
+
+	// Prismatic assembly: one perpendicular row keeps the anchors on the axis,
+	// one angular row holds the relative angle, an optional active-set limit row
+	// clamps the translation, and an optional motor row drives the translation
+	// capped by maxMotorForce * dt. The slider axis is a body-A-local direction
+	// rotated into the world, so a rotating body A carries its axis with it.
+	private void AssemblePrismatic(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.prismaticJoints.Count)
+			return;
+
+		var joint = ref joints.prismaticJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.perpImpulse = 0.0f;
+			joint.angularImpulse = 0.0f;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		nVector2 d = worldB - worldA;
+
+		nVector2 axis = joint.localAxisA.Rotate(rotationA);
+		nVector2 perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		// Perpendicular row: the anchors may not separate across the axis.
+		float s1 = nVector2.Cross(d + rA, perp);
+		float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+		float perpInverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+		if (perpInverseK > Epsilon)
+		{
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -perp;
+			row.linearB = perp;
+			row.angularA = -s1;
+			row.angularB = s2;
+			row.effectiveMass = 1.0f / perpInverseK;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.perpImpulse;
+			AddRow(row, jointIndex, RolePrismaticPerp, 0.0f, true);
+		}
+		else
+			joint.perpImpulse = 0.0f;
+
+		// Angular row: the relative angle is held at referenceAngle. A world
+		// anchored slider instead holds body A's absolute rotation.
+		float angularMass = invInertiaA + invInertiaB;
+		if (angularMass > Epsilon)
+		{
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.angularImpulse;
+			AddRow(row, jointIndex, RolePrismaticAngular, joint.referenceAngle, true);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+
+		// Axial jacobian shared by the limit and motor rows.
+		float a1 = nVector2.Cross(d + rA, axis);
+		float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+
+		float translation = nVector2.Dot(axis, d);
+		bool useLimit = meta.flags.HasFlag(.EnableLimit);
+
+		if (useLimit && axialInverseK > Epsilon)
+		{
+			float slop = PhysicsSettings.JointLinearSlop;
+			bool isLower = translation <= joint.lowerTranslation + slop;
+			bool isUpper = !isLower && translation >= joint.upperTranslation - slop;
+
+			if (isLower || isUpper)
+			{
+				float target = isLower ? joint.lowerTranslation : joint.upperTranslation;
+				ConstraintRow row = .();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = -axis;
+				row.linearB = axis;
+				row.angularA = -a1;
+				row.angularB = a2;
+				row.effectiveMass = 1.0f / axialInverseK;
+				row.lowerImpulse = isLower ? 0.0f : -float.MaxValue;
+				row.upperImpulse = isLower ? float.MaxValue : 0.0f;
+
+				float accumulated = isLower ? joint.lowerImpulse : joint.upperImpulse;
+				row.accumulatedImpulse = Math.Clamp(accumulated, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, isLower ? RoleLimitLower : RoleLimitUpper, target, true);
+			}
+			else
+			{
+				joint.lowerImpulse = 0.0f;
+				joint.upperImpulse = 0.0f;
+			}
+		}
+		else
+		{
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+		}
+
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorForce > 0.0f;
+		if (useMotor && axialInverseK > Epsilon)
+		{
+			float maxImpulse = joint.maxMotorForce * deltaTime;
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -axis;
+			row.linearB = axis;
+			row.angularA = -a1;
+			row.angularB = a2;
+			row.effectiveMass = 1.0f / axialInverseK;
+			row.bias = -joint.motorSpeed;
+			row.lowerImpulse = -maxImpulse;
+			row.upperImpulse = maxImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+			AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+		}
+		else
+			joint.motorImpulse = 0.0f;
+	}
+
+	// Wheel assembly: one perpendicular row locks the wheel to its axle, one soft
+	// spring row along the axis is the suspension (rest translation 0), and one
+	// motor row drives the relative angular velocity capped by maxMotorTorque *
+	// dt. A zero suspension frequency turns the axial row into a rigid equality.
+	private void AssembleWheel(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.wheelJoints.Count)
+			return;
+
+		var joint = ref joints.wheelJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.perpImpulse = 0.0f;
+			joint.springImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		nVector2 d = worldB - worldA;
+
+		nVector2 axis = joint.localAxisA.Rotate(rotationA);
+		nVector2 perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		// Perpendicular row: the wheel may not leave its axle sideways.
+		float sAy = nVector2.Cross(d + rA, perp);
+		float sBy = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+		float perpInverseK = invMassA + invMassB + invInertiaA * sAy * sAy + invInertiaB * sBy * sBy;
+		if (perpInverseK > Epsilon)
+		{
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -perp;
+			row.linearB = perp;
+			row.angularA = -sAy;
+			row.angularB = sBy;
+			row.effectiveMass = 1.0f / perpInverseK;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.perpImpulse;
+			AddRow(row, jointIndex, RoleWheelPerp, 0.0f, true);
+		}
+		else
+			joint.perpImpulse = 0.0f;
+
+		// Suspension row along the axle. The measured error is the current
+		// anchor separation projected onto the axis, so the rest position is
+		// anchor coincidence.
+		float sAx = nVector2.Cross(d + rA, axis);
+		float sBx = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float springInverseK = invMassA + invMassB + invInertiaA * sAx * sAx + invInertiaB * sBx * sBx;
+
+		if (springInverseK > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			bool soft = joint.frequency > 0.0f;
+			if (soft)
+			{
+				ComputeSoftRow(deltaTime, springInverseK, joint.frequency, joint.dampingRatio, nVector2.Dot(axis, d), out gamma, out bias);
+				springInverseK += gamma;
+			}
+
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -axis;
+			row.linearB = axis;
+			row.angularA = -sAx;
+			row.angularB = sBx;
+			row.effectiveMass = 1.0f / springInverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.springImpulse;
+			AddRow(row, jointIndex, RoleSpring, 0.0f, !soft);
+		}
+		else
+			joint.springImpulse = 0.0f;
+
+		// Motor row: relative angular velocity driven to motorSpeed.
+		float angularMass = invInertiaA + invInertiaB;
 		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f;
 		if (useMotor && angularMass > Epsilon)
 		{
@@ -804,6 +1109,24 @@ public class JointSolver
 				continue;
 			}
 
+			if (meta.type == .Prismatic)
+			{
+				// One combined correction per joint, triggered by its first row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolvePrismaticPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Wheel)
+			{
+				// One correction per joint, triggered by its perpendicular row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveWheelPosition(storage, meta);
+				continue;
+			}
+
 			if (meta.type != .Distance)
 				continue;
 
@@ -883,6 +1206,288 @@ public class JointSolver
 					storage.positions[indexB] = positionB - axis * (correction * invMassB);
 				if (invInertiaB != 0.0f)
 					storage.rotations[indexB] = rotationB - angularB * correction * invInertiaB;
+			}
+		}
+	}
+
+	// NGS position correction for a Prismatic joint: remove the perpendicular
+	// separation, restore the relative angle to referenceAngle, then clamp the
+	// translation to the limit range. All three use the same row jacobians as the
+	// velocity pass so the correction converges at the usual NGS rate.
+	private void SolvePrismaticPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.prismaticJoints.Count)
+			return;
+
+		var joint = ref joints.prismaticJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		// --- Perpendicular separation ---
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		nVector2 d = worldB - worldA;
+		nVector2 axis = joint.localAxisA.Rotate(rotationA);
+		nVector2 perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float perpError = nVector2.Dot(perp, d);
+		if (Math.Abs(perpError) > slop)
+		{
+			float s1 = nVector2.Cross(d + rA, perp);
+			float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+			if (inverseK > Epsilon)
+			{
+				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
+				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float correction = limited / inverseK;
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA + perp * (correction * invMassA);
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB - perp * (correction * invMassB);
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+				}
+			}
+		}
+
+		// --- Relative angle equality ---
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float angle = hasBodyB
+			? currentRotationB - currentRotationA - joint.referenceAngle
+			: currentRotationA - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle > angularSlop)
+			positionDelta = -(angle - angularSlop) * JointPositionRecovery;
+		else if (angle < -angularSlop)
+			positionDelta = -(angle + angularSlop) * JointPositionRecovery;
+		else
+			positionDelta = 0.0f;
+
+		if (positionDelta != 0.0f)
+		{
+			positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+			if (hasBodyB)
+			{
+				float angularMass = invInertiaA + invInertiaB;
+				if (angularMass > Epsilon)
+				{
+					float lambda = positionDelta / angularMass;
+					if (invInertiaA != 0.0f)
+						storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+				}
+			}
+			else if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = currentRotationA + positionDelta;
+		}
+
+		// --- Translation limits ---
+		if (!meta.flags.HasFlag(.EnableLimit))
+			return;
+
+		positionA = storage.positions[indexA];
+		rotationA = storage.rotations[indexA];
+		worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		rA = worldA - positionA;
+		rB = hasBodyB ? worldB - positionB : .Zero;
+		d = worldB - worldA;
+		axis = joint.localAxisA.Rotate(rotationA);
+
+		float translation = nVector2.Dot(axis, d);
+		float target;
+		if (translation > joint.upperTranslation + slop)
+			target = joint.upperTranslation;
+		else if (translation < joint.lowerTranslation - slop)
+			target = joint.lowerTranslation;
+		else
+			return;
+
+		float error = translation - target;
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float a1 = nVector2.Cross(d + rA, axis);
+		float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+		if (axialInverseK <= Epsilon)
+			return;
+
+		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float axialCorrection = limited / axialInverseK;
+
+		if (invMassA != 0.0f)
+			storage.positions[indexA] = positionA + axis * (axialCorrection * invMassA);
+		if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = rotationA + a1 * axialCorrection * invInertiaA;
+		if (hasBodyB)
+		{
+			if (invMassB != 0.0f)
+				storage.positions[indexB] = positionB - axis * (axialCorrection * invMassB);
+			if (invInertiaB != 0.0f)
+				storage.rotations[indexB] = rotationB - a2 * axialCorrection * invInertiaB;
+		}
+	}
+
+	// NGS position correction for a Wheel joint: the soft suspension is
+	// velocity-only, so only the perpendicular lock is corrected; a rigid
+	// suspension (frequency 0) also removes the axial separation.
+	private void SolveWheelPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.wheelJoints.Count)
+			return;
+
+		var joint = ref joints.wheelJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		nVector2 d = worldB - worldA;
+		nVector2 axis = joint.localAxisA.Rotate(rotationA);
+		nVector2 perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float slop = PhysicsSettings.JointLinearSlop;
+		float perpError = nVector2.Dot(perp, d);
+		if (Math.Abs(perpError) > slop)
+		{
+			float s1 = nVector2.Cross(d + rA, perp);
+			float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+			if (inverseK > Epsilon)
+			{
+				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
+				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float correction = limited / inverseK;
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA + perp * (correction * invMassA);
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB - perp * (correction * invMassB);
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+				}
+			}
+		}
+
+		// A rigid suspension (frequency 0) also closes the axial separation.
+		if (joint.frequency <= 0.0f)
+		{
+			positionA = storage.positions[indexA];
+			rotationA = storage.rotations[indexA];
+			worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+			if (hasBodyB)
+			{
+				positionB = storage.positions[indexB];
+				rotationB = storage.rotations[indexB];
+				worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+			}
+			else
+				worldB = joint.worldAnchorB;
+
+			rA = worldA - positionA;
+			rB = hasBodyB ? worldB - positionB : .Zero;
+			d = worldB - worldA;
+			axis = joint.localAxisA.Rotate(rotationA);
+
+			float axialError = nVector2.Dot(axis, d);
+			if (Math.Abs(axialError) > slop)
+			{
+				float a1 = nVector2.Cross(d + rA, axis);
+				float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+				float inverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+				if (inverseK > Epsilon)
+				{
+					float corrected = axialError > 0.0f ? axialError - slop : axialError + slop;
+					float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+					float correction = limited / inverseK;
+
+					if (invMassA != 0.0f)
+						storage.positions[indexA] = positionA + axis * (correction * invMassA);
+					if (invInertiaA != 0.0f)
+						storage.rotations[indexA] = rotationA + a1 * correction * invInertiaA;
+					if (hasBodyB)
+					{
+						if (invMassB != 0.0f)
+							storage.positions[indexB] = positionB - axis * (correction * invMassB);
+						if (invInertiaB != 0.0f)
+							storage.rotations[indexB] = rotationB - a2 * correction * invInertiaB;
+					}
+				}
 			}
 		}
 	}
@@ -1133,6 +1738,92 @@ public class JointSolver
 					force = 0.0f;
 					torque = 0.0f;
 				}
+			}
+			else if (meta.type == .Prismatic && meta.poolIndex >= 0 && meta.poolIndex < joints.prismaticJoints.Count)
+			{
+				var joint = ref joints.prismaticJoints[meta.poolIndex];
+				float perpImpulse = 0.0f;
+				float angularImpulse = 0.0f;
+				float lowerImpulse = 0.0f;
+				float upperImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePrismaticPerp:
+							perpImpulse = accumulated;
+						case RolePrismaticAngular:
+							angularImpulse = accumulated;
+						case RoleLimitLower:
+							lowerImpulse = accumulated;
+						case RoleLimitUpper:
+							upperImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.perpImpulse = perpImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.lowerImpulse = lowerImpulse;
+				joint.upperImpulse = upperImpulse;
+				joint.motorImpulse = motorImpulse;
+
+				float axialImpulse = Math.Abs(lowerImpulse) + Math.Abs(upperImpulse) + Math.Abs(motorImpulse);
+				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + axialImpulse * axialImpulse);
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Wheel && meta.poolIndex >= 0 && meta.poolIndex < joints.wheelJoints.Count)
+			{
+				var joint = ref joints.wheelJoints[meta.poolIndex];
+				float perpImpulse = 0.0f;
+				float springImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RoleWheelPerp:
+							perpImpulse = accumulated;
+						case RoleSpring:
+							springImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.perpImpulse = perpImpulse;
+				joint.springImpulse = springImpulse;
+				joint.motorImpulse = motorImpulse;
+				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + springImpulse * springImpulse);
+				joint.reactionTorqueImpulse = Math.Abs(motorImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
 			}
 			else if (meta.type == .Mouse && meta.poolIndex >= 0 && meta.poolIndex < joints.mouseJoints.Count)
 			{

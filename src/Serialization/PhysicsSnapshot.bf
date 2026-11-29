@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 7;
+	public const uint32 FormatVersion = 8;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -167,8 +167,9 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
-		// Joint section (v7): metadata, the Distance/Revolute/Mouse/Aux typed pools
-		// (including accumulated warm-start impulses) and every free list.
+		// Joint section (v8): metadata, the Distance/Revolute/Prismatic/Wheel/Mouse/
+		// Aux typed pools (including accumulated warm-start impulses) and every
+		// free list.
 		writer.WriteI32(joints.metas.Count);
 		for (int i = 0; i < joints.metas.Count; i++)
 		{
@@ -228,6 +229,47 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.reactionTorqueImpulse);
 		}
 
+		writer.WriteI32(joints.prismaticJoints.Count);
+		for (int i = 0; i < joints.prismaticJoints.Count; i++)
+		{
+			var joint = ref joints.prismaticJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteVector(joint.localAxisA);
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.lowerTranslation);
+			writer.WriteFloat(joint.upperTranslation);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorForce);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.lowerImpulse);
+			writer.WriteFloat(joint.upperImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.wheelJoints.Count);
+		for (int i = 0; i < joints.wheelJoints.Count; i++)
+		{
+			var joint = ref joints.wheelJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteVector(joint.localAxisA);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorTorque);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.springImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
 		writer.WriteI32(joints.mouseJoints.Count);
 		for (int i = 0; i < joints.mouseJoints.Count; i++)
 		{
@@ -263,6 +305,8 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(joints.freeMetas);
 		writer.WriteI32List(joints.freeDistanceJoints);
 		writer.WriteI32List(joints.freeRevoluteJoints);
+		writer.WriteI32List(joints.freePrismaticJoints);
+		writer.WriteI32List(joints.freeWheelJoints);
 		writer.WriteI32List(joints.freeMouseJoints);
 		writer.WriteI32List(joints.freeAuxJoints);
 
@@ -877,6 +921,146 @@ public static class PhysicsSnapshot
 			joints.revoluteJoints[i] = joint;
 		}
 
+		int prismaticCount;
+		if (!reader.ReadI32(out prismaticCount) || prismaticCount < 0)
+			return false;
+		joints.prismaticJoints.Resize(prismaticCount);
+		for (int i = 0; i < prismaticCount; i++)
+		{
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			nVector2 localAxisA;
+			float referenceAngle;
+			float lowerTranslation;
+			float upperTranslation;
+			float motorSpeed;
+			float maxMotorForce;
+			float perpImpulse;
+			float angularImpulse;
+			float lowerImpulse;
+			float upperImpulse;
+			float motorImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAxisA))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out lowerTranslation))
+				return false;
+			if (!reader.ReadFloat(out upperTranslation))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorForce))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out lowerImpulse))
+				return false;
+			if (!reader.ReadFloat(out upperImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			PrismaticJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.localAxisA = localAxisA;
+			joint.referenceAngle = referenceAngle;
+			joint.lowerTranslation = lowerTranslation;
+			joint.upperTranslation = upperTranslation;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorForce = maxMotorForce;
+			joint.perpImpulse = perpImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.lowerImpulse = lowerImpulse;
+			joint.upperImpulse = upperImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.prismaticJoints[i] = joint;
+		}
+
+		int wheelCount;
+		if (!reader.ReadI32(out wheelCount) || wheelCount < 0)
+			return false;
+		joints.wheelJoints.Resize(wheelCount);
+		for (int i = 0; i < wheelCount; i++)
+		{
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			nVector2 localAxisA;
+			float frequency;
+			float dampingRatio;
+			float motorSpeed;
+			float maxMotorTorque;
+			float perpImpulse;
+			float springImpulse;
+			float motorImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAxisA))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorTorque))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out springImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			WheelJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.localAxisA = localAxisA;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorTorque = maxMotorTorque;
+			joint.perpImpulse = perpImpulse;
+			joint.springImpulse = springImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.wheelJoints[i] = joint;
+		}
+
 		int mouseCount;
 		if (!reader.ReadI32(out mouseCount) || mouseCount < 0)
 			return false;
@@ -986,6 +1170,10 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeRevoluteJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freePrismaticJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeWheelJoints))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeMouseJoints))
 			return false;

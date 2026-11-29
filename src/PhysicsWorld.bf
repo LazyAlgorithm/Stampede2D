@@ -477,6 +477,64 @@ public class PhysicsWorld
 		}
 	}
 
+	// Prismatic (slider) joint from a fully authored definition.
+	public JointId AddPrismaticJoint(PrismaticJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreatePrismaticJoint(def);
+	}
+
+	// Slider whose two body-local anchors share one world anchor and whose axis
+	// is given in world space; the axis is converted into body A's local frame.
+	public JointId AddPrismaticJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
+			def.collideConnected = collideConnected;
+			return joints.CreatePrismaticJoint(def);
+		}
+	}
+
+	// Slider pinned to a fixed world anchor.
+	public JointId AddPrismaticJoint(BodyId bodyA, nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		using (syncMonitor.Enter())
+		{
+			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
+			return joints.CreatePrismaticJoint(def);
+		}
+	}
+
+	// Wheel joint from a fully authored definition.
+	public JointId AddWheelJoint(WheelJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateWheelJoint(def);
+	}
+
+	// Wheel joint whose anchors share one world anchor and whose suspension axis
+	// is given in world space.
+	public JointId AddWheelJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
+			def.collideConnected = collideConnected;
+			return joints.CreateWheelJoint(def);
+		}
+	}
+
+	// Wheel joint between body A and a fixed world anchor.
+	public JointId AddWheelJoint(BodyId bodyA, nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		using (syncMonitor.Enter())
+		{
+			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
+			return joints.CreateWheelJoint(def);
+		}
+	}
+
 	// Mouse (drag) joint from a fully authored definition.
 	public JointId AddMouseJoint(MouseJointDef def)
 	{
@@ -655,6 +713,13 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetJointLimits(id, enabled, lower, upper));
 	}
 
+	// Queued wheel-suspension tune; frequency 0 makes the suspension rigid.
+	public void SetJointSuspension(JointId id, float frequency, float dampingRatio)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointSuspension(id, frequency, dampingRatio));
+	}
+
 	public void WakeJoint(JointId id)
 	{
 		using (syncMonitor.Enter())
@@ -731,6 +796,18 @@ public class PhysicsWorld
 			return joints.TryGetRevoluteJoint(id, out joint);
 	}
 
+	public bool TryGetPrismaticJoint(JointId id, out PrismaticJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetPrismaticJoint(id, out joint);
+	}
+
+	public bool TryGetWheelJoint(JointId id, out WheelJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetWheelJoint(id, out joint);
+	}
+
 	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
 	{
 		using (syncMonitor.Enter())
@@ -777,7 +854,34 @@ public class PhysicsWorld
 		}
 	}
 
-	// Relative angular velocity of a revolute joint (radians/second).
+	// Joint translation along the slider/suspension axis (metres). A prismatic
+	// joint reports its slider position; a wheel joint reports its suspension
+	// compression (rest = 0).
+	public bool GetJointTranslation(JointId id, out float translation)
+	{
+		translation = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+
+			int indexA;
+			int indexB;
+			nVector2 worldA;
+			nVector2 worldB;
+			nVector2 axis;
+			if (!TryGetJointSliderFrame(joints.metas[index], out indexA, out indexB, out worldA, out worldB, out axis))
+				return false;
+
+			translation = nVector2.Dot(axis, worldB - worldA);
+			return true;
+		}
+	}
+
+	// Relative speed of a joint. Angular joints (Revolute and the angular-only
+	// auxiliary types) report radians/second; Prismatic and Wheel joints report
+	// the linear speed along their axis (metres/second).
 	public bool GetJointSpeed(JointId id, out float speed)
 	{
 		speed = 0.0f;
@@ -787,23 +891,97 @@ public class PhysicsWorld
 			if (!joints.TryGetMeta(id, out index))
 				return false;
 			JointMeta meta = joints.metas[index];
+
+			if (meta.type == .Prismatic || meta.type == .Wheel)
+			{
+				int indexA;
+				int indexB;
+				nVector2 worldA;
+				nVector2 worldB;
+				nVector2 axis;
+				if (!TryGetJointSliderFrame(meta, out indexA, out indexB, out worldA, out worldB, out axis))
+					return false;
+
+				nVector2 positionA = storage.positions[indexA];
+				nVector2 rA = worldA - positionA;
+				nVector2 d = worldB - worldA;
+				float a1 = nVector2.Cross(d + rA, axis);
+				float a2 = 0.0f;
+				float relative = -nVector2.Dot(axis, storage.velocities[indexA]) - a1 * storage.angularVelocities[indexA];
+				if (indexB >= 0)
+				{
+					nVector2 rB = worldB - storage.positions[indexB];
+					a2 = nVector2.Cross(rB, axis);
+					relative += nVector2.Dot(axis, storage.velocities[indexB]) + a2 * storage.angularVelocities[indexB];
+				}
+				speed = relative;
+				return true;
+			}
+
 			if (meta.type != .Revolute
 				&& meta.type != .DampedRotarySpring
 				&& meta.type != .RotaryLimit
 				&& meta.type != .SimpleMotor)
 				return false;
 
-			int indexA;
-			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			int bodyIndexA;
+			if (!storage.TryGetIndex(meta.bodyA, out bodyIndexA))
 				return false;
 
-			int indexB;
-			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
-				speed = storage.angularVelocities[indexB] - storage.angularVelocities[indexA];
+			int bodyIndexB;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndexB))
+				speed = storage.angularVelocities[bodyIndexB] - storage.angularVelocities[bodyIndexA];
 			else
-				speed = storage.angularVelocities[indexA];
+				speed = storage.angularVelocities[bodyIndexA];
 			return true;
 		}
+	}
+
+	// World-space anchors and body-A-local axis of a Prismatic or Wheel joint.
+	// Used by GetJointTranslation/GetJointSpeed and the debug drawing helpers.
+	private bool TryGetJointSliderFrame(JointMeta meta, out int indexA, out int indexB, out nVector2 worldA, out nVector2 worldB, out nVector2 axis)
+	{
+		indexA = -1;
+		indexB = -1;
+		worldA = .Zero;
+		worldB = .Zero;
+		axis = .Zero;
+
+		nVector2 localAnchorA;
+		nVector2 localAnchorB;
+		nVector2 worldAnchorB;
+		nVector2 localAxisA;
+		if (meta.type == .Prismatic && meta.poolIndex >= 0 && meta.poolIndex < joints.prismaticJoints.Count)
+		{
+			PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
+			localAnchorA = joint.localAnchorA;
+			localAnchorB = joint.localAnchorB;
+			worldAnchorB = joint.worldAnchorB;
+			localAxisA = joint.localAxisA;
+		}
+		else if (meta.type == .Wheel && meta.poolIndex >= 0 && meta.poolIndex < joints.wheelJoints.Count)
+		{
+			WheelJoint joint = joints.wheelJoints[meta.poolIndex];
+			localAnchorA = joint.localAnchorA;
+			localAnchorB = joint.localAnchorB;
+			worldAnchorB = joint.worldAnchorB;
+			localAxisA = joint.localAxisA;
+		}
+		else
+			return false;
+
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		float rotationA = storage.rotations[indexA];
+		worldA = storage.positions[indexA] + localAnchorA.Rotate(rotationA);
+		if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
+			worldB = storage.positions[indexB] + localAnchorB.Rotate(storage.rotations[indexB]);
+		else
+			worldB = worldAnchorB;
+
+		axis = localAxisA.Rotate(rotationA);
+		return true;
 	}
 
 	// Current world-space anchors of a joint (for debug drawing/tests).
@@ -835,6 +1013,20 @@ public class PhysicsWorld
 			else if (meta.type == .Revolute && meta.poolIndex < joints.revoluteJoints.Count)
 			{
 				RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Prismatic && meta.poolIndex < joints.prismaticJoints.Count)
+			{
+				PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Wheel && meta.poolIndex < joints.wheelJoints.Count)
+			{
+				WheelJoint joint = joints.wheelJoints[meta.poolIndex];
 				localAnchorA = joint.localAnchorA;
 				localAnchorB = joint.localAnchorB;
 				worldAnchorB = joint.worldAnchorB;
@@ -2132,6 +2324,10 @@ public class PhysicsWorld
 			joints.ApplyCreateJoint(command.joint, command.jointDef);
 		case .CreateRevoluteJoint:
 			joints.ApplyCreateRevoluteJoint(command.joint, command.revoluteDef);
+		case .CreatePrismaticJoint:
+			joints.ApplyCreatePrismaticJoint(command.joint, command.prismaticDef);
+		case .CreateWheelJoint:
+			joints.ApplyCreateWheelJoint(command.joint, command.wheelDef);
 		case .CreateMouseJoint:
 			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
 		case .CreateDampedRotarySpring:
@@ -2155,6 +2351,9 @@ public class PhysicsWorld
 		case .SetJointLimits:
 			WakeJointBodies(command.joint);
 			joints.SetLimits(command.joint, command.boolValue, command.scalar, command.scalar2);
+		case .SetJointSuspension:
+			WakeJointBodies(command.joint);
+			joints.SetSuspension(command.joint, command.scalar, command.scalar2);
 		case .SetJointTarget:
 			WakeJointBodies(command.joint);
 			joints.SetTarget(command.joint, command.vector);

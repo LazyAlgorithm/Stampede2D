@@ -307,6 +307,38 @@ public struct Rigidbody
 		return JointId.Invalid;
 	}
 
+	// Slider between this body and another, sharing one world anchor.
+	public JointId AddPrismaticJoint(Rigidbody other, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddPrismaticJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Slider pinned to a fixed world anchor.
+	public JointId AddPrismaticJointToWorld(nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		if (world != null)
+			return world.AddPrismaticJoint(id, worldAnchor, worldAxis);
+		return JointId.Invalid;
+	}
+
+	// Wheel joint between this body (chassis) and a wheel body.
+	public JointId AddWheelJoint(Rigidbody other, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddWheelJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Wheel joint between this body and a fixed world anchor.
+	public JointId AddWheelJointToWorld(nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		if (world != null)
+			return world.AddWheelJoint(id, worldAnchor, worldAxis);
+		return JointId.Invalid;
+	}
+
 	// Drag joint pulling this body towards a world target.
 	public JointId AddMouseJoint(nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{

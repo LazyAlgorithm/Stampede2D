@@ -44,7 +44,10 @@ public enum PhysicsCommandType : uint8
 	CreateMouseJoint,
 	CreateDampedRotarySpring,
 	CreateRotaryLimit,
-	CreateSimpleMotor
+	CreateSimpleMotor,
+	CreatePrismaticJoint,
+	CreateWheelJoint,
+	SetJointSuspension
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -73,6 +76,8 @@ public struct PhysicsCommand
 	// angular-only types share the compact AuxJointDef payload.
 	public DistanceJointDef jointDef;
 	public RevoluteJointDef revoluteDef;
+	public PrismaticJointDef prismaticDef;
+	public WheelJointDef wheelDef;
 	public MouseJointDef mouseDef;
 	public AuxJointDef auxDef;
 
@@ -356,6 +361,41 @@ public struct PhysicsCommand
 		command.type = .CreateSimpleMotor;
 		command.joint = id;
 		command.auxDef = AuxJointDef.FromSimpleMotor(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreatePrismaticJoint(PrismaticJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreatePrismaticJoint;
+		command.joint = id;
+		command.prismaticDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateWheelJoint(WheelJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateWheelJoint;
+		command.joint = id;
+		command.wheelDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Wheel suspension tune. frequency 0 makes the suspension rigid.
+	public static PhysicsCommand SetJointSuspension(JointId joint, float frequency, float dampingRatio, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointSuspension;
+		command.joint = joint;
+		command.scalar = frequency;
+		command.scalar2 = dampingRatio;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

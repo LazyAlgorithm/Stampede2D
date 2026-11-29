@@ -308,6 +308,173 @@ public struct SimpleMotorDef
 	}
 }
 
+// Authoring data for a Prismatic (slider) joint. The anchors are kept on the
+// axis, the relative angle is held at referenceAngle, and the translation along
+// the axis may be limited and/or driven by a motor. localAxisA is a direction in
+// body A's local space; FromWorldAnchor() converts a world axis into it.
+public struct PrismaticJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public nVector2 localAxisA;        // Unit slider axis in body A local space
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public bool enableLimit;
+	public float lowerTranslation;     // Lower limit along the axis (m)
+	public float upperTranslation;     // Upper limit along the axis (m)
+
+	public bool enableMotor;
+	public float motorSpeed;           // Target axial speed (m/s)
+	public float maxMotorForce;        // Axial force cap (N)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static PrismaticJointDef Default()
+	{
+		PrismaticJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localAxisA = .(1.0f, 0.0f);
+		def.captureReferenceAngle = true;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor and a world-space axis into the
+	// body-local form. A missing (invalid/stale) body B turns the joint into a
+	// slider anchored to the fixed point worldAnchorB.
+	public static PrismaticJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		PrismaticJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		nVector2 axis = worldAxis.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(1.0f, 0.0f);
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localAxisA = axis.InvRotate(storage.rotations[indexA]).Normalized;
+		}
+		else
+		{
+			def.localAnchorA = worldAnchor;
+			def.localAxisA = axis;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Wheel joint. The perpendicular row locks the wheel to the
+// axle, the spring row along the axis is the suspension, and the motor drives
+// the relative angular velocity. localAxisA is the suspension direction in body
+// A's local space; FromWorldAnchor() converts a world axis into it.
+public struct WheelJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public nVector2 localAxisA;        // Unit suspension axis in body A local space
+
+	public float frequency;            // Suspension frequency in Hz (0 = rigid)
+	public float dampingRatio;         // Suspension damping ratio
+
+	public bool enableMotor;
+	public float motorSpeed;           // Target relative angular velocity (rad/s)
+	public float maxMotorTorque;       // Torque cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static WheelJointDef Default()
+	{
+		WheelJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localAxisA = .(0.0f, 1.0f);
+		def.frequency = 4.0f;
+		def.dampingRatio = 0.7f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor and a world-space suspension axis
+	// into the body-local form. A missing (invalid/stale) body B turns the joint
+	// into a wheel anchored to the fixed point worldAnchorB.
+	public static WheelJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis)
+	{
+		WheelJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		nVector2 axis = worldAxis.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(0.0f, 1.0f);
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localAxisA = axis.InvRotate(storage.rotations[indexA]).Normalized;
+		}
+		else
+		{
+			def.localAnchorA = worldAnchor;
+			def.localAxisA = axis;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
 // Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
 // towards the world-space target by two soft rows; maxForce caps the impulse.
 public struct MouseJointDef
