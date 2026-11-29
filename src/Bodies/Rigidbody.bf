@@ -99,6 +99,30 @@ public struct Rigidbody
 		}
 	}
 
+	// Compound rotational inertia about the body origin.
+	public float inertia
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetInertia(id, out result))
+				return result;
+			return 0.0f;
+		}
+	}
+
+	// Compound body-local center of mass.
+	public nVector2 centerOfMass
+	{
+		get
+		{
+			nVector2 result;
+			if (world != null && world.TryGetCenterOfMass(id, out result))
+				return result;
+			return .Zero;
+		}
+	}
+
 	public float gravityScale
 	{
 		get
@@ -112,6 +136,38 @@ public struct Rigidbody
 		{
 			if (world != null)
 				world.SetGravityScale(id, value);
+		}
+	}
+
+	public float linearDamping
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetLinearDamping(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetLinearDamping(id, value);
+		}
+	}
+
+	public float angularDamping
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetAngularDamping(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetAngularDamping(id, value);
 		}
 	}
 
@@ -135,6 +191,15 @@ public struct Rigidbody
 		}
 	}
 
+	public int shapeCount => world != null ? world.GetShapeCount(id) : 0;
+
+	public AABB GetAABB()
+	{
+		if (world != null)
+			return world.GetBodyAABB(id);
+		return .(.Zero, .Zero);
+	}
+
 	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero)
 	{
 		if (world != null)
@@ -145,6 +210,49 @@ public struct Rigidbody
 	{
 		if (world != null)
 			world.SetBoxShape(id, width, height, restitution, friction, offset);
+	}
+
+	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddCircleShape(id, radius, restitution, friction, offset, filter);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter);
+		return ShapeId.Invalid;
+	}
+
+	public bool RemoveShape(ShapeId shapeId)
+	{
+		return world != null && world.RemoveShape(shapeId);
+	}
+
+	public void ApplyForce(nVector2 force)
+	{
+		if (world != null)
+			world.ApplyForce(id, force);
+	}
+
+	public void ApplyTorque(float torque)
+	{
+		if (world != null)
+			world.ApplyTorque(id, torque);
+	}
+
+	public void ApplyForceAtPoint(nVector2 force, nVector2 worldPoint)
+	{
+		if (world != null)
+			world.ApplyForceAtPoint(id, force, worldPoint);
+	}
+
+	public void ClearForces()
+	{
+		if (world != null)
+			world.ClearForces(id);
 	}
 
 	public bool TryGetRenderTransform(float alpha, out nVector2 outPos, out float outRotation)

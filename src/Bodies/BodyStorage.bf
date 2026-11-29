@@ -25,8 +25,13 @@ public struct BodyTransform
 
 // Structure of Arrays body storage. Slots are indexed by BodyId.index and reused
 // through a free list, so the simulation data stays contiguous and cache friendly.
+// Collider shapes live in ShapeStorage and are linked per body through an
+// intrusive shape list; this class owns the compound mass, damping, force and
+// AABB state derived from them.
 public class BodyStorage
 {
+	public ShapeStorage shapes;
+
 	public List<nVector2> positions = new .() ~ delete _;
 	public List<nVector2> prevPositions = new .() ~ delete _;
 	public List<nVector2> velocities = new .() ~ delete _;
@@ -35,28 +40,37 @@ public class BodyStorage
 	public List<float> angularVelocities = new .() ~ delete _;
 	public List<float> masses = new .() ~ delete _;
 	public List<float> invMasses = new .() ~ delete _;
+	public List<float> inertias = new .() ~ delete _;
 	public List<float> invInertias = new .() ~ delete _;
+	public List<nVector2> centersOfMass = new .() ~ delete _;
 	public List<float> gravityScales = new .() ~ delete _;
+	public List<float> linearDampings = new .() ~ delete _;
+	public List<float> angularDampings = new .() ~ delete _;
+	public List<nVector2> forces = new .() ~ delete _;
+	public List<float> torques = new .() ~ delete _;
+	public List<float> sleepTimers = new .() ~ delete _;
+	public List<AABB> bodyAABBs = new .() ~ delete _;
 	public List<BodyFlags> flags = new .() ~ delete _;
 	public List<ColliderType> colliderTypes = new .() ~ delete _;
-	public List<int> shapeIndices = new .() ~ delete _;
 	public List<uint32> generations = new .() ~ delete _;
 	public List<bool> active = new .() ~ delete _;
-
-	public List<CircleShape> circleShapes = new .() ~ delete _;
-	public List<BoxShape> boxShapes = new .() ~ delete _;
 
 	// Interpolation snapshots: backBuffer is the previous step, frontBuffer is the current step.
 	public List<BodyTransform> frontBuffer = new .() ~ delete _;
 	public List<BodyTransform> backBuffer = new .() ~ delete _;
 
 	private List<int> freeSlots = new .() ~ delete _;
-	private List<int> freeCircleShapes = new .() ~ delete _;
-	private List<int> freeBoxShapes = new .() ~ delete _;
+
+	public this(ShapeStorage shapes)
+	{
+		this.shapes = shapes;
+	}
 
 	public BodyId Create(nVector2 position, float mass, bool isStatic, float gravityScale, bool freezeRotation)
 	{
 		int index = AllocateSlot();
+
+		shapes.RemoveShapesOfBody(index);
 
 		active[index] = true;
 		positions[index] = position;
@@ -67,13 +81,20 @@ public class BodyStorage
 		angularVelocities[index] = 0.0f;
 		masses[index] = mass;
 		invMasses[index] = 1.0f;
+		inertias[index] = 0.0f;
 		invInertias[index] = 0.0f;
+		centersOfMass[index] = .Zero;
 		gravityScales[index] = gravityScale;
+		linearDampings[index] = 0.0f;
+		angularDampings[index] = 0.0f;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		sleepTimers[index] = 0.0f;
+		bodyAABBs[index] = .(position, position);
 		flags[index] = isStatic ? BodyFlags.IsStatic : BodyFlags.None;
 		if (freezeRotation)
 			flags[index] = flags[index] | BodyFlags.FreezeRotation;
 		colliderTypes[index] = .None;
-		shapeIndices[index] = -1;
 		frontBuffer[index] = .(position, 0.0f);
 		backBuffer[index] = .(position, 0.0f);
 
@@ -87,7 +108,8 @@ public class BodyStorage
 		if (!TryGetIndex(id, out index))
 			return;
 
-		ReleaseShape(index);
+		shapes.RemoveShapesOfBody(index);
+		colliderTypes[index] = .None;
 		active[index] = false;
 		generations[index]++;
 		if (generations[index] == 0)
@@ -95,50 +117,110 @@ public class BodyStorage
 		freeSlots.Add(index);
 	}
 
+	// Legacy single-shape API: replaces every shape on the body with one circle.
 	public void SetCircleShape(BodyId id, CircleShape shape)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
 
-		ReleaseShape(index);
-
-		int shapeIndex;
-		if (freeCircleShapes.Count > 0)
-			shapeIndex = freeCircleShapes.PopBack();
-		else
-			shapeIndex = circleShapes.Count;
-
-		while (circleShapes.Count <= shapeIndex)
-			circleShapes.Add(CircleShape(0.0f));
-
-		circleShapes[shapeIndex] = shape;
-		colliderTypes[index] = .Circle;
-		shapeIndices[index] = shapeIndex;
-		RecalculateMassData(index);
+		shapes.RemoveShapesOfBody(index);
+		shapes.AddCircle(index, shape, CollisionFilter.Default);
+		AfterShapesChanged(index);
 	}
 
+	// Legacy single-shape API: replaces every shape on the body with one box.
 	public void SetBoxShape(BodyId id, BoxShape shape)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
 
-		ReleaseShape(index);
+		shapes.RemoveShapesOfBody(index);
+		shapes.AddBox(index, shape, CollisionFilter.Default);
+		AfterShapesChanged(index);
+	}
 
-		int shapeIndex;
-		if (freeBoxShapes.Count > 0)
-			shapeIndex = freeBoxShapes.PopBack();
-		else
-			shapeIndex = boxShapes.Count;
+	public ShapeId AddCircleShape(BodyId id, CircleShape shape, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
 
-		while (boxShapes.Count <= shapeIndex)
-			boxShapes.Add(BoxShape(0.0f, 0.0f));
+		ShapeId shapeId = shapes.AddCircle(index, shape, filter);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
 
-		boxShapes[shapeIndex] = shape;
-		colliderTypes[index] = .Box;
-		shapeIndices[index] = shapeIndex;
-		RecalculateMassData(index);
+	public ShapeId AddBoxShape(BodyId id, BoxShape shape, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddBox(index, shape, filter);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public bool RemoveShape(ShapeId shapeId)
+	{
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+		if (bodyIndex < 0 || bodyIndex >= active.Count || !active[bodyIndex])
+			return false;
+
+		if (!shapes.RemoveShape(shapeId))
+			return false;
+
+		AfterShapesChanged(bodyIndex);
+		return true;
+	}
+
+	public bool RemoveShape(BodyId bodyId, ShapeId shapeId)
+	{
+		int bodyIndex;
+		if (!TryGetIndex(bodyId, out bodyIndex))
+			return false;
+
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+		if (shapes.metas[metaIndex].bodyIndex != bodyIndex)
+			return false;
+
+		return RemoveShape(shapeId);
+	}
+
+	public bool IsShapeValid(ShapeId shapeId)
+	{
+		return shapes.IsShapeValid(shapeId);
+	}
+
+	public int GetShapeCount(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return 0;
+		return shapes.GetShapeCount(index);
+	}
+
+	public int GetPrimaryShapeIndex(int index)
+	{
+		return shapes.GetFirstShapeIndex(index);
+	}
+
+	public bool TryGetPrimaryCircle(int index, out CircleShape shape)
+	{
+		return shapes.TryGetCircleAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryBox(int index, out BoxShape shape)
+	{
+		return shapes.TryGetBoxAt(shapes.GetFirstShapeIndex(index), out shape);
 	}
 
 	public void SetRotation(BodyId id, float rotation)
@@ -151,6 +233,7 @@ public class BodyStorage
 		prevRotations[index] = rotation;
 		frontBuffer[index] = .(positions[index], rotation);
 		backBuffer[index] = .(positions[index], rotation);
+		ResetSleepTimer(index);
 	}
 
 	public void SetPosition(BodyId id, nVector2 position)
@@ -163,6 +246,7 @@ public class BodyStorage
 		prevPositions[index] = position;
 		frontBuffer[index] = .(position, rotations[index]);
 		backBuffer[index] = .(position, rotations[index]);
+		ResetSleepTimer(index);
 	}
 
 	public void SetVelocity(BodyId id, nVector2 velocity)
@@ -172,6 +256,7 @@ public class BodyStorage
 			return;
 
 		velocities[index] = velocity;
+		ResetSleepTimer(index);
 	}
 
 	public void SetAngularVelocity(BodyId id, float angularVelocity)
@@ -181,6 +266,7 @@ public class BodyStorage
 			return;
 
 		angularVelocities[index] = angularVelocity;
+		ResetSleepTimer(index);
 	}
 
 	public void SetMass(BodyId id, float mass)
@@ -191,6 +277,7 @@ public class BodyStorage
 
 		masses[index] = mass;
 		RecalculateMassData(index);
+		ResetSleepTimer(index);
 	}
 
 	public void SetGravityScale(BodyId id, float gravityScale)
@@ -202,6 +289,118 @@ public class BodyStorage
 		gravityScales[index] = gravityScale;
 	}
 
+	public void SetLinearDamping(BodyId id, float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		linearDampings[index] = Math.Max(0.0f, damping);
+	}
+
+	public void SetAngularDamping(BodyId id, float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		angularDampings[index] = Math.Max(0.0f, damping);
+	}
+
+	public bool TryGetLinearDamping(BodyId id, out float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			damping = 0.0f;
+			return false;
+		}
+
+		damping = linearDampings[index];
+		return true;
+	}
+
+	public bool TryGetAngularDamping(BodyId id, out float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			damping = 0.0f;
+			return false;
+		}
+
+		damping = angularDampings[index];
+		return true;
+	}
+
+	// Force/torque accumulators are consumed and cleared by the next Step().
+	public void ApplyForce(BodyId id, nVector2 force)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		forces[index] += force;
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyTorque(BodyId id, float torque)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		torques[index] += torque;
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyForceAtPoint(BodyId id, nVector2 force, nVector2 worldPoint)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		nVector2 lever = worldPoint - positions[index];
+		forces[index] += force;
+		torques[index] += nVector2.Cross(lever, force);
+		ResetSleepTimer(index);
+	}
+
+	public void ClearForces(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+	}
+
+	public bool TryGetSleepTimer(BodyId id, out float seconds)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			seconds = 0.0f;
+			return false;
+		}
+
+		seconds = sleepTimers[index];
+		return true;
+	}
+
+	public void ResetSleepTimer(int index)
+	{
+		if (index >= 0 && index < sleepTimers.Count)
+			sleepTimers[index] = 0.0f;
+	}
+
 	public void SetStatic(BodyId id, bool isStatic)
 	{
 		int index;
@@ -210,6 +409,7 @@ public class BodyStorage
 
 		SetFlags(index, isStatic, flags[index].HasFlag(.FreezeRotation));
 		RecalculateMassData(index);
+		ResetSleepTimer(index);
 	}
 
 	public void SetFreezeRotation(BodyId id, bool freezeRotation)
@@ -220,6 +420,7 @@ public class BodyStorage
 
 		SetFlags(index, flags[index].HasFlag(.IsStatic), freezeRotation);
 		RecalculateMassData(index);
+		ResetSleepTimer(index);
 	}
 
 	public bool IsValid(BodyId id)
@@ -293,6 +494,32 @@ public class BodyStorage
 		return true;
 	}
 
+	public bool TryGetInertia(BodyId id, out float inertia)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			inertia = 0.0f;
+			return false;
+		}
+
+		inertia = inertias[index];
+		return true;
+	}
+
+	public bool TryGetCenterOfMass(BodyId id, out nVector2 centerOfMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			centerOfMass = .Zero;
+			return false;
+		}
+
+		centerOfMass = centersOfMass[index];
+		return true;
+	}
+
 	public bool TryGetGravityScale(BodyId id, out float gravityScale)
 	{
 		int index;
@@ -356,30 +583,49 @@ public class BodyStorage
 
 	public float GetRestitution(int index)
 	{
-		if (colliderTypes[index] == .Circle)
-			return circleShapes[shapeIndices[index]].restitution;
-		if (colliderTypes[index] == .Box)
-			return boxShapes[shapeIndices[index]].restitution;
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].restitution;
 		return 0.5f;
 	}
 
 	public float GetFriction(int index)
 	{
-		if (colliderTypes[index] == .Circle)
-			return circleShapes[shapeIndices[index]].friction;
-		if (colliderTypes[index] == .Box)
-			return boxShapes[shapeIndices[index]].friction;
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].friction;
 		return 0.4f;
 	}
 
+	// Union of every shape's world AABB. Circle offsets rotate with the body, so
+	// rotated bodies report the true swept position of offset colliders.
 	public AABB ComputeAABB(int index)
 	{
 		nVector2 position = positions[index];
-		if (colliderTypes[index] == .Circle)
-			return circleShapes[shapeIndices[index]].ComputeAABB(position);
-		if (colliderTypes[index] == .Box)
-			return boxShapes[shapeIndices[index]].ComputeAABB(position, rotations[index]);
-		return .(position, position);
+		AABB result = .(position, position);
+		bool hasShape = false;
+
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+		{
+			AABB shapeAABB;
+			if (!shapes.TryComputeShapeAABB(shapeIndex, position, rotations[index], out shapeAABB))
+				continue;
+
+			result = hasShape ? result.Combined(shapeAABB) : shapeAABB;
+			hasShape = true;
+		}
+
+		return result;
+	}
+
+	public void UpdateAABBs()
+	{
+		for (int i = 0; i < generations.Count; i++)
+		{
+			if (!active[i])
+				continue;
+			bodyAABBs[i] = ComputeAABB(i);
+		}
 	}
 
 	// Writes the current simulation state into the back buffer and swaps it to the
@@ -408,10 +654,44 @@ public class BodyStorage
 		flags[index] = value;
 	}
 
+	// Compound mass properties. The body mass is distributed over the shapes by
+	// area, the body-local centroid is the mass-weighted average of the shape
+	// centroids, and inertia is taken about the body origin with the parallel
+	// axis theorem: I = sum(I_cm + m * |d|^2).
 	public void RecalculateMassData(int index)
-	{		bool isStatic = flags[index].HasFlag(.IsStatic);
+	{
+		bool isStatic = flags[index].HasFlag(.IsStatic);
 		bool freezeRotation = flags[index].HasFlag(.FreezeRotation);
 		float mass = masses[index];
+
+		int firstShapeIndex = shapes.GetFirstShapeIndex(index);
+		float totalArea = 0.0f;
+		for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+			totalArea += shapes.GetShapeArea(shapeIndex);
+
+		float inertia = 0.0f;
+		nVector2 centerOfMass = .Zero;
+
+		if (mass > 0.0f && totalArea > 0.0f)
+		{
+			float weightedX = 0.0f;
+			float weightedY = 0.0f;
+
+			for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+			{
+				float shapeMass = mass * shapes.GetShapeArea(shapeIndex) / totalArea;
+				nVector2 centroid = shapes.GetShapeCentroid(shapeIndex);
+
+				weightedX += centroid.x * shapeMass;
+				weightedY += centroid.y * shapeMass;
+				inertia += shapes.GetShapeInertia(shapeIndex, shapeMass) + shapeMass * centroid.LengthSquared;
+			}
+
+			centerOfMass = .(weightedX / mass, weightedY / mass);
+		}
+
+		inertias[index] = inertia;
+		centersOfMass[index] = centerOfMass;
 
 		if (isStatic || mass <= 0.0f)
 		{
@@ -422,19 +702,20 @@ public class BodyStorage
 
 		invMasses[index] = 1.0f / mass;
 
-		if (freezeRotation || colliderTypes[index] == .None)
+		if (freezeRotation || inertia <= 0.00001f)
 		{
 			invInertias[index] = 0.0f;
 			return;
 		}
 
-		float inertia;
-		if (colliderTypes[index] == .Circle)
-			inertia = circleShapes[shapeIndices[index]].ComputeInertia(mass);
-		else
-			inertia = boxShapes[shapeIndices[index]].ComputeInertia(mass);
+		invInertias[index] = 1.0f / inertia;
+	}
 
-		invInertias[index] = (inertia > 0.00001f) ? (1.0f / inertia) : 0.0f;
+	private void AfterShapesChanged(int index)
+	{
+		colliderTypes[index] = shapes.GetFirstShapeType(index);
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
 	}
 
 	private int AllocateSlot()
@@ -464,26 +745,24 @@ public class BodyStorage
 			angularVelocities.Add(0.0f);
 			masses.Add(1.0f);
 			invMasses.Add(1.0f);
+			inertias.Add(0.0f);
 			invInertias.Add(0.0f);
+			centersOfMass.Add(.Zero);
 			gravityScales.Add(1.0f);
+			linearDampings.Add(0.0f);
+			angularDampings.Add(0.0f);
+			forces.Add(.Zero);
+			torques.Add(0.0f);
+			sleepTimers.Add(0.0f);
+			bodyAABBs.Add(.(.Zero, .Zero));
 			flags.Add(.None);
 			colliderTypes.Add(.None);
-			shapeIndices.Add(-1);
 			generations.Add(0);
 			active.Add(false);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
 			backBuffer.Add(BodyTransform(.Zero, 0.0f));
 		}
-	}
 
-	private void ReleaseShape(int index)
-	{
-		if (colliderTypes[index] == .Circle && shapeIndices[index] >= 0)
-			freeCircleShapes.Add(shapeIndices[index]);
-		else if (colliderTypes[index] == .Box && shapeIndices[index] >= 0)
-			freeBoxShapes.Add(shapeIndices[index]);
-
-		colliderTypes[index] = .None;
-		shapeIndices[index] = -1;
+		shapes.EnsureBodyCapacity(index + 1);
 	}
 }

@@ -4,5 +4,9 @@ public enum ColliderType
 {
 	None,
 	Circle,
-	Box
+	Box,
+	Capsule,
+	Polygon,
+	Segment,
+	Chain
 }

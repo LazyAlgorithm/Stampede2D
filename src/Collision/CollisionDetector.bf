@@ -58,11 +58,16 @@ public static class CollisionDetector
 	{
 		manifold = .();
 
-		CircleShape circleA = storage.circleShapes[storage.shapeIndices[indexA]];
-		CircleShape circleB = storage.circleShapes[storage.shapeIndices[indexB]];
+		CircleShape circleA;
+		if (!storage.TryGetPrimaryCircle(indexA, out circleA))
+			return false;
 
-		nVector2 centerA = circleA.GetCenter(storage.positions[indexA]);
-		nVector2 centerB = circleB.GetCenter(storage.positions[indexB]);
+		CircleShape circleB;
+		if (!storage.TryGetPrimaryCircle(indexB, out circleB))
+			return false;
+
+		nVector2 centerA = circleA.GetCenter(storage.positions[indexA], storage.rotations[indexA]);
+		nVector2 centerB = circleB.GetCenter(storage.positions[indexB], storage.rotations[indexB]);
 		nVector2 delta = centerA - centerB;
 
 		float radiusSum = circleA.radius + circleB.radius;
@@ -98,14 +103,20 @@ public static class CollisionDetector
 	{
 		manifold = .();
 
-		CircleShape circle = storage.circleShapes[storage.shapeIndices[circleIndex]];
-		BoxShape boxShape = storage.boxShapes[storage.shapeIndices[boxIndex]];
+		CircleShape circle;
+		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+			return false;
+
+		BoxShape boxShape;
+		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+			return false;
+
 		float boxRotation = storage.rotations[boxIndex];
 
 		float cos = Math.Cos(boxRotation);
 		float sin = Math.Sin(boxRotation);
 
-		nVector2 circleCenter = circle.GetCenter(storage.positions[circleIndex]);
+		nVector2 circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
 		nVector2 boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
 
 		nVector2 worldDelta = circleCenter - boxCenter;
@@ -168,8 +179,14 @@ public static class CollisionDetector
 	{
 		manifold = .();
 
-		BoxShape boxA = storage.boxShapes[storage.shapeIndices[indexA]];
-		BoxShape boxB = storage.boxShapes[storage.shapeIndices[indexB]];
+		BoxShape boxA;
+		if (!storage.TryGetPrimaryBox(indexA, out boxA))
+			return false;
+
+		BoxShape boxB;
+		if (!storage.TryGetPrimaryBox(indexB, out boxB))
+			return false;
+
 		float rotationA = storage.rotations[indexA];
 		float rotationB = storage.rotations[indexB];
 

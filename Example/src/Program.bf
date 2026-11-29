@@ -9,6 +9,12 @@ class Program
 {
 	public static int Main(String[] args)
 	{
+		for (int32 argIndex = 0; argIndex < args.Count; argIndex++)
+		{
+			if (args[argIndex] == "--test-compound")
+				return CompoundTests.Run();
+		}
+
 		const int32 screenWidth = 800;
 		const int32 screenHeight = 600;
 
