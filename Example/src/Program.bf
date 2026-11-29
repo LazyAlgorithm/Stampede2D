@@ -16,8 +16,11 @@ class Program
 			if (args[argIndex] == "--test-compound")
 				return CompoundTests.Run();
 
-			if (args[argIndex] == "--test-determinism-basic")
+			if (args[argIndex] == "--test-determinism-basic" || args[argIndex] == "--test-determinism")
 				return DeterminismTests.Run();
+
+			if (args[argIndex] == "--test-all")
+				return RunAllTests();
 
 			if (args[argIndex] == "--test-shapes-geometry")
 				return ShapeGeometryTests.Run();
@@ -203,6 +206,53 @@ class Program
 		CloseWindow();
 
 		return 0;
+	}
+
+	// Headless CI entry point: every suite runs in process order and the process
+	// exits non-zero if any single suite reports a failure.
+	private static int32 RunAllTests()
+	{
+		const int32 suiteCount = 9;
+		int32 suiteFailures = 0;
+
+		Console.WriteLine("=== test-all: geometry ===");
+		if (ShapeGeometryTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: narrowphase ===");
+		if (NarrowphaseTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: poly-chain ===");
+		if (PolyChainTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: broadphase-sleep ===");
+		if (BroadphaseSleepTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: solver-stack ===");
+		if (SolverStackTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: jobsystem ===");
+		if (JobSystemTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: compound ===");
+		if (CompoundTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: mt-parity ===");
+		if (MTParityTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: determinism ===");
+		if (DeterminismTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
+		return suiteFailures == 0 ? 0 : 1;
 	}
 
 	private static void HandleInput(PhysicsWorld world, List<Visualizer> spawnedVisualizers, DebugOverlay overlay, ref int32 spawnSequence, int32 screenHeight)
