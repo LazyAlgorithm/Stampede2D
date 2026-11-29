@@ -13,6 +13,9 @@ class Program
 		{
 			if (args[argIndex] == "--test-compound")
 				return CompoundTests.Run();
+
+			if (args[argIndex] == "--test-determinism-basic")
+				return DeterminismTests.Run();
 		}
 
 		const int32 screenWidth = 800;

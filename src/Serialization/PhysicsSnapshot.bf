@@ -1,0 +1,647 @@
+using System;
+using System.Collections;
+using _2DPhysics.Bodies;
+using _2DPhysics.Colliders;
+using _2DPhysics.Collision;
+
+namespace _2DPhysics.Serialization;
+
+// Binary snapshot of every piece of state a rollback needs: the per-slot
+// BodyStorage arrays (including previous transforms, force accumulators and rest
+// timers), the whole ShapeStorage (typed pools, metadata, body shape lists and
+// free lists), the world tick count, and the warm-start impulse cache. Values
+// are written little-endian and floats are stored as their IEEE-754 bit pattern,
+// so a snapshot saved by one process restores bit-for-bit in another.
+//
+// The byte buffer belongs to the caller and is reused across saves: Clear() keeps
+// the capacity, so a steady-state rollback loop does not allocate.
+public static class PhysicsSnapshot
+{
+	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
+	public const uint32 FormatVersion = 1;
+
+	public static void Save(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	{
+		Writer writer = .(buffer);
+		writer.WriteU32(Magic);
+		writer.WriteU32(FormatVersion);
+		writer.WriteU64(tickCount);
+
+		int slotCount = storage.positions.Count;
+		writer.WriteI32(slotCount);
+		for (int i = 0; i < slotCount; i++)
+		{
+			writer.WriteBool(storage.active[i]);
+			writer.WriteU32(storage.generations[i]);
+			writer.WriteU8((uint8)storage.flags[i]);
+			writer.WriteI32((int32)storage.colliderTypes[i]);
+
+			writer.WriteVector(storage.positions[i]);
+			writer.WriteVector(storage.prevPositions[i]);
+			writer.WriteVector(storage.velocities[i]);
+			writer.WriteFloat(storage.rotations[i]);
+			writer.WriteFloat(storage.prevRotations[i]);
+			writer.WriteFloat(storage.angularVelocities[i]);
+
+			writer.WriteFloat(storage.masses[i]);
+			writer.WriteFloat(storage.invMasses[i]);
+			writer.WriteFloat(storage.inertias[i]);
+			writer.WriteFloat(storage.invInertias[i]);
+			writer.WriteVector(storage.centersOfMass[i]);
+			writer.WriteFloat(storage.gravityScales[i]);
+			writer.WriteFloat(storage.linearDampings[i]);
+			writer.WriteFloat(storage.angularDampings[i]);
+
+			writer.WriteVector(storage.forces[i]);
+			writer.WriteFloat(storage.torques[i]);
+			writer.WriteFloat(storage.sleepTimers[i]);
+			writer.WriteAABB(storage.bodyAABBs[i]);
+			writer.WriteTransform(storage.frontBuffer[i]);
+			writer.WriteTransform(storage.backBuffer[i]);
+		}
+
+		writer.WriteI32List(storage.freeSlots);
+
+		writer.WriteI32(shapes.circles.Count);
+		for (int i = 0; i < shapes.circles.Count; i++)
+		{
+			var circle = ref shapes.circles[i];
+			writer.WriteFloat(circle.radius);
+			writer.WriteVector(circle.offset);
+			writer.WriteFloat(circle.restitution);
+			writer.WriteFloat(circle.friction);
+		}
+
+		writer.WriteI32(shapes.boxes.Count);
+		for (int i = 0; i < shapes.boxes.Count; i++)
+		{
+			var shape = ref shapes.boxes[i];
+			writer.WriteVector(shape.halfExtents);
+			writer.WriteVector(shape.offset);
+			writer.WriteFloat(shape.restitution);
+			writer.WriteFloat(shape.friction);
+		}
+
+		writer.WriteI32(shapes.metas.Count);
+		for (int i = 0; i < shapes.metas.Count; i++)
+		{
+			var meta = ref shapes.metas[i];
+			writer.WriteI32((int32)meta.type);
+			writer.WriteU32(meta.filter.categoryBits);
+			writer.WriteU32(meta.filter.maskBits);
+			writer.WriteI32(meta.filter.groupIndex);
+			writer.WriteFloat(meta.restitution);
+			writer.WriteFloat(meta.friction);
+			writer.WriteI32(meta.bodyIndex);
+			writer.WriteI32(meta.nextShapeIndex);
+			writer.WriteI32(meta.poolIndex);
+			writer.WriteU32(meta.generation);
+			writer.WriteBool(meta.active);
+		}
+
+		writer.WriteI32List(shapes.firstShapeIndices);
+		writer.WriteI32(shapes.chainVertices.Count);
+		for (int i = 0; i < shapes.chainVertices.Count; i++)
+			writer.WriteVector(shapes.chainVertices[i]);
+
+		writer.WriteI32List(shapes.freeMetas);
+		writer.WriteI32List(shapes.freeCircles);
+		writer.WriteI32List(shapes.freeBoxes);
+		writer.WriteI32List(shapes.freeChainStarts);
+		writer.WriteI32List(shapes.freeChainCounts);
+
+		writer.WriteI32(warmStart.Count);
+		for (int i = 0; i < warmStart.Count; i++)
+		{
+			writer.WriteU64(warmStart[i].pairKey);
+			writer.WriteFloat(warmStart[i].normalImpulse);
+			writer.WriteFloat(warmStart[i].tangentImpulse);
+		}
+	}
+
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	{
+		tickCount = 0;
+
+		Reader reader = .(buffer);
+
+		uint32 magic;
+		if (!reader.ReadU32(out magic) || magic != Magic)
+			return false;
+
+		uint32 version;
+		if (!reader.ReadU32(out version) || version != FormatVersion)
+			return false;
+
+		if (!reader.ReadU64(out tickCount))
+			return false;
+
+		int slotCount;
+		if (!reader.ReadI32(out slotCount) || slotCount < 0)
+			return false;
+
+		storage.ResizeSlotCount(slotCount);
+		for (int i = 0; i < slotCount; i++)
+		{
+			bool active;
+			uint32 generation;
+			uint8 flags;
+			int colliderType;
+			nVector2 position;
+			nVector2 prevPosition;
+			nVector2 velocity;
+			float rotation;
+			float prevRotation;
+			float angularVelocity;
+			float mass;
+			float invMass;
+			float inertia;
+			float invInertia;
+			nVector2 centerOfMass;
+			float gravityScale;
+			float linearDamping;
+			float angularDamping;
+			nVector2 force;
+			float torque;
+			float sleepTimer;
+			AABB bodyAABB;
+			BodyTransform front;
+			BodyTransform back;
+
+			if (!reader.ReadBool(out active))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadU8(out flags))
+				return false;
+			if (!reader.ReadI32(out colliderType))
+				return false;
+			if (!reader.ReadVector(out position))
+				return false;
+			if (!reader.ReadVector(out prevPosition))
+				return false;
+			if (!reader.ReadVector(out velocity))
+				return false;
+			if (!reader.ReadFloat(out rotation))
+				return false;
+			if (!reader.ReadFloat(out prevRotation))
+				return false;
+			if (!reader.ReadFloat(out angularVelocity))
+				return false;
+			if (!reader.ReadFloat(out mass))
+				return false;
+			if (!reader.ReadFloat(out invMass))
+				return false;
+			if (!reader.ReadFloat(out inertia))
+				return false;
+			if (!reader.ReadFloat(out invInertia))
+				return false;
+			if (!reader.ReadVector(out centerOfMass))
+				return false;
+			if (!reader.ReadFloat(out gravityScale))
+				return false;
+			if (!reader.ReadFloat(out linearDamping))
+				return false;
+			if (!reader.ReadFloat(out angularDamping))
+				return false;
+			if (!reader.ReadVector(out force))
+				return false;
+			if (!reader.ReadFloat(out torque))
+				return false;
+			if (!reader.ReadFloat(out sleepTimer))
+				return false;
+			if (!reader.ReadAABB(out bodyAABB))
+				return false;
+			if (!reader.ReadTransform(out front))
+				return false;
+			if (!reader.ReadTransform(out back))
+				return false;
+
+			storage.active[i] = active;
+			storage.generations[i] = generation;
+			storage.flags[i] = (BodyFlags)flags;
+			storage.colliderTypes[i] = (ColliderType)colliderType;
+			storage.positions[i] = position;
+			storage.prevPositions[i] = prevPosition;
+			storage.velocities[i] = velocity;
+			storage.rotations[i] = rotation;
+			storage.prevRotations[i] = prevRotation;
+			storage.angularVelocities[i] = angularVelocity;
+			storage.masses[i] = mass;
+			storage.invMasses[i] = invMass;
+			storage.inertias[i] = inertia;
+			storage.invInertias[i] = invInertia;
+			storage.centersOfMass[i] = centerOfMass;
+			storage.gravityScales[i] = gravityScale;
+			storage.linearDampings[i] = linearDamping;
+			storage.angularDampings[i] = angularDamping;
+			storage.forces[i] = force;
+			storage.torques[i] = torque;
+			storage.sleepTimers[i] = sleepTimer;
+			storage.bodyAABBs[i] = bodyAABB;
+			storage.frontBuffer[i] = front;
+			storage.backBuffer[i] = back;
+		}
+
+		if (!ReadI32List(ref reader, storage.freeSlots))
+			return false;
+
+		int circleCount;
+		if (!reader.ReadI32(out circleCount) || circleCount < 0)
+			return false;
+		shapes.circles.Resize(circleCount);
+		for (int i = 0; i < circleCount; i++)
+		{
+			float radius;
+			nVector2 offset;
+			float restitution;
+			float friction;
+			if (!reader.ReadFloat(out radius))
+				return false;
+			if (!reader.ReadVector(out offset))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			CircleShape circle = .(0.0f);
+			circle.radius = radius;
+			circle.offset = offset;
+			circle.restitution = restitution;
+			circle.friction = friction;
+			shapes.circles[i] = circle;
+		}
+
+		int boxCount;
+		if (!reader.ReadI32(out boxCount) || boxCount < 0)
+			return false;
+		shapes.boxes.Resize(boxCount);
+		for (int i = 0; i < boxCount; i++)
+		{
+			nVector2 halfExtents;
+			nVector2 offset;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out halfExtents))
+				return false;
+			if (!reader.ReadVector(out offset))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			BoxShape shape = .(0.0f, 0.0f);
+			shape.halfExtents = halfExtents;
+			shape.offset = offset;
+			shape.restitution = restitution;
+			shape.friction = friction;
+			shapes.boxes[i] = shape;
+		}
+
+		int metaCount;
+		if (!reader.ReadI32(out metaCount) || metaCount < 0)
+			return false;
+		shapes.metas.Resize(metaCount);
+		for (int i = 0; i < metaCount; i++)
+		{
+			int type;
+			uint32 categoryBits;
+			uint32 maskBits;
+			int groupIndex;
+			float restitution;
+			float friction;
+			int bodyIndex;
+			int nextShapeIndex;
+			int poolIndex;
+			uint32 generation;
+			bool active;
+
+			if (!reader.ReadI32(out type))
+				return false;
+			if (!reader.ReadU32(out categoryBits))
+				return false;
+			if (!reader.ReadU32(out maskBits))
+				return false;
+			if (!reader.ReadI32(out groupIndex))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+			if (!reader.ReadI32(out bodyIndex))
+				return false;
+			if (!reader.ReadI32(out nextShapeIndex))
+				return false;
+			if (!reader.ReadI32(out poolIndex))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadBool(out active))
+				return false;
+
+			var meta = ref shapes.metas[i];
+			meta.type = (ColliderType)type;
+			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
+			meta.restitution = restitution;
+			meta.friction = friction;
+			meta.bodyIndex = bodyIndex;
+			meta.nextShapeIndex = nextShapeIndex;
+			meta.poolIndex = poolIndex;
+			meta.generation = generation;
+			meta.active = active;
+		}
+
+		if (!ReadI32List(ref reader, shapes.firstShapeIndices))
+			return false;
+
+		int chainVertexCount;
+		if (!reader.ReadI32(out chainVertexCount) || chainVertexCount < 0)
+			return false;
+		shapes.chainVertices.Resize(chainVertexCount);
+		for (int i = 0; i < chainVertexCount; i++)
+		{
+			nVector2 vertex;
+			if (!reader.ReadVector(out vertex))
+				return false;
+			shapes.chainVertices[i] = vertex;
+		}
+
+		if (!ReadI32List(ref reader, shapes.freeMetas))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeCircles))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeBoxes))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChainStarts))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChainCounts))
+			return false;
+
+		int warmStartCount;
+		if (!reader.ReadI32(out warmStartCount) || warmStartCount < 0)
+			return false;
+		warmStart.Resize(warmStartCount);
+		for (int i = 0; i < warmStartCount; i++)
+		{
+			uint64 pairKey;
+			float normalImpulse;
+			float tangentImpulse;
+			if (!reader.ReadU64(out pairKey))
+				return false;
+			if (!reader.ReadFloat(out normalImpulse))
+				return false;
+			if (!reader.ReadFloat(out tangentImpulse))
+				return false;
+			warmStart[i] = .(pairKey, normalImpulse, tangentImpulse);
+		}
+
+		if (reader.failed || reader.position != buffer.Count)
+			return false;
+
+		return true;
+	}
+
+	private static bool ReadI32List(ref Reader reader, List<int> values)
+	{
+		int count;
+		if (!reader.ReadI32(out count) || count < 0)
+			return false;
+
+		values.Resize(count);
+		for (int i = 0; i < count; i++)
+		{
+			int value;
+			if (!reader.ReadI32(out value))
+				return false;
+			values[i] = value;
+		}
+		return true;
+	}
+
+	// Sequential little-endian writer over a caller-owned reusable buffer.
+	private struct Writer
+	{
+		private List<uint8> buffer;
+
+		public this(List<uint8> buffer)
+		{
+			this.buffer = buffer;
+			buffer.Clear();
+		}
+
+		public void WriteU8(uint8 value)
+		{
+			buffer.Add(value);
+		}
+
+		public void WriteBool(bool value)
+		{
+			buffer.Add(value ? 1 : 0);
+		}
+
+		public void WriteU32(uint32 value)
+		{
+			buffer.Add((uint8)(value & 0xFF));
+			buffer.Add((uint8)((value >> 8) & 0xFF));
+			buffer.Add((uint8)((value >> 16) & 0xFF));
+			buffer.Add((uint8)((value >> 24) & 0xFF));
+		}
+
+		public void WriteI32(int value)
+		{
+			WriteU32((uint32)value);
+		}
+
+		public void WriteU64(uint64 value)
+		{
+			WriteU32((uint32)value);
+			WriteU32((uint32)(value >> 32));
+		}
+
+		public void WriteFloat(float value)
+		{
+			WriteU32(BitConverter.Convert<float, uint32>(value));
+		}
+
+		public void WriteVector(nVector2 value)
+		{
+			WriteFloat(value.x);
+			WriteFloat(value.y);
+		}
+
+		public void WriteAABB(AABB value)
+		{
+			WriteVector(value.min);
+			WriteVector(value.max);
+		}
+
+		public void WriteTransform(BodyTransform value)
+		{
+			WriteVector(value.position);
+			WriteFloat(value.rotation);
+		}
+
+		public void WriteI32List(List<int> values)
+		{
+			WriteI32(values.Count);
+			for (int i = 0; i < values.Count; i++)
+				WriteI32(values[i]);
+		}
+	}
+
+	// Sequential little-endian reader. Every read reports failure instead of
+	// trapping, so a truncated or foreign buffer cannot corrupt the world.
+	private struct Reader
+	{
+		private List<uint8> buffer;
+		public int position;
+		public bool failed;
+
+		public this(List<uint8> buffer)
+		{
+			this.buffer = buffer;
+			this.position = 0;
+			this.failed = false;
+		}
+
+		public bool ReadU8(out uint8 value) mut
+		{
+			if (position < 0 || position >= buffer.Count)
+			{
+				failed = true;
+				value = 0;
+				return false;
+			}
+
+			value = buffer[position];
+			position++;
+			return true;
+		}
+
+		public bool ReadBool(out bool value) mut
+		{
+			uint8 raw;
+			if (!ReadU8(out raw))
+			{
+				value = false;
+				return false;
+			}
+
+			value = raw != 0;
+			return true;
+		}
+
+		public bool ReadU32(out uint32 value) mut
+		{
+			value = 0;
+			for (int i = 0; i < 4; i++)
+			{
+				uint8 chunk;
+				if (!ReadU8(out chunk))
+					return false;
+				value |= (uint32)chunk << (i * 8);
+			}
+			return true;
+		}
+
+		public bool ReadI32(out int value) mut
+		{
+			uint32 raw;
+			if (!ReadU32(out raw))
+			{
+				value = 0;
+				return false;
+			}
+
+			// Sign-extend through int32: native int is 64-bit, so a plain (int)raw
+			// would turn serialized -1 sentinels into 4294967295.
+			value = (int)(int32)raw;
+			return true;
+		}
+
+		public bool ReadU64(out uint64 value) mut
+		{
+			value = 0;
+			uint32 low;
+			uint32 high;
+			if (!ReadU32(out low))
+				return false;
+			if (!ReadU32(out high))
+				return false;
+			value = (uint64)low | ((uint64)high << 32);
+			return true;
+		}
+
+		public bool ReadFloat(out float value) mut
+		{
+			uint32 bits;
+			if (!ReadU32(out bits))
+			{
+				value = 0.0f;
+				return false;
+			}
+
+			value = BitConverter.Convert<uint32, float>(bits);
+			return true;
+		}
+
+		public bool ReadVector(out nVector2 value) mut
+		{
+			float x;
+			float y;
+			if (!ReadFloat(out x))
+			{
+				value = .Zero;
+				return false;
+			}
+			if (!ReadFloat(out y))
+			{
+				value = .Zero;
+				return false;
+			}
+
+			value = .(x, y);
+			return true;
+		}
+
+		public bool ReadAABB(out AABB value) mut
+		{
+			nVector2 min;
+			nVector2 max;
+			if (!ReadVector(out min))
+			{
+				value = .(.Zero, .Zero);
+				return false;
+			}
+			if (!ReadVector(out max))
+			{
+				value = .(.Zero, .Zero);
+				return false;
+			}
+
+			value = .(min, max);
+			return true;
+		}
+
+		public bool ReadTransform(out BodyTransform value) mut
+		{
+			nVector2 position;
+			float rotation;
+			if (!ReadVector(out position))
+			{
+				value = .(.Zero, 0.0f);
+				return false;
+			}
+			if (!ReadFloat(out rotation))
+			{
+				value = .(.Zero, 0.0f);
+				return false;
+			}
+
+			value = .(position, rotation);
+			return true;
+		}
+	}
+}

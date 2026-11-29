@@ -6,6 +6,7 @@ using _2DPhysics.Globals;
 using _2DPhysics.Bodies;
 using _2DPhysics.Colliders;
 using _2DPhysics.Collision;
+using _2DPhysics.Serialization;
 
 namespace _2DPhysics;
 
@@ -17,6 +18,16 @@ public class PhysicsWorld
 
 	private ShapeStorage shapes = new .() ~ delete _;
 	private BodyStorage storage ~ delete _;
+
+	private CommandQueue commands = new .() ~ delete _;
+	private List<uint8> snapshotBuffer = new .() ~ delete _;
+
+	// Canonical solver impulses carried between ticks. The warm-started solver in
+	// P3b fills and consumes this cache; it is rollback state already, so snapshot
+	// save/restore round-trips it (entries must stay sorted by pairKey).
+	public List<WarmStartImpulse> warmStartImpulses = new .() ~ delete _;
+
+	private uint64 tickCount = 0;
 
 	private Stopwatch stopwatch = new .() ~ delete _;
 	private double lastStepTime = 0.0;
@@ -39,6 +50,18 @@ public class PhysicsWorld
 
 			double elapsed = stopwatch.Elapsed.TotalSeconds - stepTime;
 			return Math.Clamp((float)(elapsed / PhysicsSettings.DeltaTime), 0.0f, 1.0f);
+		}
+	}
+
+	// Number of completed Step() calls. Commands are applied before the physics of
+	// the step whose number equals their targetTick, so a command queued for
+	// TickCount takes effect at the start of the next Step().
+	public uint64 TickCount
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return tickCount;
 		}
 	}
 
@@ -68,7 +91,7 @@ public class PhysicsWorld
 	public void DestroyBody(BodyId id)
 	{
 		using (syncMonitor.Enter())
-			storage.Destroy(id);
+			QueueLocal(PhysicsCommand.DestroyBody(id));
 	}
 
 	public void DestroyBody(Rigidbody body)
@@ -112,7 +135,13 @@ public class PhysicsWorld
 	public bool RemoveShape(ShapeId shapeId)
 	{
 		using (syncMonitor.Enter())
-			return storage.RemoveShape(shapeId);
+		{
+			if (!storage.IsShapeValid(shapeId))
+				return false;
+
+			QueueLocal(PhysicsCommand.RemoveShape(shapeId));
+			return true;
+		}
 	}
 
 	public bool IsShapeValid(ShapeId shapeId)
@@ -130,49 +159,49 @@ public class PhysicsWorld
 	public void SetRotation(BodyId id, float rotationRadians)
 	{
 		using (syncMonitor.Enter())
-			storage.SetRotation(id, rotationRadians);
+			QueueLocal(PhysicsCommand.SetRotation(id, rotationRadians));
 	}
 
 	public void SetPosition(BodyId id, nVector2 position)
 	{
 		using (syncMonitor.Enter())
-			storage.SetPosition(id, position);
+			QueueLocal(PhysicsCommand.SetPosition(id, position));
 	}
 
 	public void SetVelocity(BodyId id, nVector2 velocity)
 	{
 		using (syncMonitor.Enter())
-			storage.SetVelocity(id, velocity);
+			QueueLocal(PhysicsCommand.SetVelocity(id, velocity));
 	}
 
 	public void SetAngularVelocity(BodyId id, float angularVelocity)
 	{
 		using (syncMonitor.Enter())
-			storage.SetAngularVelocity(id, angularVelocity);
+			QueueLocal(PhysicsCommand.SetAngularVelocity(id, angularVelocity));
 	}
 
 	public void SetMass(BodyId id, float mass)
 	{
 		using (syncMonitor.Enter())
-			storage.SetMass(id, mass);
+			QueueLocal(PhysicsCommand.SetMass(id, mass));
 	}
 
 	public void SetGravityScale(BodyId id, float gravityScale)
 	{
 		using (syncMonitor.Enter())
-			storage.SetGravityScale(id, gravityScale);
+			QueueLocal(PhysicsCommand.SetGravityScale(id, gravityScale));
 	}
 
 	public void SetStatic(BodyId id, bool isStatic)
 	{
 		using (syncMonitor.Enter())
-			storage.SetStatic(id, isStatic);
+			QueueLocal(PhysicsCommand.SetStatic(id, isStatic));
 	}
 
 	public void SetFreezeRotation(BodyId id, bool freezeRotation)
 	{
 		using (syncMonitor.Enter())
-			storage.SetFreezeRotation(id, freezeRotation);
+			QueueLocal(PhysicsCommand.SetFreezeRotation(id, freezeRotation));
 	}
 
 	public bool IsStatic(BodyId id)
@@ -262,13 +291,13 @@ public class PhysicsWorld
 	public void SetLinearDamping(BodyId id, float damping)
 	{
 		using (syncMonitor.Enter())
-			storage.SetLinearDamping(id, damping);
+			QueueLocal(PhysicsCommand.SetLinearDamping(id, damping));
 	}
 
 	public void SetAngularDamping(BodyId id, float damping)
 	{
 		using (syncMonitor.Enter())
-			storage.SetAngularDamping(id, damping);
+			QueueLocal(PhysicsCommand.SetAngularDamping(id, damping));
 	}
 
 	public bool TryGetLinearDamping(BodyId id, out float damping)
@@ -286,31 +315,106 @@ public class PhysicsWorld
 	public void ApplyForce(BodyId id, nVector2 force)
 	{
 		using (syncMonitor.Enter())
-			storage.ApplyForce(id, force);
+			QueueLocal(PhysicsCommand.ApplyForce(id, force));
 	}
 
 	public void ApplyTorque(BodyId id, float torque)
 	{
 		using (syncMonitor.Enter())
-			storage.ApplyTorque(id, torque);
+			QueueLocal(PhysicsCommand.ApplyTorque(id, torque));
 	}
 
 	public void ApplyForceAtPoint(BodyId id, nVector2 force, nVector2 worldPoint)
 	{
 		using (syncMonitor.Enter())
-			storage.ApplyForceAtPoint(id, force, worldPoint);
+			QueueLocal(PhysicsCommand.ApplyForceAtPoint(id, force, worldPoint));
+	}
+
+	public void ApplyImpulse(BodyId id, nVector2 impulse)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyImpulse(id, impulse));
+	}
+
+	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyAngularImpulse(id, angularImpulse));
 	}
 
 	public void ClearForces(BodyId id)
 	{
 		using (syncMonitor.Enter())
-			storage.ClearForces(id);
+			QueueLocal(PhysicsCommand.ClearForces(id));
+	}
+
+	public void WakeBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.WakeBody(id));
 	}
 
 	public bool TryGetRenderTransform(BodyId id, float alpha, out nVector2 outPos, out float outRotation)
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
+	}
+
+	// Deterministic lockstep/rollback entry point: the caller tags the mutation
+	// with the tick it must be applied for and a sender-assigned sequence id.
+	// Commands wait until the start of the Step() that reaches their targetTick,
+	// where they are sorted by (targetTick, sequenceId) before any physics runs.
+	public void QueueCommand(PhysicsCommand command)
+	{
+		using (syncMonitor.Enter())
+			commands.Enqueue(command);
+	}
+
+	public int GetPendingCommandCount()
+	{
+		using (syncMonitor.Enter())
+			return commands.Count;
+	}
+
+	// FNV-1a hash over the tick count and every active body in slot index order
+	// (plus the shape pools); two worlds with bit-identical state hash equally.
+	public uint64 ComputeStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.Compute(storage, shapes, tickCount);
+	}
+
+	public uint64 ComputeBodyStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.ComputeBodies(storage, tickCount);
+	}
+
+	public uint64 ComputeShapeStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.ComputeShapes(shapes);
+	}
+
+	// Captures the whole simulation state into the world's reusable snapshot
+	// buffer. RestoreSnapshot() rewinds to that capture.
+	public void SaveSnapshot()
+	{
+		using (syncMonitor.Enter())
+			PhysicsSnapshot.Save(storage, shapes, tickCount, warmStartImpulses, snapshotBuffer);
+	}
+
+	public bool RestoreSnapshot()
+	{
+		using (syncMonitor.Enter())
+		{
+			uint64 restoredTick;
+			if (!PhysicsSnapshot.Restore(storage, shapes, out restoredTick, warmStartImpulses, snapshotBuffer))
+				return false;
+
+			tickCount = restoredTick;
+			return true;
+		}
 	}
 
 	public void Simulate()
@@ -364,10 +468,15 @@ public class PhysicsWorld
 		}
 	}
 
-	private void Step(float deltaTime)
+	// Advances the simulation by one fixed step. Public so lockstep clients and
+	// deterministic test harnesses can drive the world manually; Simulate() wraps
+	// it in a wall-clock fixed-timestep loop for interactive demos.
+	public void Step(float deltaTime)
 	{
 		using (syncMonitor.Enter())
 		{
+			ApplyPendingCommands(tickCount);
+
 			int count = storage.generations.Count;
 			float linearSleepToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
 
@@ -459,6 +568,73 @@ public class PhysicsWorld
 			storage.UpdateAABBs();
 			storage.PublishRenderState();
 			lastStepTime = stopwatch.Elapsed.TotalSeconds;
+			tickCount++;
+		}
+	}
+
+	// Local mutations keep the classic "set then read" behavior: the command is
+	// tagged with the current tick and applied immediately outside a step.
+	// Deterministic callers use QueueCommand with explicit (targetTick, sequenceId).
+	private void QueueLocal(PhysicsCommand command)
+	{
+		var queued = command;
+		queued.targetTick = tickCount;
+		queued.sequenceId = commands.NextSequenceId();
+		commands.Enqueue(queued);
+		ApplyPendingCommands(tickCount);
+	}
+
+	private void ApplyPendingCommands(uint64 tick)
+	{
+		var due = commands.ExtractDue(tick);
+		for (int i = 0; i < due.Count; i++)
+			ApplyCommand(due[i]);
+	}
+
+	private void ApplyCommand(PhysicsCommand command)
+	{
+		switch (command.type)
+		{
+		case .SetPosition:
+			storage.SetPosition(command.body, command.vector);
+		case .SetRotation:
+			storage.SetRotation(command.body, command.scalar);
+		case .SetVelocity:
+			storage.SetVelocity(command.body, command.vector);
+		case .SetAngularVelocity:
+			storage.SetAngularVelocity(command.body, command.scalar);
+		case .SetMass:
+			storage.SetMass(command.body, command.scalar);
+		case .SetGravityScale:
+			storage.SetGravityScale(command.body, command.scalar);
+		case .SetStatic:
+			storage.SetStatic(command.body, command.boolValue);
+		case .SetFreezeRotation:
+			storage.SetFreezeRotation(command.body, command.boolValue);
+		case .SetLinearDamping:
+			storage.SetLinearDamping(command.body, command.scalar);
+		case .SetAngularDamping:
+			storage.SetAngularDamping(command.body, command.scalar);
+		case .ApplyForce:
+			storage.ApplyForce(command.body, command.vector);
+		case .ApplyTorque:
+			storage.ApplyTorque(command.body, command.scalar);
+		case .ApplyForceAtPoint:
+			storage.ApplyForceAtPoint(command.body, command.vector, command.point);
+		case .ApplyImpulse:
+			storage.ApplyImpulse(command.body, command.vector);
+		case .ApplyAngularImpulse:
+			storage.ApplyAngularImpulse(command.body, command.scalar);
+		case .ClearForces:
+			storage.ClearForces(command.body);
+		case .WakeBody:
+			storage.WakeBody(command.body);
+		case .DestroyBody:
+			storage.Destroy(command.body);
+		case .RemoveShape:
+			storage.RemoveShape(command.shape);
+		default:
+			break;
 		}
 	}
 

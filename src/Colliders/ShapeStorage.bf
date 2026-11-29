@@ -37,11 +37,11 @@ public class ShapeStorage
 	// inside this list). Free ranges are coalesced lazily by first-fit reuse.
 	public List<nVector2> chainVertices = new .() ~ delete _;
 
-	private List<int> freeMetas = new .() ~ delete _;
-	private List<int> freeCircles = new .() ~ delete _;
-	private List<int> freeBoxes = new .() ~ delete _;
-	private List<int> freeChainStarts = new .() ~ delete _;
-	private List<int> freeChainCounts = new .() ~ delete _;
+	public List<int> freeMetas = new .() ~ delete _;
+	public List<int> freeCircles = new .() ~ delete _;
+	public List<int> freeBoxes = new .() ~ delete _;
+	public List<int> freeChainStarts = new .() ~ delete _;
+	public List<int> freeChainCounts = new .() ~ delete _;
 
 	public void EnsureBodyCapacity(int bodyCount)
 	{

@@ -59,7 +59,7 @@ public class BodyStorage
 	public List<BodyTransform> frontBuffer = new .() ~ delete _;
 	public List<BodyTransform> backBuffer = new .() ~ delete _;
 
-	private List<int> freeSlots = new .() ~ delete _;
+	public List<int> freeSlots = new .() ~ delete _;
 
 	public this(ShapeStorage shapes)
 	{
@@ -380,6 +380,41 @@ public class BodyStorage
 
 		forces[index] = .Zero;
 		torques[index] = 0.0f;
+	}
+
+	// Instant velocity changes, applied through invMass/invInertia so the
+	// resulting state is independent of how the body's mass was configured.
+	public void ApplyImpulse(BodyId id, nVector2 impulse)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		velocities[index] += impulse * invMasses[index];
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		angularVelocities[index] += angularImpulse * invInertias[index];
+		ResetSleepTimer(index);
+	}
+
+	// Sleeping is consumed by P3a; until then waking only resets the rest timer.
+	public void WakeBody(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		ResetSleepTimer(index);
 	}
 
 	public bool TryGetSleepTimer(BodyId id, out float seconds)
@@ -716,6 +751,39 @@ public class BodyStorage
 		colliderTypes[index] = shapes.GetFirstShapeType(index);
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
+	}
+
+	// Snapshot restore: resizes every per-body SoA list to the given slot count.
+	// The caller overwrites the contents afterwards from the snapshot bytes.
+	public void ResizeSlotCount(int slotCount)
+	{
+		int count = slotCount < 0 ? 0 : slotCount;
+
+		positions.Resize(count);
+		prevPositions.Resize(count);
+		velocities.Resize(count);
+		rotations.Resize(count);
+		prevRotations.Resize(count);
+		angularVelocities.Resize(count);
+		masses.Resize(count);
+		invMasses.Resize(count);
+		inertias.Resize(count);
+		invInertias.Resize(count);
+		centersOfMass.Resize(count);
+		gravityScales.Resize(count);
+		linearDampings.Resize(count);
+		angularDampings.Resize(count);
+		forces.Resize(count);
+		torques.Resize(count);
+		sleepTimers.Resize(count);
+		bodyAABBs.Resize(count);
+		flags.Resize(count);
+		colliderTypes.Resize(count);
+		generations.Resize(count);
+		active.Resize(count);
+		frontBuffer.Resize(count);
+		backBuffer.Resize(count);
+		shapes.EnsureBodyCapacity(count);
 	}
 
 	private int AllocateSlot()

@@ -1,0 +1,151 @@
+using System;
+using _2DPhysics.Bodies;
+using _2DPhysics.Colliders;
+using _2DPhysics.Globals;
+
+namespace _2DPhysics.Serialization;
+
+// Deterministic FNV-1a state hash. Bodies are visited in slot index order and
+// inactive slots contribute a single marker, so the hash depends only on the
+// simulation state and never on container iteration order. Float fields are
+// hashed through their canonical IEEE-754 bit pattern (with -0.0 folded to
+// +0.0f), which makes two bit-identical simulations hash identically.
+public static class StateHasher
+{
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, uint64 tickCount)
+	{
+		uint64 hash = ComputeBodies(storage, tickCount);
+		HashShapes(ref hash, shapes);
+		return hash;
+	}
+
+	public static uint64 ComputeBodies(BodyStorage storage, uint64 tickCount)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		hash = PhysicsMath.Fnv1aHash(hash, tickCount);
+
+		int slotCount = storage.positions.Count;
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)slotCount);
+
+		for (int i = 0; i < slotCount; i++)
+		{
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)i);
+
+			bool isActive = storage.active[i];
+			hash = PhysicsMath.Fnv1aHash(hash, isActive ? (uint8)1 : (uint8)0);
+			if (!isActive)
+				continue;
+
+			hash = PhysicsMath.Fnv1aHash(hash, storage.generations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.flags[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.colliderTypes[i]);
+
+			hash = HashVector(hash, storage.positions[i]);
+			hash = HashVector(hash, storage.prevPositions[i]);
+			hash = HashVector(hash, storage.velocities[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.rotations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.prevRotations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.angularVelocities[i]);
+
+			hash = PhysicsMath.Fnv1aHash(hash, storage.masses[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.invMasses[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.inertias[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.invInertias[i]);
+			hash = HashVector(hash, storage.centersOfMass[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.gravityScales[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.linearDampings[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.angularDampings[i]);
+
+			// Accumulators and rest timers are carried into the next tick, so they
+			// are rollback state just like transforms and velocities.
+			hash = HashVector(hash, storage.forces[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.torques[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.sleepTimers[i]);
+		}
+
+		return hash;
+	}
+
+	public static uint64 ComputeShapes(ShapeStorage shapes)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashShapes(ref hash, shapes);
+		return hash;
+	}
+
+	private static uint64 HashVector(uint64 hash, nVector2 value)
+	{
+		var result = hash;
+		result = PhysicsMath.Fnv1aHash(result, value.x);
+		result = PhysicsMath.Fnv1aHash(result, value.y);
+		return result;
+	}
+
+	private static void HashShapes(ref uint64 hash, ShapeStorage shapes)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.circles.Count);
+		for (int i = 0; i < shapes.circles.Count; i++)
+		{
+			var shape = ref shapes.circles[i];
+			hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
+			hash = HashVector(hash, shape.offset);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.boxes.Count);
+		for (int i = 0; i < shapes.boxes.Count; i++)
+		{
+			var shape = ref shapes.boxes[i];
+			hash = HashVector(hash, shape.halfExtents);
+			hash = HashVector(hash, shape.offset);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.metas.Count);
+		for (int i = 0; i < shapes.metas.Count; i++)
+		{
+			var meta = ref shapes.metas[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)meta.type);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.categoryBits);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.maskBits);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.groupIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.friction);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextShapeIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);
+		for (int i = 0; i < shapes.firstShapeIndices.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.firstShapeIndices[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.chainVertices.Count);
+		for (int i = 0; i < shapes.chainVertices.Count; i++)
+			hash = HashVector(hash, shapes.chainVertices[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeMetas.Count);
+		for (int i = 0; i < shapes.freeMetas.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeMetas[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeCircles.Count);
+		for (int i = 0; i < shapes.freeCircles.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeCircles[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeBoxes.Count);
+		for (int i = 0; i < shapes.freeBoxes.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeBoxes[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainStarts.Count);
+		for (int i = 0; i < shapes.freeChainStarts.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChainStarts[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainCounts.Count);
+		for (int i = 0; i < shapes.freeChainCounts.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChainCounts[i]);
+	}
+}

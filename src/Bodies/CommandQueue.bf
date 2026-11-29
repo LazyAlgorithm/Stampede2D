@@ -1,0 +1,344 @@
+using System;
+using System.Collections;
+using _2DPhysics.Colliders;
+
+namespace _2DPhysics.Bodies;
+
+// Kind of mutation carried by a PhysicsCommand. Shape topology creation is not
+// queued: AddCircleShape/AddBoxShape must hand back a ShapeId to the caller, so
+// the plan lets them reserve that handle synchronously. Everything that only
+// changes simulation state, including body destruction and shape removal, goes
+// through the queue.
+public enum PhysicsCommandType : uint8
+{
+	None = 0,
+	SetPosition,
+	SetRotation,
+	SetVelocity,
+	SetAngularVelocity,
+	SetMass,
+	SetGravityScale,
+	SetStatic,
+	SetFreezeRotation,
+	SetLinearDamping,
+	SetAngularDamping,
+	ApplyForce,
+	ApplyTorque,
+	ApplyForceAtPoint,
+	ApplyImpulse,
+	ApplyAngularImpulse,
+	ClearForces,
+	WakeBody,
+	DestroyBody,
+	RemoveShape
+}
+
+// One tagged external mutation. (targetTick, sequenceId) is the deterministic
+// sort key: targetTick is the first tick the command must be applied for, and
+// sequenceId is assigned by the sender in lockstep/rollback code (or by the
+// owning PhysicsWorld for local calls). Senders must keep the pair unique; that
+// is what makes shuffled network arrival orders produce the same state.
+public struct PhysicsCommand
+{
+	public PhysicsCommandType type;
+	public uint64 targetTick;
+	public uint32 sequenceId;
+	public BodyId body;
+	public ShapeId shape;
+	public nVector2 vector;
+	public nVector2 point;
+	public float scalar;
+	public bool boolValue;
+
+	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
+	{
+		if (lhs.targetTick < rhs.targetTick)
+			return -1;
+		if (lhs.targetTick > rhs.targetTick)
+			return 1;
+		if (lhs.sequenceId < rhs.sequenceId)
+			return -1;
+		if (lhs.sequenceId > rhs.sequenceId)
+			return 1;
+		return 0;
+	}
+
+	public static PhysicsCommand SetPosition(BodyId body, nVector2 position, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetPosition;
+		command.body = body;
+		command.vector = position;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetRotation(BodyId body, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetRotation;
+		command.body = body;
+		command.scalar = rotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetVelocity(BodyId body, nVector2 velocity, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetVelocity;
+		command.body = body;
+		command.vector = velocity;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetAngularVelocity(BodyId body, float angularVelocity, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetAngularVelocity;
+		command.body = body;
+		command.scalar = angularVelocity;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetMass(BodyId body, float mass, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMass;
+		command.body = body;
+		command.scalar = mass;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetGravityScale(BodyId body, float gravityScale, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetGravityScale;
+		command.body = body;
+		command.scalar = gravityScale;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetStatic(BodyId body, bool isStatic, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetStatic;
+		command.body = body;
+		command.boolValue = isStatic;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetFreezeRotation(BodyId body, bool freezeRotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetFreezeRotation;
+		command.body = body;
+		command.boolValue = freezeRotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetLinearDamping(BodyId body, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetLinearDamping;
+		command.body = body;
+		command.scalar = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetAngularDamping(BodyId body, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetAngularDamping;
+		command.body = body;
+		command.scalar = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyForce(BodyId body, nVector2 force, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyForce;
+		command.body = body;
+		command.vector = force;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyTorque(BodyId body, float torque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyTorque;
+		command.body = body;
+		command.scalar = torque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyForceAtPoint(BodyId body, nVector2 force, nVector2 worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyForceAtPoint;
+		command.body = body;
+		command.vector = force;
+		command.point = worldPoint;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyImpulse(BodyId body, nVector2 impulse, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyImpulse;
+		command.body = body;
+		command.vector = impulse;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyAngularImpulse(BodyId body, float angularImpulse, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyAngularImpulse;
+		command.body = body;
+		command.scalar = angularImpulse;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ClearForces(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ClearForces;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand WakeBody(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .WakeBody;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand DestroyBody(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .DestroyBody;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand RemoveShape(ShapeId shape, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .RemoveShape;
+		command.shape = shape;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+}
+
+// Buffers external mutations until the tick they target. At the start of
+// PhysicsWorld.Step() every due command is extracted, sorted by
+// (targetTick, sequenceId) with an allocation-free stable insertion sort, and
+// applied before any physics runs. Both lists keep their capacity across ticks,
+// so draining a steady-state queue does not touch the heap.
+public class CommandQueue
+{
+	private List<PhysicsCommand> pending = new .() ~ delete _;
+	private List<PhysicsCommand> due = new .() ~ delete _;
+	private uint32 nextSequenceId = 1;
+
+	public int Count => pending.Count;
+
+	public uint32 NextSequenceId()
+	{
+		uint32 result = nextSequenceId;
+		nextSequenceId++;
+		if (nextSequenceId == 0)
+			nextSequenceId = 1;
+		return result;
+	}
+
+	public void Enqueue(PhysicsCommand command)
+	{
+		pending.Add(command);
+	}
+
+	// Removes every command whose targetTick has arrived and returns them sorted.
+	// The returned list is owned by the queue and stays valid only until the next
+	// ExtractDue call.
+	public List<PhysicsCommand> ExtractDue(uint64 tickCount)
+	{
+		due.Clear();
+
+		// Compact the pending list in place: due commands move to "due", the rest
+		// shift down to stay buffered for a later tick. O(n), no allocation.
+		int writeIndex = 0;
+		for (int readIndex = 0; readIndex < pending.Count; readIndex++)
+		{
+			PhysicsCommand command = pending[readIndex];
+			if (command.targetTick <= tickCount)
+				due.Add(command);
+			else
+			{
+				pending[writeIndex] = command;
+				writeIndex++;
+			}
+		}
+		if (writeIndex != pending.Count)
+			pending.Resize(writeIndex);
+
+		for (int i = 1; i < due.Count; i++)
+		{
+			PhysicsCommand value = due[i];
+			int j = i - 1;
+			while (j >= 0 && PhysicsCommand.CompareOrder(due[j], value) > 0)
+			{
+				due[j + 1] = due[j];
+				j--;
+			}
+			due[j + 1] = value;
+		}
+
+		return due;
+	}
+
+	public void Clear()
+	{
+		pending.Clear();
+		due.Clear();
+	}
+}

@@ -249,6 +249,24 @@ public struct Rigidbody
 			world.ApplyForceAtPoint(id, force, worldPoint);
 	}
 
+	public void ApplyImpulse(nVector2 impulse)
+	{
+		if (world != null)
+			world.ApplyImpulse(id, impulse);
+	}
+
+	public void ApplyAngularImpulse(float angularImpulse)
+	{
+		if (world != null)
+			world.ApplyAngularImpulse(id, angularImpulse);
+	}
+
+	public void Wake()
+	{
+		if (world != null)
+			world.WakeBody(id);
+	}
+
 	public void ClearForces()
 	{
 		if (world != null)
