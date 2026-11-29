@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 10;
+	public const uint32 FormatVersion = 11;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -167,9 +167,9 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
-		// Joint section (v10): metadata, the Distance/Revolute/Prismatic/Wheel/
-		// Mouse/Aux/Weld/Friction/Motor/Pulley/Gear typed pools (including
-		// accumulated warm-start impulses) and every free list.
+		// Joint section (v11): metadata, the Distance/Revolute/Prismatic/Wheel/
+		// Mouse/Aux/Weld/Friction/Motor/Pulley/Gear/Groove/Ratchet/Generic typed
+		// pools (including accumulated warm-start impulses) and every free list.
 		writer.WriteI32(joints.metas.Count);
 		for (int i = 0; i < joints.metas.Count; i++)
 		{
@@ -380,6 +380,50 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.reactionImpulse);
 		}
 
+		writer.WriteI32(joints.grooveJoints.Count);
+		for (int i = 0; i < joints.grooveJoints.Count; i++)
+		{
+			var joint = ref joints.grooveJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localGrooveB);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.axialImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		// The latched tooth is solver state, so it is serialized with the tuning
+		// values to keep rollback bit-exact.
+		writer.WriteI32(joints.ratchetJoints.Count);
+		for (int i = 0; i < joints.ratchetJoints.Count; i++)
+		{
+			var joint = ref joints.ratchetJoints[i];
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.pitch);
+			writer.WriteFloat(joint.phase);
+			writer.WriteFloat(joint.toothAngle);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.genericJoints.Count);
+		for (int i = 0; i < joints.genericJoints.Count; i++)
+		{
+			var joint = ref joints.genericJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.referenceAngle);
+			WriteGenericAxis(writer, joint.linearX);
+			WriteGenericAxis(writer, joint.linearY);
+			WriteGenericAxis(writer, joint.angular);
+			writer.WriteVector(joint.linearImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
 		writer.WriteI32List(joints.freeMetas);
 		writer.WriteI32List(joints.freeDistanceJoints);
 		writer.WriteI32List(joints.freeRevoluteJoints);
@@ -392,6 +436,9 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(joints.freeMotorJoints);
 		writer.WriteI32List(joints.freePulleyJoints);
 		writer.WriteI32List(joints.freeGearJoints);
+		writer.WriteI32List(joints.freeGrooveJoints);
+		writer.WriteI32List(joints.freeRatchetJoints);
+		writer.WriteI32List(joints.freeGenericJoints);
 
 		writer.WriteI32(warmStart.Count);
 		for (int i = 0; i < warmStart.Count; i++)
@@ -1490,6 +1537,138 @@ public static class PhysicsSnapshot
 			joints.gearJoints[i] = joint;
 		}
 
+		int grooveCount;
+		if (!reader.ReadI32(out grooveCount) || grooveCount < 0)
+			return false;
+		joints.grooveJoints.Resize(grooveCount);
+		for (int i = 0; i < grooveCount; i++)
+		{
+			nVector2 localAnchorA;
+			nVector2 localGrooveB;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			float perpImpulse;
+			float axialImpulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localGrooveB))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out axialImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			GrooveJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localGrooveB = localGrooveB;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.perpImpulse = perpImpulse;
+			joint.axialImpulse = axialImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.grooveJoints[i] = joint;
+		}
+
+		int ratchetCount;
+		if (!reader.ReadI32(out ratchetCount) || ratchetCount < 0)
+			return false;
+		joints.ratchetJoints.Resize(ratchetCount);
+		for (int i = 0; i < ratchetCount; i++)
+		{
+			float referenceAngle;
+			float pitch;
+			float phase;
+			float toothAngle;
+			float impulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out pitch))
+				return false;
+			if (!reader.ReadFloat(out phase))
+				return false;
+			if (!reader.ReadFloat(out toothAngle))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			RatchetJoint joint = default;
+			joint.referenceAngle = referenceAngle;
+			joint.pitch = pitch;
+			joint.phase = phase;
+			joint.toothAngle = toothAngle;
+			joint.impulse = impulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.ratchetJoints[i] = joint;
+		}
+
+		int genericCount;
+		if (!reader.ReadI32(out genericCount) || genericCount < 0)
+			return false;
+		joints.genericJoints.Resize(genericCount);
+		for (int i = 0; i < genericCount; i++)
+		{
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			float referenceAngle;
+			GenericAxis linearX;
+			GenericAxis linearY;
+			GenericAxis angular;
+			nVector2 linearImpulse;
+			float angularImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!ReadGenericAxis(ref reader, out linearX))
+				return false;
+			if (!ReadGenericAxis(ref reader, out linearY))
+				return false;
+			if (!ReadGenericAxis(ref reader, out angular))
+				return false;
+			if (!reader.ReadVector(out linearImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			GenericJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.referenceAngle = referenceAngle;
+			joint.linearX = linearX;
+			joint.linearY = linearY;
+			joint.angular = angular;
+			joint.linearImpulse = linearImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.genericJoints[i] = joint;
+		}
+
 		if (!ReadI32List(ref reader, joints.freeMetas))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
@@ -1513,6 +1692,12 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, joints.freePulleyJoints))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeGearJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGrooveJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeRatchetJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGenericJoints))
 			return false;
 
 		int warmStartCount;
@@ -1545,6 +1730,57 @@ public static class PhysicsSnapshot
 		if (reader.failed || reader.position != buffer.Count)
 			return false;
 
+		return true;
+	}
+
+	private static void WriteGenericAxis(Writer writer, GenericAxis axis)
+	{
+		writer.WriteU8((uint8)axis.mode);
+		writer.WriteFloat(axis.lower);
+		writer.WriteFloat(axis.upper);
+		writer.WriteFloat(axis.stiffness);
+		writer.WriteFloat(axis.damping);
+		writer.WriteFloat(axis.motorSpeed);
+		writer.WriteFloat(axis.maxMotorForce);
+	}
+
+	private static bool ReadGenericAxis(ref Reader reader, out GenericAxis axis)
+	{
+		axis = default;
+
+		uint8 mode;
+		float lower;
+		float upper;
+		float stiffness;
+		float damping;
+		float motorSpeed;
+		float maxMotorForce;
+
+		if (!reader.ReadU8(out mode))
+			return false;
+		if (!reader.ReadFloat(out lower))
+			return false;
+		if (!reader.ReadFloat(out upper))
+			return false;
+		if (!reader.ReadFloat(out stiffness))
+			return false;
+		if (!reader.ReadFloat(out damping))
+			return false;
+		if (!reader.ReadFloat(out motorSpeed))
+			return false;
+		if (!reader.ReadFloat(out maxMotorForce))
+			return false;
+
+		if (mode > (uint8)JointDofMode.Motor)
+			return false;
+
+		axis.mode = (JointDofMode)mode;
+		axis.lower = lower;
+		axis.upper = upper;
+		axis.stiffness = stiffness;
+		axis.damping = damping;
+		axis.motorSpeed = motorSpeed;
+		axis.maxMotorForce = maxMotorForce;
 		return true;
 	}
 

@@ -671,6 +671,86 @@ public class PhysicsWorld
 		}
 	}
 
+	// Groove joint from a fully authored definition.
+	public JointId AddGrooveJoint(GrooveJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGrooveJoint(def);
+	}
+
+	// Groove joint whose segment and body anchor are given in world space. Body B's
+	// anchor is free to slide along the segment but cannot leave it.
+	public JointId AddGrooveJoint(BodyId bodyA, BodyId bodyB, nVector2 worldGrooveA, nVector2 worldGrooveB,
+		nVector2 worldAnchorB, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GrooveJointDef def = GrooveJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldGrooveA, worldGrooveB, worldAnchorB);
+			def.collideConnected = collideConnected;
+			return joints.CreateGrooveJoint(def);
+		}
+	}
+
+	// Ratchet joint from a fully authored definition.
+	public JointId AddRatchetJoint(RatchetJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateRatchetJoint(def);
+	}
+
+	// One-way angular ratchet between two bodies. The reference angle is captured
+	// at creation, so the current relative angle starts at the origin of the tooth
+	// pattern offset by phase.
+	public JointId AddRatchetJoint(BodyId bodyA, BodyId bodyB, float pitch, float phase = 0.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RatchetJointDef def = RatchetJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.pitch = pitch;
+			def.phase = phase;
+			def.collideConnected = collideConnected;
+			return joints.CreateRatchetJoint(def);
+		}
+	}
+
+	// One-way ratchet between body A and the fixed world orientation.
+	public JointId AddRatchetJoint(BodyId bodyA, float pitch, float phase = 0.0f)
+	{
+		using (syncMonitor.Enter())
+		{
+			RatchetJointDef def = RatchetJointDef.Default();
+			def.bodyA = bodyA;
+			def.pitch = pitch;
+			def.phase = phase;
+			return joints.CreateRatchetJoint(def);
+		}
+	}
+
+	// Generic configurable joint from a fully authored definition.
+	public JointId AddGenericJoint(GenericJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGenericJoint(def);
+	}
+
+	// Generic joint whose local anchors are derived from a shared world anchor and
+	// whose three degrees of freedom are configured by the caller.
+	public JointId AddGenericJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor,
+		GenericAxis linearX, GenericAxis linearY, GenericAxis angular, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GenericJointDef def = GenericJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.linearX = linearX;
+			def.linearY = linearY;
+			def.angular = angular;
+			def.collideConnected = collideConnected;
+			return joints.CreateGenericJoint(def);
+		}
+	}
+
 	// Drag joint pulling the body center towards a world target.
 	public JointId AddMouseJoint(BodyId body, nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{
@@ -1007,6 +1087,24 @@ public class PhysicsWorld
 			return joints.TryGetGearJoint(id, out joint);
 	}
 
+	public bool TryGetGrooveJoint(JointId id, out GrooveJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGrooveJoint(id, out joint);
+	}
+
+	public bool TryGetRatchetJoint(JointId id, out RatchetJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetRatchetJoint(id, out joint);
+	}
+
+	public bool TryGetGenericJoint(JointId id, out GenericJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGenericJoint(id, out joint);
+	}
+
 	// Relative joint angle of a revolute joint. World-anchored hinges report the
 	// body rotation relative to the captured reference angle.
 	public bool GetJointAngle(JointId id, out float angle)
@@ -1260,6 +1358,22 @@ public class PhysicsWorld
 				localAnchorA = joint.localAnchorA;
 				localAnchorB = joint.localAnchorB;
 				worldAnchorB = .Zero;
+			}
+			else if (meta.type == .Groove && meta.poolIndex < joints.grooveJoints.Count)
+			{
+				// The groove start is body A's anchor; the end is available through
+				// TryGetGrooveJoint().
+				GrooveJoint joint = joints.grooveJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Generic && meta.poolIndex < joints.genericJoints.Count)
+			{
+				GenericJoint joint = joints.genericJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
 			}
 			else
 				return false;
@@ -2567,6 +2681,12 @@ public class PhysicsWorld
 			joints.ApplyCreatePulleyJoint(command.joint, command.pulleyDef);
 		case .CreateGearJoint:
 			joints.ApplyCreateGearJoint(command.joint, command.gearDef);
+		case .CreateGrooveJoint:
+			joints.ApplyCreateGrooveJoint(command.joint, command.grooveDef);
+		case .CreateRatchetJoint:
+			joints.ApplyCreateRatchetJoint(command.joint, command.ratchetDef);
+		case .CreateGenericJoint:
+			joints.ApplyCreateGenericJoint(command.joint, command.genericDef);
 		case .CreateMouseJoint:
 			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
 		case .CreateDampedRotarySpring:

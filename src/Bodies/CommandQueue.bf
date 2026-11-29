@@ -56,7 +56,10 @@ public enum PhysicsCommandType : uint8
 	SetJointMotorTarget,
 	SetJointMotorLimits,
 	CreatePulleyJoint,
-	CreateGearJoint
+	CreateGearJoint,
+	CreateGrooveJoint,
+	CreateRatchetJoint,
+	CreateGenericJoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -94,6 +97,9 @@ public struct PhysicsCommand
 	public MotorJointDef motorDef;
 	public PulleyJointDef pulleyDef;
 	public GearJointDef gearDef;
+	public GrooveJointDef grooveDef;
+	public RatchetJointDef ratchetDef;
+	public GenericJointDef genericDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -454,6 +460,39 @@ public struct PhysicsCommand
 		command.type = .CreateGearJoint;
 		command.joint = id;
 		command.gearDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateGrooveJoint(GrooveJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGrooveJoint;
+		command.joint = id;
+		command.grooveDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateRatchetJoint(RatchetJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRatchetJoint;
+		command.joint = id;
+		command.ratchetDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateGenericJoint(GenericJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGenericJoint;
+		command.joint = id;
+		command.genericDef = def;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

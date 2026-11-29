@@ -747,3 +747,207 @@ public struct GearJointDef
 		return def;
 	}
 }
+
+// Authoring data for a Groove joint. The groove is the segment from
+// localAnchorA (start) to localGrooveB (end) in body A's local frame; body B's
+// anchor is free to slide along it but cannot leave it. FromWorldAnchors()
+// converts a world-space groove segment plus world anchor into the local form,
+// and an invalid body B turns the moving anchor into the fixed world point
+// worldAnchorB.
+public struct GrooveJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;      // Groove start (body A local)
+	public nVector2 localGrooveB;      // Groove end (body A local)
+	public nVector2 localAnchorB;      // Body B anchor (body B local)
+	public nVector2 worldAnchorB;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GrooveJointDef Default()
+	{
+		GrooveJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localGrooveB = .(1.0f, 0.0f);
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a world-space groove segment and a world-space body anchor into
+	// the body-local form used by the solver.
+	public static GrooveJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
+		nVector2 worldGrooveA, nVector2 worldGrooveB, nVector2 worldAnchorB)
+	{
+		GrooveJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldGrooveA - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localGrooveB = (worldGrooveB - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		}
+		else
+		{
+			def.localAnchorA = worldGrooveA;
+			def.localGrooveB = worldGrooveB;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchorB - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchorB;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Ratchet joint. The relative angle may increase freely,
+// while backward rotation is blocked at the current tooth. `pitch` is the tooth
+// spacing in radians and `phase` shifts the tooth pattern; both are stored in
+// the relative-angle frame defined by referenceAngle.
+public struct RatchetJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float pitch;                // Tooth spacing (rad), must be positive
+	public float phase;                // Tooth offset (rad)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RatchetJointDef Default()
+	{
+		RatchetJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.pitch = 0.1f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a Generic joint. The three degrees of freedom are body A's
+// local X and Y translation and the relative angle. The Default() leaves every
+// degree of freedom free; Hinge() and Slider() build the two common
+// compositions used by the tests.
+public struct GenericJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public GenericAxis linearX;
+	public GenericAxis linearY;
+	public GenericAxis angular;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GenericJointDef Default()
+	{
+		GenericJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.linearX = GenericAxis.FreeAxis();
+		def.linearY = GenericAxis.FreeAxis();
+		def.angular = GenericAxis.FreeAxis();
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a shared world anchor into the body-local form. A missing body B
+	// turns the joint into one anchored to the fixed world point.
+	public static GenericJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+
+	// Hinge composition: both linear axes locked, rotation free.
+	public static GenericJointDef Hinge(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.linearX = GenericAxis.LockedAxis();
+		def.linearY = GenericAxis.LockedAxis();
+		return def;
+	}
+
+	// Slider composition: translation along body A's local X axis, with the
+	// perpendicular translation and the relative rotation locked.
+	public static GenericJointDef Slider(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.linearY = GenericAxis.LockedAxis();
+		def.angular = GenericAxis.LockedAxis();
+		return def;
+	}
+}

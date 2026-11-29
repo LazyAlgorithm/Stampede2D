@@ -63,6 +63,9 @@ class Program
 
 			if (args[argIndex] == "--test-joint-pulley-gear")
 				return JointPulleyGearTests.Run();
+
+			if (args[argIndex] == "--test-joint-groove-ratchet-breakable")
+				return JointGrooveRatchetBreakableTests.Run();
 		}
 
 		const int32 screenWidth = 1200;
@@ -233,7 +236,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 16;
+		const int32 suiteCount = 17;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -298,6 +301,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-pulley-gear ===");
 		if (JointPulleyGearTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-groove-ratchet-breakable ===");
+		if (JointGrooveRatchetBreakableTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

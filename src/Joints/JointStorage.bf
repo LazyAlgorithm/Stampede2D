@@ -33,6 +33,9 @@ public struct JointMeta
 // them without touching the typed pools.
 public class JointStorage
 {
+	// (1e-5 m)^2: a shorter groove has no usable axis.
+	const float MinGrooveLengthSquared = 0.0000001f;
+
 	public BodyStorage bodies;
 
 	public List<JointMeta> metas = new .() ~ delete _;
@@ -47,6 +50,9 @@ public class JointStorage
 	public List<MotorJoint> motorJoints = new .() ~ delete _;
 	public List<PulleyJoint> pulleyJoints = new .() ~ delete _;
 	public List<GearJoint> gearJoints = new .() ~ delete _;
+	public List<GrooveJoint> grooveJoints = new .() ~ delete _;
+	public List<RatchetJoint> ratchetJoints = new .() ~ delete _;
+	public List<GenericJoint> genericJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
@@ -60,6 +66,9 @@ public class JointStorage
 	public List<int> freeMotorJoints = new .() ~ delete _;
 	public List<int> freePulleyJoints = new .() ~ delete _;
 	public List<int> freeGearJoints = new .() ~ delete _;
+	public List<int> freeGrooveJoints = new .() ~ delete _;
+	public List<int> freeRatchetJoints = new .() ~ delete _;
+	public List<int> freeGenericJoints = new .() ~ delete _;
 
 	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
 	// not allocate in steady state.
@@ -1117,6 +1126,303 @@ public class JointStorage
 		AttachToChain(index, movingIndexB);
 	}
 
+	public JointId CreateGrooveJoint(GrooveJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGrooveJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Groove joint. Body A must be live, body B (when
+	// present) must be a different live body, and the groove segment must have a
+	// non-zero length so the axis is well defined. An invalid body B stores the
+	// moving anchor as worldAnchorB.
+	public void ApplyCreateGrooveJoint(JointId id, GrooveJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		nVector2 groove = def.localGrooveB - def.localAnchorA;
+		if (groove.LengthSquared <= MinGrooveLengthSquared)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateGrooveSlot();
+		GrooveJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localGrooveB = def.localGrooveB;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = hasBodyB ? .Zero : def.worldAnchorB;
+		grooveJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Groove;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateRatchetJoint(RatchetJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateRatchetJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Ratchet joint. The reference angle is captured
+	// from the body rotations unless supplied explicitly, and the initial tooth
+	// is the greatest tooth at or below the current relative angle. A non-positive
+	// pitch is degenerate (no teeth) and releases the slot.
+	public void ApplyCreateRatchetJoint(JointId id, RatchetJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float pitch = def.pitch;
+		if (!(pitch > 0.0f))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float phase = def.phase;
+		float theta = hasBodyB
+			? bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA] - referenceAngle
+			: bodies.rotations[bodyIndexA] - referenceAngle;
+		float toothAngle = phase + pitch * PhysicsMath.Floor((theta - phase) / pitch);
+
+		int poolIndex = AllocateRatchetSlot();
+		RatchetJoint joint = default;
+		joint.referenceAngle = referenceAngle;
+		joint.pitch = pitch;
+		joint.phase = phase;
+		joint.toothAngle = toothAngle;
+		ratchetJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Ratchet;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateGenericJoint(GenericJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGenericJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Generic joint. Body A must be live and body B
+	// (when present) a different live body. Each axis mode must be a known
+	// JointDofMode; a limited axis with lower > upper has its bounds swapped so
+	// authoring order never silently disables the limit.
+	public void ApplyCreateGenericJoint(JointId id, GenericJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!IsValidGenericAxis(def.linearX) || !IsValidGenericAxis(def.linearY) || !IsValidGenericAxis(def.angular))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		int poolIndex = AllocateGenericSlot();
+		GenericJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = hasBodyB ? .Zero : def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.linearX = NormalizeGenericAxis(def.linearX);
+		joint.linearY = NormalizeGenericAxis(def.linearY);
+		joint.angular = NormalizeGenericAxis(def.angular);
+		genericJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.linearX.mode == .Spring || joint.linearY.mode == .Spring || joint.angular.mode == .Spring)
+			flags = flags | .UseSpring;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Generic;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	private static bool IsValidGenericAxis(GenericAxis axis)
+	{
+		return (uint8)axis.mode <= (uint8)JointDofMode.Motor;
+	}
+
+	// Clamps spring tuning to non-negative values and orders limited bounds.
+	private static GenericAxis NormalizeGenericAxis(GenericAxis axis)
+	{
+		GenericAxis result = axis;
+		if (result.mode == .Spring)
+		{
+			result.stiffness = result.stiffness > 0.0f ? result.stiffness : 0.0f;
+			result.damping = result.damping > 0.0f ? result.damping : 0.0f;
+		}
+		else if (result.mode == .Limited && result.lower > result.upper)
+		{
+			float swap = result.lower;
+			result.lower = result.upper;
+			result.upper = swap;
+		}
+		else if (result.mode == .Motor)
+			result.maxMotorForce = result.maxMotorForce > 0.0f ? result.maxMotorForce : 0.0f;
+		return result;
+	}
+
 	// A gear may only reference a revolute or prismatic joint; a gear-of-gear
 	// reference would make dependent destruction recursive and is rejected.
 	private bool IsGearReference(JointId id)
@@ -1266,6 +1572,12 @@ public class JointStorage
 				freePulleyJoints.Add(meta.poolIndex);
 			case .Gear:
 				freeGearJoints.Add(meta.poolIndex);
+			case .Groove:
+				freeGrooveJoints.Add(meta.poolIndex);
+			case .Ratchet:
+				freeRatchetJoints.Add(meta.poolIndex);
+			case .Generic:
+				freeGenericJoints.Add(meta.poolIndex);
 			default:
 				break;
 			}
@@ -1794,6 +2106,48 @@ public class JointStorage
 		return true;
 	}
 
+	public bool TryGetGrooveJoint(JointId id, out GrooveJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Groove
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= grooveJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = grooveJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetRatchetJoint(JointId id, out RatchetJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Ratchet
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= ratchetJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = ratchetJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetGenericJoint(JointId id, out GenericJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Generic
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= genericJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = genericJoints[metas[index].poolIndex];
+		return true;
+	}
+
 	// collideConnected broadphase rejection. Walks one body's intrusive list in
 	// ascending JointId order and drops the pair as soon as an enabled joint
 	// without CollideConnected connects the two bodies.
@@ -1849,12 +2203,14 @@ public class JointStorage
 			+ mouseJoints.Capacity + auxJoints.Capacity
 			+ weldJoints.Capacity + frictionJoints.Capacity + motorJoints.Capacity
 			+ pulleyJoints.Capacity + gearJoints.Capacity
+			+ grooveJoints.Capacity + ratchetJoints.Capacity + genericJoints.Capacity
 			+ freeMetas.Capacity
 			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
 			+ freePrismaticJoints.Capacity + freeWheelJoints.Capacity
 			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
 			+ freeWeldJoints.Capacity + freeFrictionJoints.Capacity + freeMotorJoints.Capacity
 			+ freePulleyJoints.Capacity + freeGearJoints.Capacity
+			+ freeGrooveJoints.Capacity + freeRatchetJoints.Capacity + freeGenericJoints.Capacity
 			+ destroyScratch.Capacity + dependentGears.Capacity;
 	}
 
@@ -2042,6 +2398,57 @@ public class JointStorage
 
 		GearJoint joint = default;
 		gearJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGrooveSlot()
+	{
+		int poolIndex;
+		if (freeGrooveJoints.Count > 0)
+			poolIndex = freeGrooveJoints.PopBack();
+		else
+		{
+			poolIndex = grooveJoints.Count;
+			GrooveJoint fresh = default;
+			grooveJoints.Add(fresh);
+		}
+
+		GrooveJoint joint = default;
+		grooveJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateRatchetSlot()
+	{
+		int poolIndex;
+		if (freeRatchetJoints.Count > 0)
+			poolIndex = freeRatchetJoints.PopBack();
+		else
+		{
+			poolIndex = ratchetJoints.Count;
+			RatchetJoint fresh = default;
+			ratchetJoints.Add(fresh);
+		}
+
+		RatchetJoint joint = default;
+		ratchetJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGenericSlot()
+	{
+		int poolIndex;
+		if (freeGenericJoints.Count > 0)
+			poolIndex = freeGenericJoints.PopBack();
+		else
+		{
+			poolIndex = genericJoints.Count;
+			GenericJoint fresh = default;
+			genericJoints.Add(fresh);
+		}
+
+		GenericJoint joint = default;
+		genericJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

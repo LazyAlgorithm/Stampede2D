@@ -31,6 +31,19 @@ public static class PhysicsMath
 
 	public static Scalar Abs(Scalar value) => Math.Abs(value);
 
+	// Deterministic floor used by the ratchet tooth lattice. Ratchet angles are
+	// small and finite, so the int32 truncation is exact.
+	public static Scalar Floor(Scalar value)
+	{
+		if (value >= 0.0f)
+			return (Scalar)(int32)value;
+
+		int32 truncated = (int32)value;
+		if ((Scalar)truncated == value)
+			return value;
+		return (Scalar)(truncated - 1);
+	}
+
 	// -0.0f compares equal to +0.0f; always publish the canonical +0.0f pattern.
 	public static Scalar NormalizeZero(Scalar value)
 	{

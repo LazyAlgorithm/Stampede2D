@@ -238,6 +238,50 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
 		}
 
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.grooveJoints.Count);
+		for (int i = 0; i < joints.grooveJoints.Count; i++)
+		{
+			var joint = ref joints.grooveJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localGrooveB);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.perpImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.axialImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		// The latched tooth is solver state: two peers that diverge on it would
+		// ratchet differently, so it is part of the hash.
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.ratchetJoints.Count);
+		for (int i = 0; i < joints.ratchetJoints.Count; i++)
+		{
+			var joint = ref joints.ratchetJoints[i];
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.pitch);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.phase);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.toothAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.genericJoints.Count);
+		for (int i = 0; i < joints.genericJoints.Count; i++)
+		{
+			var joint = ref joints.genericJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = HashGenericAxis(hash, joint.linearX);
+			hash = HashGenericAxis(hash, joint.linearY);
+			hash = HashGenericAxis(hash, joint.angular);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMetas.Count);
 		for (int i = 0; i < joints.freeMetas.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMetas[i]);
@@ -285,6 +329,34 @@ public static class StateHasher
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGearJoints.Count);
 		for (int i = 0; i < joints.freeGearJoints.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGearJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGrooveJoints.Count);
+		for (int i = 0; i < joints.freeGrooveJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGrooveJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeRatchetJoints.Count);
+		for (int i = 0; i < joints.freeRatchetJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeRatchetJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGenericJoints.Count);
+		for (int i = 0; i < joints.freeGenericJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGenericJoints[i]);
+	}
+
+	// A configurable axis contributes its mode and every tuning value; unused
+	// fields are still hashed so two authoring paths that differ invisibly to the
+	// solver produce different hashes.
+	private static uint64 HashGenericAxis(uint64 hash, GenericAxis axis)
+	{
+		var result = hash;
+		result = PhysicsMath.Fnv1aHash(result, (uint8)axis.mode);
+		result = PhysicsMath.Fnv1aHash(result, axis.lower);
+		result = PhysicsMath.Fnv1aHash(result, axis.upper);
+		result = PhysicsMath.Fnv1aHash(result, axis.stiffness);
+		result = PhysicsMath.Fnv1aHash(result, axis.damping);
+		result = PhysicsMath.Fnv1aHash(result, axis.motorSpeed);
+		result = PhysicsMath.Fnv1aHash(result, axis.maxMotorForce);
+		return result;
 	}
 
 	// The cached contact impulses decide next tick's trajectory, so a state hash
