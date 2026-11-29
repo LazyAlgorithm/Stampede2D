@@ -32,9 +32,9 @@ public static class ShapeGeometryTests
 	private static void TestPolygonWindingAndValidation()
 	{
 		// A CCW unit square is accepted as-is and gets outward edge normals.
-		nVector2[4] ccw = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
+		Vector2D[4] ccw = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
 		PolygonShape polygon;
-		Check(PolygonShape.TryCreate(Span<nVector2>(&ccw[0], 4), out polygon), "CCW square is accepted");
+		Check(PolygonShape.TryCreate(Span<Vector2D>(&ccw[0], 4), out polygon), "CCW square is accepted");
 		Check(polygon.count == 4, "CCW square keeps four vertices");
 		CheckNear(polygon.ComputeArea(), 1.0f, 0.00001f, "CCW square area");
 		CheckNear(polygon.normals[0].x, 0.0f, 0.00001f, "bottom edge normal x");
@@ -47,9 +47,9 @@ public static class ShapeGeometryTests
 		CheckNear(polygon.normals[3].y, 0.0f, 0.00001f, "left edge normal y");
 
 		// A clockwise square is auto-reversed into CCW order.
-		nVector2[4] clockwise = .(.(0.0f, 0.0f), .(0.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 0.0f));
+		Vector2D[4] clockwise = .(.(0.0f, 0.0f), .(0.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 0.0f));
 		PolygonShape wound;
-		Check(PolygonShape.TryCreate(Span<nVector2>(&clockwise[0], 4), out wound), "CW square is accepted");
+		Check(PolygonShape.TryCreate(Span<Vector2D>(&clockwise[0], 4), out wound), "CW square is accepted");
 		Check(wound.ComputeArea() > 0.9999f, "CW input is rewound to CCW");
 		CheckNear(wound.ComputeCentroid().x, 0.5f, 0.00001f, "rewound square centroid x");
 		CheckNear(wound.ComputeCentroid().y, 0.5f, 0.00001f, "rewound square centroid y");
@@ -58,31 +58,31 @@ public static class ShapeGeometryTests
 
 		// Non-convex, oversized, collinear, duplicated and degenerate polygons
 		// are all rejected and leave the output untouched.
-		nVector2[6] concave = .(.(0.0f, 0.0f), .(2.0f, 0.0f), .(2.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 2.0f), .(0.0f, 2.0f));
+		Vector2D[6] concave = .(.(0.0f, 0.0f), .(2.0f, 0.0f), .(2.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 2.0f), .(0.0f, 2.0f));
 		PolygonShape rejected;
-		Check(!PolygonShape.TryCreate(Span<nVector2>(&concave[0], 6), out rejected), "concave polygon is rejected");
+		Check(!PolygonShape.TryCreate(Span<Vector2D>(&concave[0], 6), out rejected), "concave polygon is rejected");
 		Check(!rejected.IsValid(), "rejected polygon stays invalid");
 
-		nVector2[9] oversized = .(
+		Vector2D[9] oversized = .(
 			.(0.0f, 0.0f), .(1.0f, 0.0f), .(2.0f, 0.0f), .(3.0f, 0.0f), .(4.0f, 0.0f),
 			.(5.0f, 0.0f), .(6.0f, 0.0f), .(7.0f, 0.0f), .(8.0f, 1.0f));
-		Check(!PolygonShape.TryCreate(Span<nVector2>(&oversized[0], 9), out rejected), "more than eight vertices is rejected");
+		Check(!PolygonShape.TryCreate(Span<Vector2D>(&oversized[0], 9), out rejected), "more than eight vertices is rejected");
 
-		nVector2[5] collinear = .(.(0.0f, 0.0f), .(0.5f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
-		Check(!PolygonShape.TryCreate(Span<nVector2>(&collinear[0], 5), out rejected), "collinear vertex is rejected");
+		Vector2D[5] collinear = .(.(0.0f, 0.0f), .(0.5f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
+		Check(!PolygonShape.TryCreate(Span<Vector2D>(&collinear[0], 5), out rejected), "collinear vertex is rejected");
 
-		nVector2[4] duplicated = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(1.0f, 1.0f));
-		Check(!PolygonShape.TryCreate(Span<nVector2>(&duplicated[0], 4), out rejected), "duplicate vertex is rejected");
+		Vector2D[4] duplicated = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(1.0f, 1.0f));
+		Check(!PolygonShape.TryCreate(Span<Vector2D>(&duplicated[0], 4), out rejected), "duplicate vertex is rejected");
 
-		nVector2[3] degenerate = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(2.0f, 0.0f));
-		Check(!PolygonShape.TryCreate(Span<nVector2>(&degenerate[0], 3), out rejected), "zero-area polygon is rejected");
+		Vector2D[3] degenerate = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(2.0f, 0.0f));
+		Check(!PolygonShape.TryCreate(Span<Vector2D>(&degenerate[0], 3), out rejected), "zero-area polygon is rejected");
 	}
 
 	private static void TestPolygonMassProperties()
 	{
-		nVector2[4] square = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
+		Vector2D[4] square = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(1.0f, 1.0f), .(0.0f, 1.0f));
 		PolygonShape polygon;
-		Check(PolygonShape.TryCreate(Span<nVector2>(&square[0], 4), out polygon), "square polygon for mass checks");
+		Check(PolygonShape.TryCreate(Span<Vector2D>(&square[0], 4), out polygon), "square polygon for mass checks");
 
 		// Solid square: I = m * (w^2 + h^2) / 12 = m / 6 for a unit square.
 		CheckNear(polygon.ComputeInertia(1.0f), 1.0f / 6.0f, 0.000001f, "unit square inertia");
@@ -104,17 +104,17 @@ public static class ShapeGeometryTests
 
 		// Inertia is reported about the centroid, so translating the vertices
 		// must not change it.
-		nVector2[4] translated = .(.(5.0f, 7.0f), .(6.0f, 7.0f), .(6.0f, 8.0f), .(5.0f, 8.0f));
+		Vector2D[4] translated = .(.(5.0f, 7.0f), .(6.0f, 7.0f), .(6.0f, 8.0f), .(5.0f, 8.0f));
 		PolygonShape moved;
-		Check(PolygonShape.TryCreate(Span<nVector2>(&translated[0], 4), out moved), "translated square is accepted");
+		Check(PolygonShape.TryCreate(Span<Vector2D>(&translated[0], 4), out moved), "translated square is accepted");
 		CheckNear(moved.ComputeCentroid().x, 5.5f, 0.00001f, "translated square centroid x");
 		CheckNear(moved.ComputeCentroid().y, 7.5f, 0.00001f, "translated square centroid y");
 		CheckNear(moved.ComputeInertia(1.0f), 1.0f / 6.0f, 0.00001f, "polygon inertia is translation invariant");
 
 		// Right triangle with unit legs: I = m * (a^2 + b^2) / 18 = 1/9.
-		nVector2[3] triangle = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(0.0f, 1.0f));
+		Vector2D[3] triangle = .(.(0.0f, 0.0f), .(1.0f, 0.0f), .(0.0f, 1.0f));
 		PolygonShape rightTriangle;
-		Check(PolygonShape.TryCreate(Span<nVector2>(&triangle[0], 3), out rightTriangle), "triangle is accepted");
+		Check(PolygonShape.TryCreate(Span<Vector2D>(&triangle[0], 3), out rightTriangle), "triangle is accepted");
 		CheckNear(rightTriangle.ComputeArea(), 0.5f, 0.00001f, "triangle area");
 		CheckNear(rightTriangle.ComputeCentroid().x, 1.0f / 3.0f, 0.00001f, "triangle centroid x");
 		CheckNear(rightTriangle.ComputeCentroid().y, 1.0f / 3.0f, 0.00001f, "triangle centroid y");
@@ -178,7 +178,7 @@ public static class ShapeGeometryTests
 		CheckNear(quarter.max.x, 1.0f, 0.0001f, "rotated segment AABB max x");
 		CheckNear(quarter.max.y, 3.0f, 0.0001f, "rotated segment AABB max y");
 
-		List<nVector2> vertices = scope .();
+		List<Vector2D> vertices = scope .();
 		vertices.Add(.(0.0f, 0.0f));
 		vertices.Add(.(1.0f, 0.0f));
 		vertices.Add(.(1.0f, 1.0f));
@@ -215,8 +215,8 @@ public static class ShapeGeometryTests
 
 		// Dynamic body with a polygon square of side 1 centred at (2, 0).
 		Rigidbody body = world.AddBody(.Zero, mass: 2.0f);
-		nVector2[4] square = .(.(1.5f, -0.5f), .(2.5f, -0.5f), .(2.5f, 0.5f), .(1.5f, 0.5f));
-		ShapeId polygonShape = body.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		Vector2D[4] square = .(.(1.5f, -0.5f), .(2.5f, -0.5f), .(2.5f, 0.5f), .(1.5f, 0.5f));
+		ShapeId polygonShape = body.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
 		Check(polygonShape.IsValid, "polygon shape is created through Rigidbody");
 		Check(world.IsShapeValid(polygonShape), "polygon shape is live in storage");
@@ -260,8 +260,8 @@ public static class ShapeGeometryTests
 
 		// A concave polygon is rejected at the creation API and never attaches.
 		int shapeCountBefore = body.shapeCount;
-		nVector2[6] concave = .(.(0.0f, 0.0f), .(2.0f, 0.0f), .(2.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 2.0f), .(0.0f, 2.0f));
-		ShapeId rejected = body.AddPolygonShape(Span<nVector2>(&concave[0], 6));
+		Vector2D[6] concave = .(.(0.0f, 0.0f), .(2.0f, 0.0f), .(2.0f, 1.0f), .(1.0f, 1.0f), .(1.0f, 2.0f), .(0.0f, 2.0f));
+		ShapeId rejected = body.AddPolygonShape(Span<Vector2D>(&concave[0], 6));
 		Check(!rejected.IsValid, "concave polygon is rejected by the creation API");
 		Check(body.shapeCount == shapeCountBefore, "rejected polygon does not attach to the body");
 
@@ -272,7 +272,7 @@ public static class ShapeGeometryTests
 
 		// Static terrain built from a chain and a segment.
 		Rigidbody terrain = world.AddBody(.Zero, mass: 1.0f, isStatic: true);
-		List<nVector2> chainVertices = scope .();
+		List<Vector2D> chainVertices = scope .();
 		chainVertices.Add(.(0.0f, 0.0f));
 		chainVertices.Add(.(1.0f, 0.0f));
 		chainVertices.Add(.(1.0f, 1.0f));
@@ -298,12 +298,12 @@ public static class ShapeGeometryTests
 		world.useWorldBounds = false;
 
 		Rigidbody body = world.AddBody(.Zero, mass: 2.0f);
-		nVector2[4] square = .(.(1.5f, -0.5f), .(2.5f, -0.5f), .(2.5f, 0.5f), .(1.5f, 0.5f));
-		body.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		Vector2D[4] square = .(.(1.5f, -0.5f), .(2.5f, -0.5f), .(2.5f, 0.5f), .(1.5f, 0.5f));
+		body.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 		body.AddCapsuleShape(1.0f, 0.5f, offset: .(-2.0f, 0.0f));
 
 		Rigidbody terrain = world.AddBody(.Zero, mass: 1.0f, isStatic: true);
-		List<nVector2> chainVertices = scope .();
+		List<Vector2D> chainVertices = scope .();
 		chainVertices.Add(.(0.0f, 0.0f));
 		chainVertices.Add(.(1.0f, 0.0f));
 		chainVertices.Add(.(1.0f, 1.0f));

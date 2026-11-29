@@ -10,16 +10,16 @@ namespace Stampede2D.Joints;
 // the state hash.
 public struct WeldJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
 
 	public float referenceAngle;       // Captured relative angle at creation
 
 	public float stiffness;            // Soft-weld stiffness (0 = rigid)
 	public float damping;              // Soft-weld damping
 
-	public nVector2 pointImpulse;      // Accumulated point-row impulses (X/Y)
+	public Vector2D pointImpulse;      // Accumulated point-row impulses (X/Y)
 	public float angularImpulse;       // Accumulated angular-row impulse
 
 	public float reactionImpulse;      // Point-impulse magnitude

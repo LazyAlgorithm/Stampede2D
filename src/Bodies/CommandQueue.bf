@@ -75,8 +75,8 @@ public struct PhysicsCommand
 	public BodyId body;
 	public ShapeId shape;
 	public JointId joint;
-	public nVector2 vector;
-	public nVector2 point;
+	public Vector2D vector;
+	public Vector2D point;
 	public float scalar;
 	public float scalar2;
 	public bool boolValue;
@@ -114,7 +114,7 @@ public struct PhysicsCommand
 		return 0;
 	}
 
-	public static PhysicsCommand SetPosition(BodyId body, nVector2 position, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetPosition(BodyId body, Vector2D position, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetPosition;
@@ -136,7 +136,7 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand SetVelocity(BodyId body, nVector2 velocity, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetVelocity(BodyId body, Vector2D velocity, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetVelocity;
@@ -224,7 +224,7 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand ApplyForce(BodyId body, nVector2 force, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand ApplyForce(BodyId body, Vector2D force, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .ApplyForce;
@@ -246,7 +246,7 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand ApplyForceAtPoint(BodyId body, nVector2 force, nVector2 worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand ApplyForceAtPoint(BodyId body, Vector2D force, Vector2D worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .ApplyForceAtPoint;
@@ -258,7 +258,7 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand ApplyImpulse(BodyId body, nVector2 impulse, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand ApplyImpulse(BodyId body, Vector2D impulse, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .ApplyImpulse;
@@ -526,7 +526,7 @@ public struct PhysicsCommand
 
 	// Motor pose target: linearOffset in body A's local frame, angularOffset in
 	// radians and the correction factor in [0, 1].
-	public static PhysicsCommand SetJointMotorTarget(JointId joint, nVector2 linearOffset, float angularOffset, float correctionFactor, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetJointMotorTarget(JointId joint, Vector2D linearOffset, float angularOffset, float correctionFactor, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetJointMotorTarget;
@@ -627,7 +627,7 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand SetJointTarget(JointId joint, nVector2 target, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetJointTarget(JointId joint, Vector2D target, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetJointTarget;

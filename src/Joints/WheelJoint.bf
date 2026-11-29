@@ -9,10 +9,10 @@ namespace Stampede2D.Joints;
 // snapshots and the state hash.
 public struct WheelJoint
 {
-	public nVector2 localAnchorA;      // Chassis-local anchor
-	public nVector2 localAnchorB;      // Wheel-local anchor
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
-	public nVector2 localAxisA;        // Unit suspension axis in body A local space
+	public Vector2D localAnchorA;      // Chassis-local anchor
+	public Vector2D localAnchorB;      // Wheel-local anchor
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAxisA;        // Unit suspension axis in body A local space
 
 	public float frequency;            // Suspension frequency in Hz (0 = rigid)
 	public float dampingRatio;         // Suspension damping ratio

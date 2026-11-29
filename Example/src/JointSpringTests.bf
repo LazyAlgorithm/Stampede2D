@@ -149,6 +149,8 @@ public static class JointSpringTests
 
 		Rigidbody body = world.AddBody(.Zero, 1.0f, false, 0.0f);
 		body.SetCircleShape(0.2f, 0.2f, 0.5f);
+		// Isolate the limit: no rotational drag, so the swing reaches the bound.
+		body.angularDamping = 0.0f;
 		JointId joint = world.AddRotaryLimit(body.id, -0.5f, 0.5f);
 		Check(joint.IsValid, "rotary limit creates a valid JointId");
 		Check(world.GetJointCount() == 1, "active rotary limit count is one");
@@ -220,6 +222,8 @@ public static class JointSpringTests
 
 		Rigidbody body = world.AddBody(.Zero, 1.0f, false, 0.0f);
 		body.SetCircleShape(0.2f, 0.2f, 0.5f);
+		// Free spin, so a disabled motor coasts at its held speed.
+		body.angularDamping = 0.0f;
 		JointId joint = world.AddSimpleMotor(body.id, 3.0f, 2.0f);
 		Check(joint.IsValid, "simple motor creates a valid JointId");
 
@@ -248,7 +252,7 @@ public static class JointSpringTests
 			scope $"the simple motor holds a constant relative speed ({minHeldSpeed}..{maxHeldSpeed} rad/s)");
 		Check(maxTorque <= 2.0001f, scope $"the simple motor torque never exceeds its cap (max {maxTorque} N m)");
 
-		// Disable the motor: it stops applying torque but no angular damping exists.
+		// Disable the motor: it stops applying torque and the body coasts freely.
 		world.SetJointMotor(joint, false, 0.0f, 0.0f);
 		world.Step(PhysicsSettings.DeltaTime);
 		float coastSpeed;
@@ -392,7 +396,7 @@ public static class JointSpringTests
 
 		for (int i = 0; i < stack.Count; i++)
 		{
-			nVector2 position = stack[i].position;
+			Vector2D position = stack[i].position;
 			if (position.x.IsNaN || position.y.IsNaN)
 				finite = false;
 			Check(world.IsBodySleeping(stack[i].id), scope $"stack box {i} still settles and sleeps next to soft rows");

@@ -168,7 +168,7 @@ public static class MTParityTests
 		Check(world.useWorldBounds, "the parity scene enables world bounds");
 
 		// Chain terrain: a shallow bowl that keeps every falling body on screen.
-		List<nVector2> groundVertices = scope .();
+		List<Vector2D> groundVertices = scope .();
 		groundVertices.Add(.(0.0f, 2.0f));
 		groundVertices.Add(.(3.0f, 1.0f));
 		groundVertices.Add(.(7.0f, 0.8f));
@@ -237,7 +237,7 @@ public static class MTParityTests
 		capsule.AddCapsuleShape(0.35f, 0.18f, 0.4f, 0.4f);
 		capsule.rotation = 0.25f;
 
-		nVector2[5] pentagon = .(
+		Vector2D[5] pentagon = .(
 			.(0.5f, 0.0f),
 			.(0.154f, 0.475f),
 			.(-0.404f, 0.294f),
@@ -245,7 +245,7 @@ public static class MTParityTests
 			.(0.154f, -0.475f));
 
 		Rigidbody polygonBody = world.AddBody(.(15.5f, 10.0f), mass: 0.9f);
-		polygonBody.AddPolygonShape(Span<nVector2>(&pentagon[0], 5), 0.3f, 0.5f);
+		polygonBody.AddPolygonShape(Span<Vector2D>(&pentagon[0], 5), 0.3f, 0.5f);
 		polygonBody.rotation = 0.2f;
 
 		// Compound bodies: two shapes each, so the broadphase AABB is a union of
@@ -258,6 +258,16 @@ public static class MTParityTests
 		compoundCircle.AddCircleShape(0.22f, 0.5f, 0.4f);
 		compoundCircle.AddBoxShape(0.35f, 0.35f, 0.0f, 0.5f, .(0.3f, 0.0f));
 		compoundCircle.rotation = -0.15f;
+
+		// Worker-parity scene: keep every dynamic body moving for the whole run so
+		// the parallel solver stays loaded. Disabling the rolling drag does that
+		// without changing which contacts and constraints are built.
+		for (int slot = 0; slot < world.GetBodySlotCount(); slot++)
+		{
+			BodyId id = world.GetBodyIdAtSlot(slot);
+			if (id.IsValid && !world.IsStatic(id))
+				world.SetAngularDamping(id, 0.0f);
+		}
 	}
 
 	private static bool AreBodiesFinite(PhysicsWorld world)
@@ -268,8 +278,8 @@ public static class MTParityTests
 			if (!id.IsValid)
 				continue;
 
-			nVector2 position;
-			nVector2 velocity;
+			Vector2D position;
+			Vector2D velocity;
 			float rotation;
 			float angularVelocity;
 			if (!world.TryGetPosition(id, out position))

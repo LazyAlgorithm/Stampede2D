@@ -87,6 +87,12 @@ public class PhysicsWorld
 	// every member has rested.
 	private List<bool> sleepPinnedRoots = new .() ~ delete _;
 
+	// Which dynamic bodies were already awake when the tick's contacts are merged.
+	// A body woken by wake-on-touch earlier in the same merge was not integrated
+	// this tick and must not be allowed to wake further neighbours (that is what
+	// walked a whole settled pile awake, one contact ring at a time).
+	private List<bool> awakeAtMerge = new .() ~ delete _;
+
 	private uint64 tickCount = 0;
 
 	// Diagnostic cumulative break count (not serialized, not hashed).
@@ -208,7 +214,7 @@ public class PhysicsWorld
 		}
 	}
 
-	public BodyId CreateBody(nVector2 startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
+	public BodyId CreateBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
 	{
 		using (syncMonitor.Enter())
 			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation);
@@ -216,7 +222,7 @@ public class PhysicsWorld
 
 	// Preferred API: creates a body and returns a Rigidbody handle that exposes
 	// engine-style properties while the actual state stays in the SoA storage.
-	public Rigidbody AddBody(nVector2 startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
+	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
 	{
 		using (syncMonitor.Enter())
 			return .(this, storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation));
@@ -240,13 +246,13 @@ public class PhysicsWorld
 			return storage.IsValid(id);
 	}
 
-	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero)
+	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero)
 	{
 		using (syncMonitor.Enter())
 			storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset));
 	}
 
-	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero)
+	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
 	{
 		using (syncMonitor.Enter())
 			storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset));
@@ -254,13 +260,13 @@ public class PhysicsWorld
 
 	// Compound API: appends a shape to the body's intrusive shape list and
 	// recalculates the body's mass, centroid and inertia.
-	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddCircleShape(id, CircleShape(radius, restitution, friction, offset), filter);
 	}
 
-	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter);
@@ -268,25 +274,25 @@ public class PhysicsWorld
 
 	// Capsules are authored as a half-length along the body-local X axis plus a
 	// radius and an offset; the storage shape keeps the two local endpoints.
-	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter);
 	}
 
-	public ShapeId AddPolygonShape(BodyId id, Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddPolygonShape(id, vertices, restitution, friction, filter);
 	}
 
-	public ShapeId AddSegmentShape(BodyId id, nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter);
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter);
@@ -384,7 +390,7 @@ public class PhysicsWorld
 
 	// Distance joint between two world-space anchors. A negative length derives
 	// the rest length from the anchors.
-	public JointId AddDistanceJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchorA, nVector2 worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	public JointId AddDistanceJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB, float length = -1.0f, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -398,7 +404,7 @@ public class PhysicsWorld
 
 	// Body-center to fixed world anchor. The body is free to rotate around the
 	// anchor; the length is held.
-	public JointId AddDistanceJoint(BodyId bodyA, nVector2 worldAnchor, float length = -1.0f, bool collideConnected = false)
+	public JointId AddDistanceJoint(BodyId bodyA, Vector2D worldAnchor, float length = -1.0f, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -419,7 +425,7 @@ public class PhysicsWorld
 	}
 
 	// Soft spring from the body center to a fixed world anchor.
-	public JointId AddSpringJoint(BodyId bodyA, nVector2 worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	public JointId AddSpringJoint(BodyId bodyA, Vector2D worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -437,7 +443,7 @@ public class PhysicsWorld
 	}
 
 	// Soft spring between two world-space anchors.
-	public JointId AddSpringJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchorA, nVector2 worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	public JointId AddSpringJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -459,7 +465,7 @@ public class PhysicsWorld
 	}
 
 	// Revolute joint whose two body-local anchors share one world anchor.
-	public JointId AddRevoluteJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddRevoluteJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -470,7 +476,7 @@ public class PhysicsWorld
 	}
 
 	// Revolute hinge pinned to a fixed world point.
-	public JointId AddRevoluteJoint(BodyId bodyA, nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddRevoluteJoint(BodyId bodyA, Vector2D worldAnchor, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -489,7 +495,7 @@ public class PhysicsWorld
 
 	// Slider whose two body-local anchors share one world anchor and whose axis
 	// is given in world space; the axis is converted into body A's local frame.
-	public JointId AddPrismaticJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	public JointId AddPrismaticJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -500,7 +506,7 @@ public class PhysicsWorld
 	}
 
 	// Slider pinned to a fixed world anchor.
-	public JointId AddPrismaticJoint(BodyId bodyA, nVector2 worldAnchor, nVector2 worldAxis)
+	public JointId AddPrismaticJoint(BodyId bodyA, Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -518,7 +524,7 @@ public class PhysicsWorld
 
 	// Wheel joint whose anchors share one world anchor and whose suspension axis
 	// is given in world space.
-	public JointId AddWheelJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	public JointId AddWheelJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -529,7 +535,7 @@ public class PhysicsWorld
 	}
 
 	// Wheel joint between body A and a fixed world anchor.
-	public JointId AddWheelJoint(BodyId bodyA, nVector2 worldAnchor, nVector2 worldAxis)
+	public JointId AddWheelJoint(BodyId bodyA, Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -546,7 +552,7 @@ public class PhysicsWorld
 	}
 
 	// Weld whose two body-local anchors share one world anchor.
-	public JointId AddWeldJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddWeldJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -557,7 +563,7 @@ public class PhysicsWorld
 	}
 
 	// Weld pinning the body rigidly to a fixed world point.
-	public JointId AddWeldJoint(BodyId bodyA, nVector2 worldAnchor)
+	public JointId AddWeldJoint(BodyId bodyA, Vector2D worldAnchor)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -575,7 +581,7 @@ public class PhysicsWorld
 
 	// Friction joint whose body-local anchors share one world anchor. maxForce and
 	// maxTorque are the per-axis impulse caps in Newtons and Newton-metres.
-	public JointId AddFrictionJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	public JointId AddFrictionJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -588,7 +594,7 @@ public class PhysicsWorld
 	}
 
 	// Friction joint between body A and a fixed world point.
-	public JointId AddFrictionJoint(BodyId bodyA, nVector2 worldAnchor, float maxForce, float maxTorque)
+	public JointId AddFrictionJoint(BodyId bodyA, Vector2D worldAnchor, float maxForce, float maxTorque)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -608,7 +614,7 @@ public class PhysicsWorld
 
 	// Motor joint driving body B toward body A's origin plus linearOffset (body A
 	// local frame) and the relative angle toward angularOffset.
-	public JointId AddMotorJoint(BodyId bodyA, BodyId bodyB, nVector2 linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f, float correctionFactor = 0.3f)
+	public JointId AddMotorJoint(BodyId bodyA, BodyId bodyB, Vector2D linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f, float correctionFactor = 0.3f)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -640,8 +646,8 @@ public class PhysicsWorld
 
 	// Pulley joint between two world-space body anchors, each pulled toward its
 	// own fixed ground anchor. ratio > 1 gives body B the mechanical advantage.
-	public JointId AddPulleyJoint(BodyId bodyA, BodyId bodyB, nVector2 groundAnchorA, nVector2 groundAnchorB,
-		nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	public JointId AddPulleyJoint(BodyId bodyA, BodyId bodyB, Vector2D groundAnchorA, Vector2D groundAnchorB,
+		Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -683,8 +689,8 @@ public class PhysicsWorld
 
 	// Groove joint whose segment and body anchor are given in world space. Body B's
 	// anchor is free to slide along the segment but cannot leave it.
-	public JointId AddGrooveJoint(BodyId bodyA, BodyId bodyB, nVector2 worldGrooveA, nVector2 worldGrooveB,
-		nVector2 worldAnchorB, bool collideConnected = false)
+	public JointId AddGrooveJoint(BodyId bodyA, BodyId bodyB, Vector2D worldGrooveA, Vector2D worldGrooveB,
+		Vector2D worldAnchorB, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -740,7 +746,7 @@ public class PhysicsWorld
 
 	// Generic joint whose local anchors are derived from a shared world anchor and
 	// whose three degrees of freedom are configured by the caller.
-	public JointId AddGenericJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor,
+	public JointId AddGenericJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor,
 		GenericAxis linearX, GenericAxis linearY, GenericAxis angular, bool collideConnected = false)
 	{
 		using (syncMonitor.Enter())
@@ -755,7 +761,7 @@ public class PhysicsWorld
 	}
 
 	// Drag joint pulling the body center towards a world target.
-	public JointId AddMouseJoint(BodyId body, nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	public JointId AddMouseJoint(BodyId body, Vector2D target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{
 		using (syncMonitor.Enter())
 		{
@@ -881,7 +887,7 @@ public class PhysicsWorld
 	}
 
 	// Queued mouse-target update; wakes the dragged body.
-	public void SetJointTarget(JointId id, nVector2 target)
+	public void SetJointTarget(JointId id, Vector2D target)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetJointTarget(id, target));
@@ -947,7 +953,7 @@ public class PhysicsWorld
 	}
 
 	// Queued motor pose target (linearOffset in body A's local frame).
-	public void SetMotorJointTarget(JointId id, nVector2 linearOffset, float angularOffset, float correctionFactor = 0.3f)
+	public void SetMotorJointTarget(JointId id, Vector2D linearOffset, float angularOffset, float correctionFactor = 0.3f)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetJointMotorTarget(id, linearOffset, angularOffset, correctionFactor));
@@ -1176,13 +1182,13 @@ public class PhysicsWorld
 
 			int indexA;
 			int indexB;
-			nVector2 worldA;
-			nVector2 worldB;
-			nVector2 axis;
+			Vector2D worldA;
+			Vector2D worldB;
+			Vector2D axis;
 			if (!TryGetJointSliderFrame(joints.metas[index], out indexA, out indexB, out worldA, out worldB, out axis))
 				return false;
 
-			translation = nVector2.Dot(axis, worldB - worldA);
+			translation = Vector2D.Dot(axis, worldB - worldA);
 			return true;
 		}
 	}
@@ -1204,23 +1210,23 @@ public class PhysicsWorld
 			{
 				int indexA;
 				int indexB;
-				nVector2 worldA;
-				nVector2 worldB;
-				nVector2 axis;
+				Vector2D worldA;
+				Vector2D worldB;
+				Vector2D axis;
 				if (!TryGetJointSliderFrame(meta, out indexA, out indexB, out worldA, out worldB, out axis))
 					return false;
 
-				nVector2 positionA = storage.positions[indexA];
-				nVector2 rA = worldA - positionA;
-				nVector2 d = worldB - worldA;
-				float a1 = nVector2.Cross(d + rA, axis);
+				Vector2D positionA = storage.positions[indexA];
+				Vector2D rA = worldA - positionA;
+				Vector2D d = worldB - worldA;
+				float a1 = Vector2D.Cross(d + rA, axis);
 				float a2 = 0.0f;
-				float relative = -nVector2.Dot(axis, storage.velocities[indexA]) - a1 * storage.angularVelocities[indexA];
+				float relative = -Vector2D.Dot(axis, storage.velocities[indexA]) - a1 * storage.angularVelocities[indexA];
 				if (indexB >= 0)
 				{
-					nVector2 rB = worldB - storage.positions[indexB];
-					a2 = nVector2.Cross(rB, axis);
-					relative += nVector2.Dot(axis, storage.velocities[indexB]) + a2 * storage.angularVelocities[indexB];
+					Vector2D rB = worldB - storage.positions[indexB];
+					a2 = Vector2D.Cross(rB, axis);
+					relative += Vector2D.Dot(axis, storage.velocities[indexB]) + a2 * storage.angularVelocities[indexB];
 				}
 				speed = relative;
 				return true;
@@ -1250,7 +1256,7 @@ public class PhysicsWorld
 
 	// World-space anchors and body-A-local axis of a Prismatic or Wheel joint.
 	// Used by GetJointTranslation/GetJointSpeed and the debug drawing helpers.
-	private bool TryGetJointSliderFrame(JointMeta meta, out int indexA, out int indexB, out nVector2 worldA, out nVector2 worldB, out nVector2 axis)
+	private bool TryGetJointSliderFrame(JointMeta meta, out int indexA, out int indexB, out Vector2D worldA, out Vector2D worldB, out Vector2D axis)
 	{
 		indexA = -1;
 		indexB = -1;
@@ -1258,10 +1264,10 @@ public class PhysicsWorld
 		worldB = .Zero;
 		axis = .Zero;
 
-		nVector2 localAnchorA;
-		nVector2 localAnchorB;
-		nVector2 worldAnchorB;
-		nVector2 localAxisA;
+		Vector2D localAnchorA;
+		Vector2D localAnchorB;
+		Vector2D worldAnchorB;
+		Vector2D localAxisA;
 		if (meta.type == .Prismatic && meta.poolIndex >= 0 && meta.poolIndex < joints.prismaticJoints.Count)
 		{
 			PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
@@ -1296,7 +1302,7 @@ public class PhysicsWorld
 	}
 
 	// Current world-space anchors of a joint (for debug drawing/tests).
-	public bool TryGetJointWorldAnchors(JointId id, out nVector2 anchorA, out nVector2 anchorB)
+	public bool TryGetJointWorldAnchors(JointId id, out Vector2D anchorA, out Vector2D anchorB)
 	{
 		anchorA = .Zero;
 		anchorB = .Zero;
@@ -1311,9 +1317,9 @@ public class PhysicsWorld
 			if (meta.poolIndex < 0)
 				return false;
 
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			if (meta.type == .Distance && meta.poolIndex < joints.distanceJoints.Count)
 			{
 				DistanceJoint joint = joints.distanceJoints[meta.poolIndex];
@@ -1415,8 +1421,8 @@ public class PhysicsWorld
 
 	public bool TryGetJointLength(JointId id, out float length)
 	{
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		if (!TryGetJointWorldAnchors(id, out anchorA, out anchorB))
 		{
 			length = 0.0f;
@@ -1541,13 +1547,13 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetRotation(id, rotationRadians));
 	}
 
-	public void SetPosition(BodyId id, nVector2 position)
+	public void SetPosition(BodyId id, Vector2D position)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetPosition(id, position));
 	}
 
-	public void SetVelocity(BodyId id, nVector2 velocity)
+	public void SetVelocity(BodyId id, Vector2D velocity)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetVelocity(id, velocity));
@@ -1595,7 +1601,7 @@ public class PhysicsWorld
 			return storage.IsRotationFrozen(id);
 	}
 
-	public bool TryGetPosition(BodyId id, out nVector2 position)
+	public bool TryGetPosition(BodyId id, out Vector2D position)
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetPosition(id, out position);
@@ -1607,7 +1613,7 @@ public class PhysicsWorld
 			return storage.TryGetRotation(id, out rotation);
 	}
 
-	public bool TryGetVelocity(BodyId id, out nVector2 velocity)
+	public bool TryGetVelocity(BodyId id, out Vector2D velocity)
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetVelocity(id, out velocity);
@@ -1637,7 +1643,7 @@ public class PhysicsWorld
 			return storage.TryGetInertia(id, out inertia);
 	}
 
-	public bool TryGetCenterOfMass(BodyId id, out nVector2 centerOfMass)
+	public bool TryGetCenterOfMass(BodyId id, out Vector2D centerOfMass)
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetCenterOfMass(id, out centerOfMass);
@@ -1691,7 +1697,7 @@ public class PhysicsWorld
 			return storage.TryGetAngularDamping(id, out damping);
 	}
 
-	public void ApplyForce(BodyId id, nVector2 force)
+	public void ApplyForce(BodyId id, Vector2D force)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.ApplyForce(id, force));
@@ -1703,13 +1709,13 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.ApplyTorque(id, torque));
 	}
 
-	public void ApplyForceAtPoint(BodyId id, nVector2 force, nVector2 worldPoint)
+	public void ApplyForceAtPoint(BodyId id, Vector2D force, Vector2D worldPoint)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.ApplyForceAtPoint(id, force, worldPoint));
 	}
 
-	public void ApplyImpulse(BodyId id, nVector2 impulse)
+	public void ApplyImpulse(BodyId id, Vector2D impulse)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.ApplyImpulse(id, impulse));
@@ -1811,7 +1817,7 @@ public class PhysicsWorld
 		}
 	}
 
-	public bool TryGetRenderTransform(BodyId id, float alpha, out nVector2 outPos, out float outRotation)
+	public bool TryGetRenderTransform(BodyId id, float alpha, out Vector2D outPos, out float outRotation)
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
@@ -2023,7 +2029,7 @@ public class PhysicsWorld
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
 			// partners before the solver runs.
-			MergeSolidManifolds(sliceCount);
+			MergeSolidManifolds(sliceCount, deltaTime);
 			WakeJointPartners();
 
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
@@ -2158,8 +2164,13 @@ public class PhysicsWorld
 	// Serial merge in slice order, which is exactly broadphase pair order. Wake
 	// propagation, event emission and the solid manifold list are all built here so
 	// none of them depends on which worker produced a manifold.
-	private void MergeSolidManifolds(int sliceCount)
+	private void MergeSolidManifolds(int sliceCount, float deltaTime)
 	{
+		int bodyCount = storage.generations.Count;
+		awakeAtMerge.Resize(bodyCount);
+		for (int i = 0; i < bodyCount; i++)
+			awakeAtMerge[i] = IsAwakeDynamic(i);
+
 		for (int slice = 0; slice < sliceCount; slice++)
 		{
 			List<ContactManifold> manifolds = workerManifolds[slice];
@@ -2175,8 +2186,9 @@ public class PhysicsWorld
 					continue;
 				}
 
-				// Wake-on-touch: an awake dynamic body that actually contacts a
-				// sleeping one propagates the wake. Sensors do not wake anything.
+				// Wake-on-touch: only an awake dynamic body that is genuinely
+				// moving at the contact wakes a sleeping one, so a settled pile
+				// does not wake itself ring by ring just because one body stirred.
 				int indexA;
 				int indexB;
 				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
@@ -2185,16 +2197,42 @@ public class PhysicsWorld
 				{
 					bool sleepingA = storage.IsSleeping(indexA);
 					bool sleepingB = storage.IsSleeping(indexB);
-					if (sleepingA && !sleepingB)
-						storage.WakeBody(indexA);
-					else if (sleepingB && !sleepingA)
-						storage.WakeBody(indexB);
+					if (sleepingA != sleepingB)
+					{
+						int awakeIndex = sleepingA ? indexB : indexA;
+						int sleepingIndex = sleepingA ? indexA : indexB;
+						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime))
+							storage.WakeBody(sleepingIndex);
+					}
 				}
 
 				eventBuffer.AddContact(manifold);
 				stepManifolds.Add(manifold);
 			}
 		}
+	}
+
+	// Decides whether an awake body would actually move the sleeping one it touches.
+	// Reconstructs the body's velocity from before this tick's gravity was added -
+	// so a body merely resting on its neighbour reads as still - and asks whether
+	// it is moving at the contact point faster than the sleep tolerance. Bodies
+	// woken earlier in this same merge are excluded: they were not integrated and
+	// would otherwise read as a phantom gravity fall and wake the next ring.
+	private bool WouldMoveNeighbor(BodyStorage storage, int awakeIndex, ContactManifold manifold, float deltaTime)
+	{
+		if (awakeIndex < 0 || awakeIndex >= awakeAtMerge.Count || !awakeAtMerge[awakeIndex])
+			return false;
+
+		Vector2D velocity = storage.velocities[awakeIndex] * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
+			- .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[awakeIndex]) * deltaTime;
+		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
+
+		Vector2D contactPoint = manifold.points[0].position;
+		Vector2D r = contactPoint - storage.positions[awakeIndex];
+		Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+
+		float threshold = PhysicsSettings.LinearSleepTolerance;
+		return contactVelocity.LengthSquared > threshold * threshold;
 	}
 
 	private static void IntegrateVelocityBody(void* rawContext, int32 index)
@@ -2214,7 +2252,7 @@ public class PhysicsWorld
 		bool freezeRotation = flags.HasFlag(.FreezeRotation);
 		float deltaTime = context.deltaTime;
 
-		nVector2 velocity = storage.velocities[index];
+		Vector2D velocity = storage.velocities[index];
 		velocity += (storage.forces[index] * storage.invMasses[index]
 			+ .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[index])) * deltaTime;
 

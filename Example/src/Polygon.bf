@@ -13,10 +13,10 @@ public class Polygon : Visualizer
 {
 	private const int MaxVertices = 8;
 
-	private nVector2[MaxVertices] localVertices;
+	private Vector2D[MaxVertices] localVertices;
 	private int vertexCount;
 
-	public this(PhysicsWorld world, Rigidbody rb, Span<nVector2> vertices, Color color, int32 screenHeight = 600, bool sensor = false, bool ownsBody = true)
+	public this(PhysicsWorld world, Rigidbody rb, Span<Vector2D> vertices, Color color, int32 screenHeight = 600, bool sensor = false, bool ownsBody = true)
 		: base(world, rb, color, screenHeight, sensor, ownsBody)
 	{
 		vertexCount = Math.Min(vertices.Length, MaxVertices);
@@ -26,7 +26,7 @@ public class Polygon : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
@@ -52,7 +52,7 @@ public class Polygon : Visualizer
 		}
 	}
 
-	private Vector2 ScreenVertex(nVector2 worldPosition, float worldRotation, int index)
+	private Vector2 ScreenVertex(Vector2D worldPosition, float worldRotation, int index)
 	{
 		return ToScreen(worldPosition + localVertices[index].Rotate(worldRotation));
 	}

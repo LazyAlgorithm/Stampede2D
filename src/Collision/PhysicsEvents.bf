@@ -13,8 +13,8 @@ public struct ContactEvent
 	public uint64 subKey;
 	public BodyId bodyA;
 	public BodyId bodyB;
-	public nVector2 normal;
-	public nVector2 point;
+	public Vector2D normal;
+	public Vector2D point;
 	public float penetration;
 	public int pointCount;
 	public uint32 color;
@@ -29,8 +29,8 @@ public struct SensorEvent
 	public uint64 subKey;
 	public BodyId sensorBody;
 	public BodyId otherBody;
-	public nVector2 normal;
-	public nVector2 point;
+	public Vector2D normal;
+	public Vector2D point;
 	public uint32 color;
 }
 

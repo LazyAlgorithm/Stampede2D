@@ -45,8 +45,8 @@ public static class PolyChainTests
 		world.useWorldBounds = false;
 
 		Rigidbody polygonBody = world.AddBody(.Zero);
-		nVector2[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
-		Check(polygonBody.AddPolygonShape(Span<nVector2>(&square[0], 4)).IsValid, "polygon body is created");
+		Vector2D[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
+		Check(polygonBody.AddPolygonShape(Span<Vector2D>(&square[0], 4)).IsValid, "polygon body is created");
 
 		// Center inside the polygon: pushed out through the nearest face.
 		Rigidbody insideCircle = world.AddBody(.(0.0f, 0.9f));
@@ -83,8 +83,8 @@ public static class PolyChainTests
 		world.useWorldBounds = false;
 
 		Rigidbody polygonBody = world.AddBody(.Zero);
-		nVector2[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
-		polygonBody.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		Vector2D[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
+		polygonBody.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
 		Rigidbody boxBody = world.AddBody(.(0.0f, 1.1f));
 		boxBody.SetBoxShape(2.0f, 0.4f);
@@ -108,7 +108,7 @@ public static class PolyChainTests
 		PhysicsWorld rotatedWorld = scope .();
 		rotatedWorld.useWorldBounds = false;
 		Rigidbody rotatedPolygon = rotatedWorld.AddBody(.Zero);
-		rotatedPolygon.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		rotatedPolygon.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 		Rigidbody rotatedBox = rotatedWorld.AddBody(.(0.2f, 1.1f));
 		rotatedBox.SetBoxShape(1.5f, 0.4f);
 		rotatedBox.rotation = 0.1f;
@@ -127,8 +127,8 @@ public static class PolyChainTests
 		world.useWorldBounds = false;
 
 		Rigidbody polygonBody = world.AddBody(.Zero);
-		nVector2[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
-		polygonBody.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		Vector2D[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
+		polygonBody.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
 		Rigidbody capsuleBody = world.AddBody(.(0.0f, 1.2f));
 		capsuleBody.AddCapsuleShape(0.8f, 0.3f);
@@ -156,13 +156,13 @@ public static class PolyChainTests
 		PhysicsWorld world = scope .();
 		world.useWorldBounds = false;
 
-		nVector2[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
+		Vector2D[4] square = .( .(-1.0f, -1.0f), .(1.0f, -1.0f), .(1.0f, 1.0f), .(-1.0f, 1.0f) );
 
 		Rigidbody lower = world.AddBody(.Zero);
-		lower.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		lower.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
 		Rigidbody upper = world.AddBody(.(0.0f, 1.9f));
-		upper.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		upper.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
 		ContactManifold manifold;
 		Check(world.TryGetContact(lower.id, upper.id, out manifold), "stacked polygons collide");
@@ -183,14 +183,14 @@ public static class PolyChainTests
 		PhysicsWorld hexWorld = scope .();
 		hexWorld.useWorldBounds = false;
 		Rigidbody hexLower = hexWorld.AddBody(.Zero);
-		hexLower.AddPolygonShape(Span<nVector2>(&square[0], 4));
+		hexLower.AddPolygonShape(Span<Vector2D>(&square[0], 4));
 
-		nVector2[6] hexagon = .(
+		Vector2D[6] hexagon = .(
 			.(-0.6f, -0.5f), .(0.6f, -0.5f), .(0.9f, 0.0f),
 			.(0.6f, 0.5f), .(-0.6f, 0.5f), .(-0.9f, 0.0f)
 		);
 		Rigidbody hexUpper = hexWorld.AddBody(.(0.0f, 1.4f));
-		hexUpper.AddPolygonShape(Span<nVector2>(&hexagon[0], 6));
+		hexUpper.AddPolygonShape(Span<Vector2D>(&hexagon[0], 6));
 
 		ContactManifold hexManifold;
 		Check(hexWorld.TryGetContact(hexLower.id, hexUpper.id, out hexManifold), "hexagon rests on the square");
@@ -245,9 +245,9 @@ public static class PolyChainTests
 		CheckNear(manifold.points[1].penetration, 0.1f, 0.0001f, "segment vs capsule second penetration");
 		CheckSwapInvariance(world, capsule.id, terrain.id, "segment vs capsule");
 
-		nVector2[4] squareShape = .( .(-0.5f, -0.5f), .(0.5f, -0.5f), .(0.5f, 0.5f), .(-0.5f, 0.5f) );
+		Vector2D[4] squareShape = .( .(-0.5f, -0.5f), .(0.5f, -0.5f), .(0.5f, 0.5f), .(-0.5f, 0.5f) );
 		Rigidbody polygonBody = world.AddBody(.(1.0f, 0.4f));
-		polygonBody.AddPolygonShape(Span<nVector2>(&squareShape[0], 4));
+		polygonBody.AddPolygonShape(Span<Vector2D>(&squareShape[0], 4));
 		Check(world.TryGetContact(polygonBody.id, terrain.id, out manifold), "polygon overlaps the segment top");
 		Check(manifold.pointCount == 2, "segment vs polygon face emits two points");
 		CheckVector(manifold.normal, .(0.0f, 1.0f), 0.0001f, "segment vs polygon normal points B -> A");
@@ -256,7 +256,7 @@ public static class PolyChainTests
 		CheckSwapInvariance(world, polygonBody.id, terrain.id, "segment vs polygon");
 
 		Rigidbody underPolygon = world.AddBody(.(1.0f, -1.0f));
-		underPolygon.AddPolygonShape(Span<nVector2>(&squareShape[0], 4));
+		underPolygon.AddPolygonShape(Span<Vector2D>(&squareShape[0], 4));
 		Check(!world.TryGetContact(underPolygon.id, terrain.id, out manifold), "segment rejects a polygon behind its one-sided face");
 	}
 
@@ -265,7 +265,7 @@ public static class PolyChainTests
 		PhysicsWorld world = scope .();
 		world.useWorldBounds = false;
 
-		List<nVector2> vertices = scope .();
+		List<Vector2D> vertices = scope .();
 		vertices.Add(.(0.0f, 0.0f));
 		vertices.Add(.(1.0f, 0.0f));
 		vertices.Add(.(2.0f, 0.0f));
@@ -334,7 +334,7 @@ public static class PolyChainTests
 
 		// The same geometry at the interior seam of a flat chain is clamped to
 		// the face normal, so sliding never catches the internal edge.
-		List<nVector2> vertices = scope .();
+		List<Vector2D> vertices = scope .();
 		vertices.Add(.(0.0f, 0.0f));
 		vertices.Add(.(1.0f, 0.0f));
 		vertices.Add(.(2.0f, 0.0f));
@@ -383,7 +383,7 @@ public static class PolyChainTests
 		PhysicsWorld world = scope .();
 		world.useWorldBounds = false;
 
-		List<nVector2> vertices = scope .();
+		List<Vector2D> vertices = scope .();
 		for (int i = 0; i <= 8; i++)
 			vertices.Add(.((float)i, 0.0f));
 
@@ -413,8 +413,8 @@ public static class PolyChainTests
 		{
 			world.Step(PhysicsSettings.DeltaTime);
 
-			nVector2 position;
-			nVector2 velocity;
+			Vector2D position;
+			Vector2D velocity;
 			world.TryGetPosition(slider.id, out position);
 			world.TryGetVelocity(slider.id, out velocity);
 
@@ -478,7 +478,7 @@ public static class PolyChainTests
 		}
 	}
 
-	private static void CheckVector(nVector2 actual, nVector2 expected, float tolerance, String message)
+	private static void CheckVector(Vector2D actual, Vector2D expected, float tolerance, String message)
 	{
 		checks++;
 		if (Math.Abs(actual.x - expected.x) > tolerance || Math.Abs(actual.y - expected.y) > tolerance)

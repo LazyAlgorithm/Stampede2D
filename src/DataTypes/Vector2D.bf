@@ -3,7 +3,7 @@ using Stampede2D.Globals;
 
 namespace Stampede2D;
 
-public struct nVector2
+public struct Vector2D
 {
 	public float x;
 	public float y;

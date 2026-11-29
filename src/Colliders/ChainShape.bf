@@ -14,7 +14,7 @@ namespace Stampede2D.Colliders;
 // neighbouring vertices as ghost points to keep contacts from snagging seams.
 public struct ChainShape
 {
-	public List<nVector2> vertices;
+	public List<Vector2D> vertices;
 	public int start;
 	public int count;
 	public bool loop;
@@ -31,7 +31,7 @@ public struct ChainShape
 		friction = 0.0f;
 	}
 
-	public this(List<nVector2> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f)
+	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f)
 	{
 		this.vertices = vertices;
 		this.start = start;
@@ -51,17 +51,17 @@ public struct ChainShape
 		}
 	}
 
-	public nVector2 GetVertex(int index)
+	public Vector2D GetVertex(int index)
 	{
 		return vertices[start + index];
 	}
 
-	public nVector2 GetSegmentStart(int segmentIndex)
+	public Vector2D GetSegmentStart(int segmentIndex)
 	{
 		return GetVertex(segmentIndex);
 	}
 
-	public nVector2 GetSegmentEnd(int segmentIndex)
+	public Vector2D GetSegmentEnd(int segmentIndex)
 	{
 		return GetVertex((segmentIndex + 1) % count);
 	}
@@ -71,12 +71,12 @@ public struct ChainShape
 		return 0.0f;
 	}
 
-	public nVector2 ComputeCentroid()
+	public Vector2D ComputeCentroid()
 	{
 		if (vertices == null || count <= 0 || start < 0 || start + count > vertices.Count)
 			return .Zero;
 
-		nVector2 sum = .Zero;
+		Vector2D sum = .Zero;
 		for (int i = 0; i < count; i++)
 			sum += GetVertex(i);
 		return sum / (float)count;
@@ -87,7 +87,7 @@ public struct ChainShape
 		return 0.0f;
 	}
 
-	public AABB ComputeAABB(nVector2 bodyPosition, float rotation)
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
 	{
 		if (vertices == null || count <= 0 || start < 0 || start + count > vertices.Count)
 			return .(bodyPosition, bodyPosition);
@@ -95,17 +95,17 @@ public struct ChainShape
 		float cos = PhysicsMath.Cos(rotation);
 		float sin = PhysicsMath.Sin(rotation);
 
-		nVector2 local = GetVertex(0);
-		nVector2 first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
-		nVector2 min = first;
-		nVector2 max = first;
+		Vector2D local = GetVertex(0);
+		Vector2D first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+		Vector2D min = first;
+		Vector2D max = first;
 
 		for (int i = 1; i < count; i++)
 		{
 			local = GetVertex(i);
-			nVector2 world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
-			min = nVector2.Min(min, world);
-			max = nVector2.Max(max, world);
+			Vector2D world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+			min = Vector2D.Min(min, world);
+			max = Vector2D.Max(max, world);
 		}
 
 		return .(min, max);

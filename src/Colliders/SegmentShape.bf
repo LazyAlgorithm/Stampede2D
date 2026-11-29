@@ -14,10 +14,10 @@ namespace Stampede2D.Colliders;
 // sliding along tiled chain terrain never snags on an internal edge.
 public struct SegmentShape
 {
-	public nVector2 p1;
-	public nVector2 p2;
-	public nVector2 ghostPrev;
-	public nVector2 ghostNext;
+	public Vector2D p1;
+	public Vector2D p2;
+	public Vector2D ghostPrev;
+	public Vector2D ghostNext;
 	public bool hasGhostVertices;
 	public bool isOneSided;
 	public float restitution;
@@ -36,9 +36,9 @@ public struct SegmentShape
 	}
 
 	public this(
-		nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f,
+		Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f,
 		bool isOneSided = true, bool hasGhostVertices = false,
-		nVector2 ghostPrev = .Zero, nVector2 ghostNext = .Zero)
+		Vector2D ghostPrev = .Zero, Vector2D ghostNext = .Zero)
 	{
 		this.p1 = p1;
 		this.p2 = p2;
@@ -52,7 +52,7 @@ public struct SegmentShape
 
 	public float Length => (p2 - p1).Length;
 
-	public nVector2 GetCenter()
+	public Vector2D GetCenter()
 	{
 		return (p1 + p2) * 0.5f;
 	}
@@ -62,7 +62,7 @@ public struct SegmentShape
 		return 0.0f;
 	}
 
-	public nVector2 ComputeCentroid()
+	public Vector2D ComputeCentroid()
 	{
 		return GetCenter();
 	}
@@ -72,14 +72,14 @@ public struct SegmentShape
 		return 0.0f;
 	}
 
-	public AABB ComputeAABB(nVector2 bodyPosition, float rotation)
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
 	{
 		float cos = PhysicsMath.Cos(rotation);
 		float sin = PhysicsMath.Sin(rotation);
 
-		nVector2 a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
-		nVector2 b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
+		Vector2D a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
+		Vector2D b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
 
-		return .(nVector2.Min(a, b), nVector2.Max(a, b));
+		return .(Vector2D.Min(a, b), Vector2D.Max(a, b));
 	}
 }

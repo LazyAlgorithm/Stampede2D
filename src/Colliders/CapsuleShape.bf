@@ -9,8 +9,8 @@ namespace Stampede2D.Colliders;
 // midpoint; compound bodies add the parallel-axis term themselves.
 public struct CapsuleShape
 {
-	public nVector2 p1;
-	public nVector2 p2;
+	public Vector2D p1;
+	public Vector2D p2;
 	public float radius;
 	public float restitution;
 	public float friction;
@@ -24,7 +24,7 @@ public struct CapsuleShape
 		friction = 0.0f;
 	}
 
-	public this(nVector2 p1, nVector2 p2, float radius, float restitution = 0.6f, float friction = 0.4f)
+	public this(Vector2D p1, Vector2D p2, float radius, float restitution = 0.6f, float friction = 0.4f)
 	{
 		this.p1 = p1;
 		this.p2 = p2;
@@ -34,7 +34,7 @@ public struct CapsuleShape
 	}
 
 	// Convenience for a capsule aligned with the body-local X axis.
-	public static CapsuleShape FromCenterHalfLength(nVector2 center, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f)
+	public static CapsuleShape FromCenterHalfLength(Vector2D center, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f)
 	{
 		return .(center - .(halfLength, 0.0f), center + .(halfLength, 0.0f), radius, restitution, friction);
 	}
@@ -42,7 +42,7 @@ public struct CapsuleShape
 	public float Length => (p2 - p1).Length;
 	public float HalfLength => Length * 0.5f;
 
-	public nVector2 GetCenter()
+	public Vector2D GetCenter()
 	{
 		return (p1 + p2) * 0.5f;
 	}
@@ -54,7 +54,7 @@ public struct CapsuleShape
 		return 2.0f * r * Length + PhysicsMath.Pi * r * r;
 	}
 
-	public nVector2 ComputeCentroid()
+	public Vector2D ComputeCentroid()
 	{
 		return GetCenter();
 	}
@@ -89,15 +89,15 @@ public struct CapsuleShape
 		return rectInertia + capInertia;
 	}
 
-	public AABB ComputeAABB(nVector2 bodyPosition, float rotation)
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
 	{
 		float cos = PhysicsMath.Cos(rotation);
 		float sin = PhysicsMath.Sin(rotation);
 
-		nVector2 a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
-		nVector2 b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
-		nVector2 extent = .(Math.Max(radius, 0.0f), Math.Max(radius, 0.0f));
+		Vector2D a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
+		Vector2D b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
+		Vector2D extent = .(Math.Max(radius, 0.0f), Math.Max(radius, 0.0f));
 
-		return .(nVector2.Min(a, b) - extent, nVector2.Max(a, b) + extent);
+		return .(Vector2D.Min(a, b) - extent, Vector2D.Max(a, b) + extent);
 	}
 }

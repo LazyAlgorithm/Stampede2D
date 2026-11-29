@@ -8,10 +8,10 @@ namespace Stampede2D.Joints;
 // warm starting, snapshots and the state hash.
 public struct PrismaticJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
-	public nVector2 localAxisA;        // Unit slider axis in body A local space
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAxisA;        // Unit slider axis in body A local space
 
 	public float referenceAngle;       // Captured relative angle at creation
 	public float lowerTranslation;     // Lower translation limit (m)

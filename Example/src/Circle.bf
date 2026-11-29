@@ -10,9 +10,9 @@ using static RaylibBeef.Raylib;
 public class Circle : Visualizer
 {
 	private float radiusPixels;
-	private nVector2 localOffset;
+	private Vector2D localOffset;
 
-	public this(PhysicsWorld world, Rigidbody rb, float radiusMeters, Color color, int32 screenHeight = 600, nVector2 offset = .Zero, bool sensor = false, bool ownsBody = true)
+	public this(PhysicsWorld world, Rigidbody rb, float radiusMeters, Color color, int32 screenHeight = 600, Vector2D offset = .Zero, bool sensor = false, bool ownsBody = true)
 		: base(world, rb, color, screenHeight, sensor, ownsBody)
 	{
 		this.radiusPixels = radiusMeters * PixelsPerMeter;
@@ -21,12 +21,12 @@ public class Circle : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
 
-		nVector2 shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
+		Vector2D shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
 		Vector2 screenCenter = ToScreen(shapeCenter);
 
 		DrawCircleV(screenCenter, radiusPixels, GetFillColor());

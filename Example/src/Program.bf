@@ -5,6 +5,7 @@ using Stampede2D;
 using Stampede2D.Bodies;
 using Stampede2D.Colliders;
 using Stampede2D.Joints;
+using Stampede2D.Ropes;
 using static RaylibBeef.Raylib;
 
 namespace Example;
@@ -71,6 +72,9 @@ class Program
 
 			if (args[argIndex] == "--test-joint-stress")
 				return JointStressTests.Run();
+
+			if (args[argIndex] == "--test-rope")
+				return RopeTests.Run();
 		}
 
 		const int32 screenWidth = 1500;
@@ -96,7 +100,7 @@ class Program
 
 		// Chain terrain: one static chain body with several shallow slopes. The
 		// ghost-vertex narrowphase keeps bodies from snagging on the seams.
-		List<nVector2> terrainVertices = scope .();
+		List<Vector2D> terrainVertices = scope .();
 		terrainVertices.Add(.(0.0f, 2.8f));
 		terrainVertices.Add(.(3.0f, 2.3f));
 		terrainVertices.Add(.(6.0f, 1.6f));
@@ -164,7 +168,7 @@ class Program
 		sceneVisualizers.Add(new Capsule(world, capsuleBody, 0.45f, 0.25f, GREEN, screenHeight));
 
 		// Dynamic Polygon showcase (regular hexagon).
-		nVector2[6] hexagon = .(
+		Vector2D[6] hexagon = .(
 			.(0.45f, 0.0f),
 			.(0.225f, 0.39f),
 			.(-0.225f, 0.39f),
@@ -172,9 +176,9 @@ class Program
 			.(-0.225f, -0.39f),
 			.(0.225f, -0.39f));
 		Rigidbody polygonBody = world.AddBody(.(18.0f, 13.5f), mass: 1.0f);
-		polygonBody.AddPolygonShape(Span<nVector2>(&hexagon[0], 6), 0.35f, 0.5f);
+		polygonBody.AddPolygonShape(Span<Vector2D>(&hexagon[0], 6), 0.35f, 0.5f);
 		polygonBody.rotation = 0.2f;
-		sceneVisualizers.Add(new Polygon(world, polygonBody, Span<nVector2>(&hexagon[0], 6), VIOLET, screenHeight));
+		sceneVisualizers.Add(new Polygon(world, polygonBody, Span<Vector2D>(&hexagon[0], 6), VIOLET, screenHeight));
 
 		// A small resting stack on the platform.
 		for (int32 stackIndex = 0; stackIndex < 4; stackIndex++)
@@ -246,7 +250,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 18;
+		const int32 suiteCount = 19;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -321,6 +325,10 @@ class Program
 		if (JointStressTests.Run() != 0)
 			suiteFailures++;
 
+		Console.WriteLine("=== test-all: rope ===");
+		if (RopeTests.Run() != 0)
+			suiteFailures++;
+
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
 		return suiteFailures == 0 ? 0 : 1;
 	}
@@ -343,7 +351,7 @@ class Program
 			Console.WriteLine(scope $"Example worker count -> {world.WorkerCount}");
 		}
 
-		nVector2 mouseWorld = MouseWorldPosition(screenHeight);
+		Vector2D mouseWorld = MouseWorldPosition(screenHeight);
 
 		if (IsKeyPressed(.KEY_ONE))
 			spawnedVisualizers.Add(SpawnCircle(world, mouseWorld, screenHeight, spawnSequence++));
@@ -381,7 +389,7 @@ class Program
 			ClearVisualizers(spawnedVisualizers);
 	}
 
-	private static BodyId FindBodyAt(PhysicsWorld world, nVector2 point)
+	private static BodyId FindBodyAt(PhysicsWorld world, Vector2D point)
 	{
 		BodyId best = BodyId.Invalid;
 		float bestDistance = float.MaxValue;
@@ -396,7 +404,7 @@ class Program
 			if (!world.TryGetBodyAABB(id, out aabb) || !aabb.IsValid || !aabb.Contains(point))
 				continue;
 
-			nVector2 position;
+			Vector2D position;
 			if (!world.TryGetPosition(id, out position))
 				continue;
 
@@ -423,6 +431,7 @@ class Program
 		BuildSpringOscillator(world, visualizers, screenHeight);
 		BuildGrooveSlider(world, visualizers, screenHeight);
 		BuildBreakableJoint(world, visualizers, screenHeight);
+		BuildRopeDemo(world, visualizers, screenHeight);
 	}
 
 	// Five hinged planks suspended between two posts: a revolute chain that sags
@@ -488,20 +497,22 @@ class Program
 		world.AddDistanceJoint(endLink);
 	}
 
-	// A frozen-rotation chassis on two wheel joints with suspension and motors:
-	// the car settles on the chain terrain and drives to the right.
+	// A suspending chassis on two wheel joints with motors: the car settles on the
+	// chain terrain, tilts to follow the slope and drives to the right. The chassis
+	// is free to rotate so each wheel can reach its own ground through the
+	// suspension instead of the body staying flat.
 	private static void BuildMotorCar(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
 	{
 		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
 
-		Rigidbody chassis = world.AddBody(.(17.0f, 3.6f), 3.0f, false, 1.0f, true);
+		Rigidbody chassis = world.AddBody(.(17.0f, 3.6f), 3.0f);
 		chassis.AddBoxShape(1.8f, 0.42f, 0.15f, 0.6f);
 		visualizers.Add(new Box(world, chassis, 1.8f * pixelsPerMeter, 0.42f * pixelsPerMeter, RED, screenHeight));
 
 		float[2] wheelOffsets = .(-0.65f, 0.65f);
 		for (int wheelIndex = 0; wheelIndex < 2; wheelIndex++)
 		{
-			nVector2 wheelPosition = .(17.0f + wheelOffsets[wheelIndex], 3.2f);
+			Vector2D wheelPosition = .(17.0f + wheelOffsets[wheelIndex], 3.2f);
 			Rigidbody wheel = world.AddBody(wheelPosition, 0.7f);
 			wheel.SetCircleShape(0.34f, 0.05f, 0.95f);
 			visualizers.Add(new Circle(world, wheel, 0.34f, DARKGRAY, screenHeight));
@@ -535,7 +546,7 @@ class Program
 			JointId shoulder = world.AddRevoluteJoint(torso.id, arm.id, .(23.2f + side * 0.4f, 13.6f));
 			world.SetJointLimits(shoulder, true, -0.9f, 0.9f);
 
-			nVector2 hipPosition = .(23.2f + side * 0.15f, 12.65f);
+			Vector2D hipPosition = .(23.2f + side * 0.15f, 12.65f);
 			Rigidbody leg = world.AddBody(hipPosition, 0.8f);
 			leg.AddBoxShape(0.18f, 0.9f, 0.1f, 0.6f);
 			visualizers.Add(new Box(world, leg, 0.18f * pixelsPerMeter, 0.9f * pixelsPerMeter, MAROON, screenHeight));
@@ -617,6 +628,27 @@ class Program
 		world.AddGrooveJoint(rail.id, knob.id, .(24.5f, 2.2f), .(27.5f, 2.2f), .(25.0f, 2.2f));
 	}
 
+	// A real rope: capsule links pinned end-to-end by revolute joints, hanging from
+	// a fixed world anchor and swinging after a sideways kick. Each link collides
+	// with the world but not with the other links.
+	private static void BuildRopeDemo(PhysicsWorld world, List<Visualizer> visualizers, int32 screenHeight)
+	{
+		const int linkCount = 12;
+		const float radius = 0.08f;
+		const float totalLength = 6.0f;
+
+		List<Rigidbody> links = scope .();
+		List<JointId> joints = scope .();
+		Rope.Build(world, .(11.0f, 16.4f), .(11.0f, 10.4f), linkCount, radius, 0.18f, links, joints);
+
+		float halfLength = totalLength / (float)linkCount * 0.5f;
+		for (int i = 0; i < links.Count; i++)
+			visualizers.Add(new Capsule(world, links[i], halfLength, radius, BROWN, screenHeight));
+
+		if (links.Count > 0)
+			links[links.Count - 1].velocity = .(3.5f, 0.0f);
+	}
+
 	// A heavy weight hanging from a static post on a hard, breakable distance
 	// joint. It holds under gravity but snaps when blasted or hit; the flash is
 	// drawn by JointVisualizer and the break count climbs in the HUD.
@@ -639,14 +671,14 @@ class Program
 		world.AddDistanceJoint(breakable);
 	}
 
-	private static nVector2 MouseWorldPosition(int32 screenHeight)
+	private static Vector2D MouseWorldPosition(int32 screenHeight)
 	{
 		return .(
 			(float)GetMouseX() / Visualizer.PixelsPerMeter,
 			(float)(screenHeight - GetMouseY()) / Visualizer.PixelsPerMeter);
 	}
 
-	private static void ApplyBlastImpulse(PhysicsWorld world, nVector2 center, float radius, float strength)
+	private static void ApplyBlastImpulse(PhysicsWorld world, Vector2D center, float radius, float strength)
 	{
 		int slotCount = world.GetBodySlotCount();
 		for (int i = 0; i < slotCount; i++)
@@ -655,23 +687,23 @@ class Program
 			if (!id.IsValid || world.IsStatic(id))
 				continue;
 
-			nVector2 position;
+			Vector2D position;
 			if (!world.TryGetPosition(id, out position))
 				continue;
 
-			nVector2 delta = position - center;
+			Vector2D delta = position - center;
 			float distance = delta.Length;
 			if (distance > radius)
 				continue;
 
-			nVector2 direction = distance > 0.001f ? delta / distance : .(0.0f, 1.0f);
+			Vector2D direction = distance > 0.001f ? delta / distance : .(0.0f, 1.0f);
 			float falloff = 1.0f - distance / radius;
-			nVector2 impulse = direction * (strength * falloff) + .(0.0f, strength * 0.4f * falloff);
+			Vector2D impulse = direction * (strength * falloff) + .(0.0f, strength * 0.4f * falloff);
 			world.ApplyImpulse(id, impulse);
 		}
 	}
 
-	private static Visualizer SpawnRandom(PhysicsWorld world, nVector2 position, int32 screenHeight, int32 sequence)
+	private static Visualizer SpawnRandom(PhysicsWorld world, Vector2D position, int32 screenHeight, int32 sequence)
 	{
 		switch (sequence % 4)
 		{
@@ -682,7 +714,7 @@ class Program
 		}
 	}
 
-	private static Visualizer SpawnCircle(PhysicsWorld world, nVector2 position, int32 screenHeight, int32 sequence)
+	private static Visualizer SpawnCircle(PhysicsWorld world, Vector2D position, int32 screenHeight, int32 sequence)
 	{
 		float radius = 0.28f + 0.07f * (float)(sequence % 3);
 		Rigidbody body = world.AddBody(position, mass: radius * 3.0f);
@@ -690,7 +722,7 @@ class Program
 		return new Circle(world, body, radius, SpawnColor(sequence), screenHeight);
 	}
 
-	private static Visualizer SpawnBox(PhysicsWorld world, nVector2 position, int32 screenHeight, int32 sequence)
+	private static Visualizer SpawnBox(PhysicsWorld world, Vector2D position, int32 screenHeight, int32 sequence)
 	{
 		float width = 0.5f + 0.12f * (float)(sequence % 3);
 		float height = 0.35f + 0.08f * (float)(sequence % 2);
@@ -700,7 +732,7 @@ class Program
 		return new Box(world, body, width * Visualizer.PixelsPerMeter, height * Visualizer.PixelsPerMeter, SpawnColor(sequence), screenHeight);
 	}
 
-	private static Visualizer SpawnCapsule(PhysicsWorld world, nVector2 position, int32 screenHeight, int32 sequence)
+	private static Visualizer SpawnCapsule(PhysicsWorld world, Vector2D position, int32 screenHeight, int32 sequence)
 	{
 		float halfLength = 0.35f + 0.05f * (float)(sequence % 3);
 		float radius = 0.22f;
@@ -710,9 +742,9 @@ class Program
 		return new Capsule(world, body, halfLength, radius, SpawnColor(sequence), screenHeight);
 	}
 
-	private static Visualizer SpawnPolygon(PhysicsWorld world, nVector2 position, int32 screenHeight, int32 sequence)
+	private static Visualizer SpawnPolygon(PhysicsWorld world, Vector2D position, int32 screenHeight, int32 sequence)
 	{
-		nVector2[6] vertices = .(
+		Vector2D[6] vertices = .(
 			.(0.42f, 0.0f),
 			.(0.21f, 0.36f),
 			.(-0.21f, 0.36f),
@@ -721,9 +753,9 @@ class Program
 			.(0.21f, -0.36f));
 
 		Rigidbody body = world.AddBody(position, mass: 1.0f);
-		body.AddPolygonShape(Span<nVector2>(&vertices[0], 6), 0.4f, 0.5f);
+		body.AddPolygonShape(Span<Vector2D>(&vertices[0], 6), 0.4f, 0.5f);
 		body.rotation = 0.25f * (float)(sequence % 4);
-		return new Polygon(world, body, Span<nVector2>(&vertices[0], 6), SpawnColor(sequence), screenHeight);
+		return new Polygon(world, body, Span<Vector2D>(&vertices[0], 6), SpawnColor(sequence), screenHeight);
 	}
 
 	private static Color SpawnColor(int32 sequence)

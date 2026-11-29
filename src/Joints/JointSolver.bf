@@ -31,10 +31,10 @@ public struct GearTerms
 	public int count;
 	public float coordinate;
 	public int[MaxBodies] indices;
-	public nVector2[MaxBodies] linears;
+	public Vector2D[MaxBodies] linears;
 	public float[MaxBodies] angulars;
 
-	public void Add(int index, nVector2 linear, float angular) mut
+	public void Add(int index, Vector2D linear, float angular) mut
 	{
 		if (index < 0)
 			return;
@@ -289,13 +289,13 @@ public class JointSolver
 		public int indexB;
 		public bool hasBodyB;
 
-		public nVector2 positionA;
-		public nVector2 positionB;
-		public nVector2 worldA;
-		public nVector2 worldB;
-		public nVector2 rA;
-		public nVector2 rB;
-		public nVector2 d;
+		public Vector2D positionA;
+		public Vector2D positionB;
+		public Vector2D worldA;
+		public Vector2D worldB;
+		public Vector2D rA;
+		public Vector2D rB;
+		public Vector2D d;
 
 		public float rotationA;
 		public float rotationB;
@@ -355,19 +355,19 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 			worldB = storage.positions[indexB] + joint.localAnchorB.Rotate(storage.rotations[indexB]);
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 delta = worldB - worldA;
+		Vector2D delta = worldB - worldA;
 		float length = delta.Length;
-		nVector2 axis = length > Epsilon ? delta / length : .(0.0f, 1.0f);
+		Vector2D axis = length > Epsilon ? delta / length : .(0.0f, 1.0f);
 
 		bool soft = meta.flags.HasFlag(.UseSpring) && joint.frequency > 0.0f;
 
@@ -410,16 +410,16 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - storage.positions[indexB] : .Zero;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - storage.positions[indexB] : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
 		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
-		float angularA = -nVector2.Cross(rA, axis);
-		float angularB = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float angularA = -Vector2D.Cross(rA, axis);
+		float angularB = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 
 		float inverseK = invMassA + invMassB
 			+ invInertiaA * angularA * angularA
@@ -488,13 +488,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -504,8 +504,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -651,13 +651,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -667,12 +667,12 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
-		nVector2 d = worldB - worldA;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
 
-		nVector2 axis = joint.localAxisA.Rotate(rotationA);
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -680,8 +680,8 @@ public class JointSolver
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
 		// Perpendicular row: the anchors may not separate across the axis.
-		float s1 = nVector2.Cross(d + rA, perp);
-		float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+		float s1 = Vector2D.Cross(d + rA, perp);
+		float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
 		float perpInverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
 		if (perpInverseK > Epsilon)
 		{
@@ -721,11 +721,11 @@ public class JointSolver
 			joint.angularImpulse = 0.0f;
 
 		// Axial jacobian shared by the limit and motor rows.
-		float a1 = nVector2.Cross(d + rA, axis);
-		float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(d + rA, axis);
+		float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
 
-		float translation = nVector2.Dot(axis, d);
+		float translation = Vector2D.Dot(axis, d);
 		bool useLimit = meta.flags.HasFlag(.EnableLimit);
 
 		if (useLimit && axialInverseK > Epsilon)
@@ -810,13 +810,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -826,12 +826,12 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
-		nVector2 d = worldB - worldA;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
 
-		nVector2 axis = joint.localAxisA.Rotate(rotationA);
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -839,8 +839,8 @@ public class JointSolver
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
 		// Perpendicular row: the wheel may not leave its axle sideways.
-		float sAy = nVector2.Cross(d + rA, perp);
-		float sBy = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+		float sAy = Vector2D.Cross(d + rA, perp);
+		float sBy = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
 		float perpInverseK = invMassA + invMassB + invInertiaA * sAy * sAy + invInertiaB * sBy * sBy;
 		if (perpInverseK > Epsilon)
 		{
@@ -863,8 +863,8 @@ public class JointSolver
 		// Suspension row along the axle. The measured error is the current
 		// anchor separation projected onto the axis, so the rest position is
 		// anchor coincidence.
-		float sAx = nVector2.Cross(d + rA, axis);
-		float sBx = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float sAx = Vector2D.Cross(d + rA, axis);
+		float sBx = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 		float springInverseK = invMassA + invMassB + invInertiaA * sAx * sAx + invInertiaB * sBx * sBx;
 
 		if (springInverseK > Epsilon)
@@ -874,7 +874,7 @@ public class JointSolver
 			bool soft = joint.frequency > 0.0f;
 			if (soft)
 			{
-				ComputeSoftRow(deltaTime, springInverseK, joint.frequency, joint.dampingRatio, nVector2.Dot(axis, d), out gamma, out bias);
+				ComputeSoftRow(deltaTime, springInverseK, joint.frequency, joint.dampingRatio, Vector2D.Dot(axis, d), out gamma, out bias);
 				springInverseK += gamma;
 			}
 
@@ -936,12 +936,12 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
-		nVector2 rA = worldA - positionA;
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D rA = worldA - positionA;
 
-		nVector2 delta = joint.target - worldA;
+		Vector2D delta = joint.target - worldA;
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
 		float maxImpulse = joint.maxForce * deltaTime;
@@ -950,16 +950,16 @@ public class JointSolver
 		AssembleMouseAxis(jointIndex, indexA, rA, delta, .(0.0f, 1.0f), invMassA, invInertiaA, ref joint, deltaTime, maxImpulse, MouseRowY);
 	}
 
-	private void AssembleMouseAxis(int jointIndex, int indexA, nVector2 rA, nVector2 delta, nVector2 axis, float invMassA, float invInertiaA, ref MouseJoint joint, float deltaTime, float maxImpulse, uint8 role)
+	private void AssembleMouseAxis(int jointIndex, int indexA, Vector2D rA, Vector2D delta, Vector2D axis, float invMassA, float invInertiaA, ref MouseJoint joint, float deltaTime, float maxImpulse, uint8 role)
 	{
-		float angularA = -nVector2.Cross(rA, axis);
+		float angularA = -Vector2D.Cross(rA, axis);
 		float inverseK = invMassA + invInertiaA * angularA * angularA;
 		if (inverseK <= Epsilon)
 			return;
 
 		float gamma;
 		float bias;
-		ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, nVector2.Dot(delta, axis), out gamma, out bias);
+		ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, Vector2D.Dot(delta, axis), out gamma, out bias);
 		inverseK += gamma;
 
 		ConstraintRow row = ConstraintRow.New();
@@ -1175,13 +1175,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -1191,9 +1191,9 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
-		nVector2 separation = worldB - worldA;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D separation = worldB - worldA;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -1321,12 +1321,12 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
-		nVector2 worldB;
+		Vector2D positionB = .Zero;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -1335,8 +1335,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -1429,17 +1429,17 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 positionB = storage.positions[indexB];
+		Vector2D positionB = storage.positions[indexB];
 		float rotationB = storage.rotations[indexB];
 
 		// rA points from body A's origin to the target point of body B's origin,
 		// so the linear error is the actual offset minus the requested one. The
 		// angular terms of body B vanish because its anchor is its own origin.
-		nVector2 rA = joint.linearOffset.Rotate(rotationA);
-		nVector2 rB = .Zero;
-		nVector2 error = positionB - positionA - rA;
+		Vector2D rA = joint.linearOffset.Rotate(rotationA);
+		Vector2D rB = .Zero;
+		Vector2D error = positionB - positionA - rA;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -1547,25 +1547,25 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 positionA = storage.positions[indexA];
-		nVector2 positionB = storage.positions[indexB];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
-		nVector2 worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
+		Vector2D worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
 
-		nVector2 ropeA = worldA - joint.groundAnchorA;
-		nVector2 ropeB = worldB - joint.groundAnchorB;
+		Vector2D ropeA = worldA - joint.groundAnchorA;
+		Vector2D ropeB = worldB - joint.groundAnchorB;
 		float lengthA = ropeA.Length;
 		float lengthB = ropeB.Length;
-		nVector2 uA = lengthA > Epsilon ? ropeA / lengthA : .(0.0f, 1.0f);
-		nVector2 uB = lengthB > Epsilon ? ropeB / lengthB : .(0.0f, 1.0f);
+		Vector2D uA = lengthA > Epsilon ? ropeA / lengthA : .(0.0f, 1.0f);
+		Vector2D uB = lengthB > Epsilon ? ropeB / lengthB : .(0.0f, 1.0f);
 
 		joint.lengthA = lengthA;
 		joint.lengthB = lengthB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = worldB - positionB;
-		float ruA = nVector2.Cross(rA, uA);
-		float ruB = nVector2.Cross(rB, uB);
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = worldB - positionB;
+		float ruA = Vector2D.Cross(rA, uA);
+		float ruB = Vector2D.Cross(rB, uB);
 
 		float ratio = joint.ratio;
 		float inverseK = storage.invMasses[indexA] + storage.invInertias[indexA] * ruA * ruA
@@ -1696,30 +1696,30 @@ public class JointSolver
 				return false;
 
 			PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
-			nVector2 positionA = storage.positions[indexA];
+			Vector2D positionA = storage.positions[indexA];
 			float rotationA = storage.rotations[indexA];
-			nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-			nVector2 worldB;
-			nVector2 rB = .Zero;
+			Vector2D worldB;
+			Vector2D rB = .Zero;
 			if (hasBodyB)
 			{
-				nVector2 positionB = storage.positions[indexB];
+				Vector2D positionB = storage.positions[indexB];
 				worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
 				rB = worldB - positionB;
 			}
 			else
 				worldB = joint.worldAnchorB;
 
-			nVector2 rA = worldA - positionA;
-			nVector2 d = worldB - worldA;
-			nVector2 axis = joint.localAxisA.Rotate(rotationA);
+			Vector2D rA = worldA - positionA;
+			Vector2D d = worldB - worldA;
+			Vector2D axis = joint.localAxisA.Rotate(rotationA);
 
-			terms.coordinate = nVector2.Dot(axis, d);
-			float angularA = -nVector2.Cross(d + rA, axis);
+			terms.coordinate = Vector2D.Dot(axis, d);
+			float angularA = -Vector2D.Cross(d + rA, axis);
 			terms.Add(indexA, -axis * weight, angularA * weight);
 			if (hasBodyB)
-				terms.Add(indexB, axis * weight, nVector2.Cross(rB, axis) * weight);
+				terms.Add(indexB, axis * weight, Vector2D.Cross(rB, axis) * weight);
 			return true;
 		}
 
@@ -1737,7 +1737,7 @@ public class JointSolver
 	// Computes the start-of-tick transforms shared by the Groove and Generic
 	// assemblers. Returns false when body A is gone, which releases every row of
 	// the joint for this tick.
-	private bool BuildJointFrame(JointMeta meta, nVector2 localAnchorA, nVector2 localAnchorB, nVector2 worldAnchorB, out JointFrame frame)
+	private bool BuildJointFrame(JointMeta meta, Vector2D localAnchorA, Vector2D localAnchorB, Vector2D worldAnchorB, out JointFrame frame)
 	{
 		frame = default;
 
@@ -1796,8 +1796,8 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
-		nVector2 grooveDelta = grooveEnd - frame.worldA;
+		Vector2D grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
+		Vector2D grooveDelta = grooveEnd - frame.worldA;
 		float grooveLength = grooveDelta.Length;
 		if (grooveLength <= Epsilon)
 		{
@@ -1806,12 +1806,12 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 axis = grooveDelta / grooveLength;
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D axis = grooveDelta / grooveLength;
+		Vector2D perp = .(axis.y, -axis.x);
 
 		// Perpendicular row: the anchor may not leave the groove line.
-		float s1 = nVector2.Cross(frame.d + frame.rA, perp);
-		float s2 = frame.hasBodyB ? nVector2.Cross(frame.rB, perp) : 0.0f;
+		float s1 = Vector2D.Cross(frame.d + frame.rA, perp);
+		float s2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, perp) : 0.0f;
 		float perpInverseK = frame.invMassA + frame.invMassB
 			+ frame.invInertiaA * s1 * s1 + frame.invInertiaB * s2 * s2;
 		if (perpInverseK > Epsilon)
@@ -1834,12 +1834,12 @@ public class JointSolver
 
 		// Axial active-set row: lower bound 0 (impulse >= 0) at the groove start
 		// and upper bound grooveLength (impulse <= 0) at the end.
-		float a1 = nVector2.Cross(frame.d + frame.rA, axis);
-		float a2 = frame.hasBodyB ? nVector2.Cross(frame.rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
 		float axialInverseK = frame.invMassA + frame.invMassB
 			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
 
-		float offset = nVector2.Dot(axis, frame.d);
+		float offset = Vector2D.Dot(axis, frame.d);
 		float slop = PhysicsSettings.JointLinearSlop;
 		bool atLower = offset <= slop;
 		bool atUpper = !atLower && offset >= grooveLength - slop;
@@ -1943,8 +1943,8 @@ public class JointSolver
 			return;
 		}
 
-		nVector2 axisX = nVector2(1.0f, 0.0f).Rotate(frame.rotationA);
-		nVector2 axisY = nVector2(0.0f, 1.0f).Rotate(frame.rotationA);
+		Vector2D axisX = Vector2D(1.0f, 0.0f).Rotate(frame.rotationA);
+		Vector2D axisY = Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
 
 		float impulseX;
 		AppendGenericLinearRow(jointIndex, ref frame, axisX, joint.linearX, joint.linearImpulse.x,
@@ -1967,19 +1967,19 @@ public class JointSolver
 
 	// Appends one Generic linear row and reports the accumulator to store back.
 	// The axis is a world-space unit vector that rotates with body A.
-	private void AppendGenericLinearRow(int jointIndex, ref JointFrame frame, nVector2 axis, GenericAxis config,
+	private void AppendGenericLinearRow(int jointIndex, ref JointFrame frame, Vector2D axis, GenericAxis config,
 		float accumulated, uint8 role, float deltaTime, out float storedImpulse)
 	{
 		storedImpulse = 0.0f;
 
-		float a1 = nVector2.Cross(frame.d + frame.rA, axis);
-		float a2 = frame.hasBodyB ? nVector2.Cross(frame.rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
 		float inverseK = frame.invMassA + frame.invMassB
 			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
 		if (inverseK <= Epsilon)
 			return;
 
-		float coordinate = nVector2.Dot(axis, frame.d);
+		float coordinate = Vector2D.Dot(axis, frame.d);
 		float target = 0.0f;
 		float lower = -float.MaxValue;
 		float upper = float.MaxValue;
@@ -2141,22 +2141,22 @@ public class JointSolver
 		float cdot = 0.0f;
 		if (row.indexA >= 0)
 		{
-			cdot += nVector2.Dot(row.linearA, storage.velocities[row.indexA])
+			cdot += Vector2D.Dot(row.linearA, storage.velocities[row.indexA])
 				+ row.angularA * storage.angularVelocities[row.indexA];
 		}
 		if (row.indexB >= 0)
 		{
-			cdot += nVector2.Dot(row.linearB, storage.velocities[row.indexB])
+			cdot += Vector2D.Dot(row.linearB, storage.velocities[row.indexB])
 				+ row.angularB * storage.angularVelocities[row.indexB];
 		}
 		if (row.indexC >= 0)
 		{
-			cdot += nVector2.Dot(row.linearC, storage.velocities[row.indexC])
+			cdot += Vector2D.Dot(row.linearC, storage.velocities[row.indexC])
 				+ row.angularC * storage.angularVelocities[row.indexC];
 		}
 		if (row.indexD >= 0)
 		{
-			cdot += nVector2.Dot(row.linearD, storage.velocities[row.indexD])
+			cdot += Vector2D.Dot(row.linearD, storage.velocities[row.indexD])
 				+ row.angularD * storage.angularVelocities[row.indexD];
 		}
 
@@ -2177,7 +2177,7 @@ public class JointSolver
 
 	// Applies one body's share of a row impulse. Zero inverse mass/inertia means
 	// the body is static and stays read-only, exactly like the contact path.
-	private static void ApplyRowBodyImpulse(BodyStorage storage, int index, nVector2 linear, float angular, float impulse)
+	private static void ApplyRowBodyImpulse(BodyStorage storage, int index, Vector2D linear, float angular, float impulse)
 	{
 		if (index < 0)
 			return;
@@ -2320,12 +2320,12 @@ public class JointSolver
 			int indexB = -1;
 			bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-			nVector2 positionA = storage.positions[indexA];
+			Vector2D positionA = storage.positions[indexA];
 			float rotationA = storage.rotations[indexA];
-			nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-			nVector2 worldB;
-			nVector2 positionB = .Zero;
+			Vector2D worldB;
+			Vector2D positionB = .Zero;
 			float rotationB = 0.0f;
 			if (hasBodyB)
 			{
@@ -2336,12 +2336,12 @@ public class JointSolver
 			else
 				worldB = joint.worldAnchorB;
 
-			nVector2 delta = worldB - worldA;
+			Vector2D delta = worldB - worldA;
 			float length = delta.Length;
 			if (length <= Epsilon)
 				continue;
 
-			nVector2 axis = delta / length;
+			Vector2D axis = delta / length;
 			float c = length - info.target;
 			float slop = PhysicsSettings.JointLinearSlop;
 
@@ -2359,14 +2359,14 @@ public class JointSolver
 
 			float corrected = c > 0.0f ? c - slop : c + slop;
 
-			nVector2 rA = worldA - positionA;
-			nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
 			float invMassA = storage.invMasses[indexA];
 			float invInertiaA = storage.invInertias[indexA];
 			float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
 			float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
-			float angularA = -nVector2.Cross(rA, axis);
-			float angularB = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+			float angularA = -Vector2D.Cross(rA, axis);
+			float angularB = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 
 			float inverseK = invMassA + invMassB
 				+ invInertiaA * angularA * angularA
@@ -2410,25 +2410,25 @@ public class JointSolver
 		if (!storage.TryGetIndex(meta.bodyB, out indexB) || indexA == indexB)
 			return;
 
-		nVector2 positionA = storage.positions[indexA];
-		nVector2 positionB = storage.positions[indexB];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
-		nVector2 worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
+		Vector2D worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
 
-		nVector2 ropeA = worldA - joint.groundAnchorA;
-		nVector2 ropeB = worldB - joint.groundAnchorB;
+		Vector2D ropeA = worldA - joint.groundAnchorA;
+		Vector2D ropeB = worldB - joint.groundAnchorB;
 		float lengthA = ropeA.Length;
 		float lengthB = ropeB.Length;
 		if (lengthA <= Epsilon || lengthB <= Epsilon)
 			return;
 
-		nVector2 uA = ropeA / lengthA;
-		nVector2 uB = ropeB / lengthB;
+		Vector2D uA = ropeA / lengthA;
+		Vector2D uB = ropeB / lengthB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = worldB - positionB;
-		float ruA = nVector2.Cross(rA, uA);
-		float ruB = nVector2.Cross(rB, uB);
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = worldB - positionB;
+		float ruA = Vector2D.Cross(rA, uA);
+		float ruB = Vector2D.Cross(rB, uB);
 		float ratio = joint.ratio;
 
 		float inverseK = storage.invMasses[indexA] + storage.invInertias[indexA] * ruA * ruA
@@ -2449,14 +2449,18 @@ public class JointSolver
 		float invMassB = storage.invMasses[indexB];
 		float invInertiaB = storage.invInertias[indexB];
 
+		// uA/uB point from each ground anchor to its body, so the rope grows when
+		// the body moves along +u. A positive error (rope too long) must therefore
+		// move both bodies along -u, back toward their anchors. Applying +u here
+		// ratchets the rope longer every over-stretched tick instead of recovering.
 		if (invMassA != 0.0f)
-			storage.positions[indexA] = positionA + uA * (correction * invMassA);
+			storage.positions[indexA] = positionA - uA * (correction * invMassA);
 		if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = storage.rotations[indexA] + ruA * correction * invInertiaA;
+			storage.rotations[indexA] = storage.rotations[indexA] - ruA * correction * invInertiaA;
 		if (invMassB != 0.0f)
-			storage.positions[indexB] = positionB + uB * (ratio * correction * invMassB);
+			storage.positions[indexB] = positionB - uB * (ratio * correction * invMassB);
 		if (invInertiaB != 0.0f)
-			storage.rotations[indexB] = storage.rotations[indexB] + ratio * ruB * correction * invInertiaB;
+			storage.rotations[indexB] = storage.rotations[indexB] - ratio * ruB * correction * invInertiaB;
 	}
 
 	// NGS correction for a Gear joint. Coordinate drift is what a pure velocity
@@ -2518,22 +2522,22 @@ public class JointSolver
 		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
 			return;
 
-		nVector2 grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
-		nVector2 grooveDelta = grooveEnd - frame.worldA;
+		Vector2D grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
+		Vector2D grooveDelta = grooveEnd - frame.worldA;
 		float grooveLength = grooveDelta.Length;
 		if (grooveLength <= Epsilon)
 			return;
 
-		nVector2 axis = grooveDelta / grooveLength;
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D axis = grooveDelta / grooveLength;
+		Vector2D perp = .(axis.y, -axis.x);
 		float slop = PhysicsSettings.JointLinearSlop;
 
 		// --- Perpendicular separation ---
-		float perpError = nVector2.Dot(perp, frame.d);
+		float perpError = Vector2D.Dot(perp, frame.d);
 		if (Math.Abs(perpError) > slop)
 		{
-			float s1 = nVector2.Cross(frame.d + frame.rA, perp);
-			float s2 = frame.hasBodyB ? nVector2.Cross(frame.rB, perp) : 0.0f;
+			float s1 = Vector2D.Cross(frame.d + frame.rA, perp);
+			float s2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, perp) : 0.0f;
 			float inverseK = frame.invMassA + frame.invMassB
 				+ frame.invInertiaA * s1 * s1 + frame.invInertiaB * s2 * s2;
 			if (inverseK > Epsilon)
@@ -2567,7 +2571,7 @@ public class JointSolver
 			return;
 
 		axis = grooveDelta / grooveLength;
-		float offset = nVector2.Dot(axis, frame.d);
+		float offset = Vector2D.Dot(axis, frame.d);
 
 		float target;
 		if (offset > grooveLength + slop)
@@ -2579,8 +2583,8 @@ public class JointSolver
 
 		float error = offset - target;
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float a1 = nVector2.Cross(frame.d + frame.rA, axis);
-		float a2 = frame.hasBodyB ? nVector2.Cross(frame.rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
 		float axialInverseK = frame.invMassA + frame.invMassB
 			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
 		if (axialInverseK <= Epsilon)
@@ -2658,14 +2662,14 @@ public class JointSolver
 		JointFrame frame;
 		if (BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
 		{
-			nVector2 axisX = nVector2(1.0f, 0.0f).Rotate(frame.rotationA);
-			nVector2 axisY = nVector2(0.0f, 1.0f).Rotate(frame.rotationA);
+			Vector2D axisX = Vector2D(1.0f, 0.0f).Rotate(frame.rotationA);
+			Vector2D axisY = Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
 			float slop = PhysicsSettings.JointLinearSlop;
 
 			float errorX;
 			float errorY;
-			bool activeX = GenericLinearPositionError(joint.linearX, nVector2.Dot(axisX, frame.d), slop, out errorX);
-			bool activeY = GenericLinearPositionError(joint.linearY, nVector2.Dot(axisY, frame.d), slop, out errorY);
+			bool activeX = GenericLinearPositionError(joint.linearX, Vector2D.Dot(axisX, frame.d), slop, out errorX);
+			bool activeY = GenericLinearPositionError(joint.linearY, Vector2D.Dot(axisY, frame.d), slop, out errorY);
 
 			if (activeX && activeY)
 			{
@@ -2673,10 +2677,10 @@ public class JointSolver
 				// solve the coupled 2x2 point system in body A's local axis frame,
 				// exactly like the revolute position pass. The sequential 1D form
 				// leaves a visible residual on a fast-swinging hinge.
-				float rAx = nVector2.Dot(frame.rA, axisX);
-				float rAy = nVector2.Dot(frame.rA, axisY);
-				float rBx = nVector2.Dot(frame.rB, axisX);
-				float rBy = nVector2.Dot(frame.rB, axisY);
+				float rAx = Vector2D.Dot(frame.rA, axisX);
+				float rAy = Vector2D.Dot(frame.rA, axisY);
+				float rBx = Vector2D.Dot(frame.rB, axisX);
+				float rBy = Vector2D.Dot(frame.rB, axisY);
 
 				float k11 = frame.invMassA + frame.invMassB + frame.invInertiaA * rAy * rAy + frame.invInertiaB * rBy * rBy;
 				float k22 = frame.invMassA + frame.invMassB + frame.invInertiaA * rAx * rAx + frame.invInertiaB * rBx * rBx;
@@ -2685,26 +2689,26 @@ public class JointSolver
 
 				if (Math.Abs(det) > Epsilon)
 				{
-					nVector2 desired = .(errorX * JointPositionRecovery, errorY * JointPositionRecovery);
+					Vector2D desired = .(errorX * JointPositionRecovery, errorY * JointPositionRecovery);
 					float desiredLength = desired.Length;
 					if (desiredLength > MaxJointPositionCorrection)
 						desired *= MaxJointPositionCorrection / desiredLength;
 
 					float impulseX = -(k22 * desired.x - k12 * desired.y) / det;
 					float impulseY = -(-k12 * desired.x + k11 * desired.y) / det;
-					nVector2 impulse = .(impulseX, impulseY);
-					nVector2 impulseWorld = axisX * impulseX + axisY * impulseY;
+					Vector2D impulse = .(impulseX, impulseY);
+					Vector2D impulseWorld = axisX * impulseX + axisY * impulseY;
 
 					if (frame.invMassA != 0.0f)
 						storage.positions[frame.indexA] = frame.positionA - impulseWorld * frame.invMassA;
 					if (frame.invInertiaA != 0.0f)
-						storage.rotations[frame.indexA] = frame.rotationA - nVector2.Cross(frame.rA, impulse) * frame.invInertiaA;
+						storage.rotations[frame.indexA] = frame.rotationA - Vector2D.Cross(frame.rA, impulse) * frame.invInertiaA;
 					if (frame.hasBodyB)
 					{
 						if (frame.invMassB != 0.0f)
 							storage.positions[frame.indexB] = frame.positionB + impulseWorld * frame.invMassB;
 						if (frame.invInertiaB != 0.0f)
-							storage.rotations[frame.indexB] = frame.rotationB + nVector2.Cross(frame.rB, impulse) * frame.invInertiaB;
+							storage.rotations[frame.indexB] = frame.rotationB + Vector2D.Cross(frame.rB, impulse) * frame.invInertiaB;
 					}
 				}
 			}
@@ -2763,12 +2767,12 @@ public class JointSolver
 		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
 			return;
 
-		nVector2 axis = axisIndex == 0
-			? nVector2(1.0f, 0.0f).Rotate(frame.rotationA)
-			: nVector2(0.0f, 1.0f).Rotate(frame.rotationA);
+		Vector2D axis = axisIndex == 0
+			? Vector2D(1.0f, 0.0f).Rotate(frame.rotationA)
+			: Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
 
 		float slop = PhysicsSettings.JointLinearSlop;
-		float coordinate = nVector2.Dot(axis, frame.d);
+		float coordinate = Vector2D.Dot(axis, frame.d);
 		float target;
 
 		if (config.mode == .Locked)
@@ -2785,8 +2789,8 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float a1 = nVector2.Cross(frame.d + frame.rA, axis);
-		float a2 = frame.hasBodyB ? nVector2.Cross(frame.rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
 		float inverseK = frame.invMassA + frame.invMassB
 			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
 		if (inverseK <= Epsilon)
@@ -2883,13 +2887,13 @@ public class JointSolver
 		float slop = PhysicsSettings.JointLinearSlop;
 
 		// --- Perpendicular separation ---
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -2899,22 +2903,22 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
-		nVector2 d = worldB - worldA;
-		nVector2 axis = joint.localAxisA.Rotate(rotationA);
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
 		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
-		float perpError = nVector2.Dot(perp, d);
+		float perpError = Vector2D.Dot(perp, d);
 		if (Math.Abs(perpError) > slop)
 		{
-			float s1 = nVector2.Cross(d + rA, perp);
-			float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+			float s1 = Vector2D.Cross(d + rA, perp);
+			float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
 			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
 			if (inverseK > Epsilon)
 			{
@@ -2992,7 +2996,7 @@ public class JointSolver
 		d = worldB - worldA;
 		axis = joint.localAxisA.Rotate(rotationA);
 
-		float translation = nVector2.Dot(axis, d);
+		float translation = Vector2D.Dot(axis, d);
 		float target;
 		if (translation > joint.upperTranslation + slop)
 			target = joint.upperTranslation;
@@ -3003,8 +3007,8 @@ public class JointSolver
 
 		float error = translation - target;
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float a1 = nVector2.Cross(d + rA, axis);
-		float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+		float a1 = Vector2D.Cross(d + rA, axis);
+		float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
 		if (axialInverseK <= Epsilon)
 			return;
@@ -3042,13 +3046,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -3058,11 +3062,11 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		nVector2 rA = worldA - positionA;
-		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
-		nVector2 d = worldB - worldA;
-		nVector2 axis = joint.localAxisA.Rotate(rotationA);
-		nVector2 perp = .(axis.y, -axis.x);
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -3070,11 +3074,11 @@ public class JointSolver
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
 		float slop = PhysicsSettings.JointLinearSlop;
-		float perpError = nVector2.Dot(perp, d);
+		float perpError = Vector2D.Dot(perp, d);
 		if (Math.Abs(perpError) > slop)
 		{
-			float s1 = nVector2.Cross(d + rA, perp);
-			float s2 = hasBodyB ? nVector2.Cross(rB, perp) : 0.0f;
+			float s1 = Vector2D.Cross(d + rA, perp);
+			float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
 			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
 			if (inverseK > Epsilon)
 			{
@@ -3116,11 +3120,11 @@ public class JointSolver
 			d = worldB - worldA;
 			axis = joint.localAxisA.Rotate(rotationA);
 
-			float axialError = nVector2.Dot(axis, d);
+			float axialError = Vector2D.Dot(axis, d);
 			if (Math.Abs(axialError) > slop)
 			{
-				float a1 = nVector2.Cross(d + rA, axis);
-				float a2 = hasBodyB ? nVector2.Cross(rB, axis) : 0.0f;
+				float a1 = Vector2D.Cross(d + rA, axis);
+				float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
 				float inverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
 				if (inverseK > Epsilon)
 				{
@@ -3161,13 +3165,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -3182,7 +3186,7 @@ public class JointSolver
 		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
-		nVector2 error = worldB - worldA;
+		Vector2D error = worldB - worldA;
 		float length = error.Length;
 		float slop = PhysicsSettings.JointLinearSlop;
 
@@ -3191,10 +3195,10 @@ public class JointSolver
 			float corrected = length - slop;
 			if (corrected > MaxJointPositionCorrection)
 				corrected = MaxJointPositionCorrection;
-			nVector2 correction = error * (corrected * JointPositionRecovery / length);
+			Vector2D correction = error * (corrected * JointPositionRecovery / length);
 
-			nVector2 rA = worldA - positionA;
-			nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
 
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
@@ -3205,19 +3209,19 @@ public class JointSolver
 			{
 				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
 				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
-				nVector2 impulse = .(impulseX, impulseY);
+				Vector2D impulse = .(impulseX, impulseY);
 
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA - impulse * invMassA;
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA - nVector2.Cross(rA, impulse) * invInertiaA;
+					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
 
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB + impulse * invMassB;
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB + nVector2.Cross(rB, impulse) * invInertiaB;
+						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
 				}
 			}
 		}
@@ -3275,13 +3279,13 @@ public class JointSolver
 		int indexB = -1;
 		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
 
-		nVector2 positionA = storage.positions[indexA];
+		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
-		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-		nVector2 positionB = .Zero;
+		Vector2D positionB = .Zero;
 		float rotationB = 0.0f;
-		nVector2 worldB;
+		Vector2D worldB;
 		if (hasBodyB)
 		{
 			positionB = storage.positions[indexB];
@@ -3296,7 +3300,7 @@ public class JointSolver
 		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
 		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
 
-		nVector2 error = worldB - worldA;
+		Vector2D error = worldB - worldA;
 		float length = error.Length;
 		float slop = PhysicsSettings.JointLinearSlop;
 
@@ -3305,10 +3309,10 @@ public class JointSolver
 			float corrected = length - slop;
 			if (corrected > MaxJointPositionCorrection)
 				corrected = MaxJointPositionCorrection;
-			nVector2 correction = error * (corrected * JointPositionRecovery / length);
+			Vector2D correction = error * (corrected * JointPositionRecovery / length);
 
-			nVector2 rA = worldA - positionA;
-			nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
 
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
@@ -3319,19 +3323,19 @@ public class JointSolver
 			{
 				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
 				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
-				nVector2 impulse = .(impulseX, impulseY);
+				Vector2D impulse = .(impulseX, impulseY);
 
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA - impulse * invMassA;
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA - nVector2.Cross(rA, impulse) * invInertiaA;
+					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
 
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB + impulse * invMassB;
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB + nVector2.Cross(rB, impulse) * invInertiaB;
+						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
 				}
 			}
 		}
@@ -3454,7 +3458,7 @@ public class JointSolver
 			else if (meta.type == .Revolute && meta.poolIndex >= 0 && meta.poolIndex < joints.revoluteJoints.Count)
 			{
 				var joint = ref joints.revoluteJoints[meta.poolIndex];
-				nVector2 pointImpulse = .Zero;
+				Vector2D pointImpulse = .Zero;
 				float lowerImpulse = 0.0f;
 				float upperImpulse = 0.0f;
 				float motorImpulse = 0.0f;
@@ -3594,7 +3598,7 @@ public class JointSolver
 			else if (meta.type == .Weld && meta.poolIndex >= 0 && meta.poolIndex < joints.weldJoints.Count)
 			{
 				var joint = ref joints.weldJoints[meta.poolIndex];
-				nVector2 pointImpulse = .Zero;
+				Vector2D pointImpulse = .Zero;
 				float angularImpulse = 0.0f;
 
 				if (hasRow)
@@ -3630,7 +3634,7 @@ public class JointSolver
 			else if (meta.type == .Friction && meta.poolIndex >= 0 && meta.poolIndex < joints.frictionJoints.Count)
 			{
 				var joint = ref joints.frictionJoints[meta.poolIndex];
-				nVector2 linearImpulse = .Zero;
+				Vector2D linearImpulse = .Zero;
 				float angularImpulse = 0.0f;
 
 				if (hasRow)
@@ -3666,7 +3670,7 @@ public class JointSolver
 			else if (meta.type == .Motor && meta.poolIndex >= 0 && meta.poolIndex < joints.motorJoints.Count)
 			{
 				var joint = ref joints.motorJoints[meta.poolIndex];
-				nVector2 linearImpulse = .Zero;
+				Vector2D linearImpulse = .Zero;
 				float angularImpulse = 0.0f;
 
 				if (hasRow)
@@ -3759,7 +3763,7 @@ public class JointSolver
 			else if (meta.type == .Generic && meta.poolIndex >= 0 && meta.poolIndex < joints.genericJoints.Count)
 			{
 				var joint = ref joints.genericJoints[meta.poolIndex];
-				nVector2 linearImpulse = .Zero;
+				Vector2D linearImpulse = .Zero;
 				float angularImpulse = 0.0f;
 
 				if (hasRow)
@@ -3795,7 +3799,7 @@ public class JointSolver
 			else if (meta.type == .Mouse && meta.poolIndex >= 0 && meta.poolIndex < joints.mouseJoints.Count)
 			{
 				var joint = ref joints.mouseJoints[meta.poolIndex];
-				nVector2 pointImpulse = .Zero;
+				Vector2D pointImpulse = .Zero;
 
 				if (hasRow)
 				{

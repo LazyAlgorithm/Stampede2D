@@ -432,7 +432,7 @@ public static class StateHasher
 		return hash;
 	}
 
-	private static uint64 HashVector(uint64 hash, nVector2 value)
+	private static uint64 HashVector(uint64 hash, Vector2D value)
 	{
 		var result = hash;
 		result = PhysicsMath.Fnv1aHash(result, value.x);

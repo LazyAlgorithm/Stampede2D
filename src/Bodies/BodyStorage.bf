@@ -15,10 +15,10 @@ public enum BodyFlags : uint8
 
 public struct BodyTransform
 {
-	public nVector2 position;
+	public Vector2D position;
 	public float rotation;
 
-	public this(nVector2 position, float rotation)
+	public this(Vector2D position, float rotation)
 	{
 		this.position = position;
 		this.rotation = rotation;
@@ -34,9 +34,9 @@ public class BodyStorage
 {
 	public ShapeStorage shapes;
 
-	public List<nVector2> positions = new .() ~ delete _;
-	public List<nVector2> prevPositions = new .() ~ delete _;
-	public List<nVector2> velocities = new .() ~ delete _;
+	public List<Vector2D> positions = new .() ~ delete _;
+	public List<Vector2D> prevPositions = new .() ~ delete _;
+	public List<Vector2D> velocities = new .() ~ delete _;
 	public List<float> rotations = new .() ~ delete _;
 	public List<float> prevRotations = new .() ~ delete _;
 	public List<float> angularVelocities = new .() ~ delete _;
@@ -44,11 +44,11 @@ public class BodyStorage
 	public List<float> invMasses = new .() ~ delete _;
 	public List<float> inertias = new .() ~ delete _;
 	public List<float> invInertias = new .() ~ delete _;
-	public List<nVector2> centersOfMass = new .() ~ delete _;
+	public List<Vector2D> centersOfMass = new .() ~ delete _;
 	public List<float> gravityScales = new .() ~ delete _;
 	public List<float> linearDampings = new .() ~ delete _;
 	public List<float> angularDampings = new .() ~ delete _;
-	public List<nVector2> forces = new .() ~ delete _;
+	public List<Vector2D> forces = new .() ~ delete _;
 	public List<float> torques = new .() ~ delete _;
 	public List<float> sleepTimers = new .() ~ delete _;
 	public List<AABB> bodyAABBs = new .() ~ delete _;
@@ -73,7 +73,7 @@ public class BodyStorage
 		this.shapes = shapes;
 	}
 
-	public BodyId Create(nVector2 position, float mass, bool isStatic, float gravityScale, bool freezeRotation)
+	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation)
 	{
 		int index = AllocateSlot();
 
@@ -93,7 +93,7 @@ public class BodyStorage
 		centersOfMass[index] = .Zero;
 		gravityScales[index] = gravityScale;
 		linearDampings[index] = 0.0f;
-		angularDampings[index] = 0.0f;
+		angularDampings[index] = PhysicsSettings.DefaultAngularDamping;
 		forces[index] = .Zero;
 		torques[index] = 0.0f;
 		sleepTimers[index] = 0.0f;
@@ -185,7 +185,7 @@ public class BodyStorage
 
 	// Validates the vertex list first; invalid polygons (too few/many vertices,
 	// non-convex, collinear, duplicated) leave the body untouched.
-	public ShapeId AddPolygonShape(BodyId id, Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -211,7 +211,7 @@ public class BodyStorage
 		return shapeId;
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -334,7 +334,7 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
-	public void SetPosition(BodyId id, nVector2 position)
+	public void SetPosition(BodyId id, Vector2D position)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -347,7 +347,7 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
-	public void SetVelocity(BodyId id, nVector2 velocity)
+	public void SetVelocity(BodyId id, Vector2D velocity)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -435,7 +435,7 @@ public class BodyStorage
 	}
 
 	// Force/torque accumulators are consumed and cleared by the next Step().
-	public void ApplyForce(BodyId id, nVector2 force)
+	public void ApplyForce(BodyId id, Vector2D force)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -459,7 +459,7 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
-	public void ApplyForceAtPoint(BodyId id, nVector2 force, nVector2 worldPoint)
+	public void ApplyForceAtPoint(BodyId id, Vector2D force, Vector2D worldPoint)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -467,9 +467,9 @@ public class BodyStorage
 		if (flags[index].HasFlag(.IsStatic))
 			return;
 
-		nVector2 lever = worldPoint - positions[index];
+		Vector2D lever = worldPoint - positions[index];
 		forces[index] += force;
-		torques[index] += nVector2.Cross(lever, force);
+		torques[index] += Vector2D.Cross(lever, force);
 		ResetSleepTimer(index);
 	}
 
@@ -485,7 +485,7 @@ public class BodyStorage
 
 	// Instant velocity changes, applied through invMass/invInertia so the
 	// resulting state is independent of how the body's mass was configured.
-	public void ApplyImpulse(BodyId id, nVector2 impulse)
+	public void ApplyImpulse(BodyId id, Vector2D impulse)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -602,13 +602,18 @@ public class BodyStorage
 		bool isResting = velocities[index].LengthSquared <= linearToleranceSq
 			&& Math.Abs(angularVelocities[index]) <= PhysicsSettings.AngularSleepTolerance;
 
-		if (!isResting)
+		if (isResting)
 		{
-			sleepTimers[index] = 0.0f;
+			sleepTimers[index] += deltaTime;
 			return;
 		}
 
-		sleepTimers[index] += deltaTime;
+		// Bleed the timer instead of erasing it: a single noisy contact tick no
+		// longer throws away all the accumulated rest, while sustained motion still
+		// drains it to zero. This lets a body that is visibly still but stuck in a
+		// low-amplitude contact churn settle instead of resetting forever.
+		float timer = sleepTimers[index] - deltaTime * PhysicsSettings.SleepTimerDecay;
+		sleepTimers[index] = timer > 0.0f ? timer : 0.0f;
 	}
 
 	public void ResetSleepTimer(int index)
@@ -644,7 +649,7 @@ public class BodyStorage
 		return TryGetIndex(id, out index);
 	}
 
-	public bool TryGetPosition(BodyId id, out nVector2 position)
+	public bool TryGetPosition(BodyId id, out Vector2D position)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -670,7 +675,7 @@ public class BodyStorage
 		return true;
 	}
 
-	public bool TryGetVelocity(BodyId id, out nVector2 velocity)
+	public bool TryGetVelocity(BodyId id, out Vector2D velocity)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -722,7 +727,7 @@ public class BodyStorage
 		return true;
 	}
 
-	public bool TryGetCenterOfMass(BodyId id, out nVector2 centerOfMass)
+	public bool TryGetCenterOfMass(BodyId id, out Vector2D centerOfMass)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -779,7 +784,7 @@ public class BodyStorage
 		return .((uint32)index, generations[index]);
 	}
 
-	public bool TryGetRenderTransform(BodyId id, float alpha, out nVector2 outPos, out float outRotation)
+	public bool TryGetRenderTransform(BodyId id, float alpha, out Vector2D outPos, out float outRotation)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -791,7 +796,7 @@ public class BodyStorage
 
 		BodyTransform previous = backBuffer[index];
 		BodyTransform current = frontBuffer[index];
-		outPos = nVector2.Lerp(previous.position, current.position, alpha);
+		outPos = Vector2D.Lerp(previous.position, current.position, alpha);
 		outRotation = Math.Lerp(previous.rotation, current.rotation, alpha);
 		return true;
 	}
@@ -827,7 +832,7 @@ public class BodyStorage
 	// rotated bodies report the true swept position of offset colliders.
 	public AABB ComputeAABB(int index)
 	{
-		nVector2 position = positions[index];
+		Vector2D position = positions[index];
 		AABB result = .(position, position);
 		bool hasShape = false;
 
@@ -896,7 +901,7 @@ public class BodyStorage
 			totalArea += shapes.GetShapeArea(shapeIndex);
 
 		float inertia = 0.0f;
-		nVector2 centerOfMass = .Zero;
+		Vector2D centerOfMass = .Zero;
 
 		if (mass > 0.0f && totalArea > 0.0f)
 		{
@@ -906,7 +911,7 @@ public class BodyStorage
 			for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
 			{
 				float shapeMass = mass * shapes.GetShapeArea(shapeIndex) / totalArea;
-				nVector2 centroid = shapes.GetShapeCentroid(shapeIndex);
+				Vector2D centroid = shapes.GetShapeCentroid(shapeIndex);
 
 				weightedX += centroid.x * shapeMass;
 				weightedY += centroid.y * shapeMass;

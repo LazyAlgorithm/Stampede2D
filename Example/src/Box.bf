@@ -11,9 +11,9 @@ public class Box : Visualizer
 {
 	private float widthPixels;
 	private float heightPixels;
-	private nVector2 localOffset;
+	private Vector2D localOffset;
 
-	public this(PhysicsWorld world, Rigidbody rb, float widthPixels, float heightPixels, Color color, int32 screenHeight = 600, nVector2 offset = .Zero, bool sensor = false, bool ownsBody = true)
+	public this(PhysicsWorld world, Rigidbody rb, float widthPixels, float heightPixels, Color color, int32 screenHeight = 600, Vector2D offset = .Zero, bool sensor = false, bool ownsBody = true)
 		: base(world, rb, color, screenHeight, sensor, ownsBody)
 	{
 		this.widthPixels = widthPixels;
@@ -23,12 +23,12 @@ public class Box : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
 
-		nVector2 shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
+		Vector2D shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
 		Vector2 screenCenter = ToScreen(shapeCenter);
 		float angleDegrees = worldRotation * (180.0f / Math.PI_f);
 

@@ -14,11 +14,11 @@ public class TerrainChain : Visualizer
 {
 	private const int MaxVertices = 64;
 
-	private nVector2[MaxVertices] localVertices;
+	private Vector2D[MaxVertices] localVertices;
 	private int vertexCount;
 	private bool loop;
 
-	public this(PhysicsWorld world, Rigidbody rb, List<nVector2> vertices, bool loop, Color color, int32 screenHeight = 600)
+	public this(PhysicsWorld world, Rigidbody rb, List<Vector2D> vertices, bool loop, Color color, int32 screenHeight = 600)
 		: base(world, rb, color, screenHeight)
 	{
 		this.loop = loop;
@@ -29,7 +29,7 @@ public class TerrainChain : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
@@ -63,11 +63,11 @@ public class TerrainChain : Visualizer
 // line whose facing side matches the engine's left-of-p1-to-p2 surface.
 public class TerrainSegment : Visualizer
 {
-	private nVector2 localP1;
-	private nVector2 localP2;
+	private Vector2D localP1;
+	private Vector2D localP2;
 	private float thickness;
 
-	public this(PhysicsWorld world, Rigidbody rb, nVector2 p1, nVector2 p2, Color color, int32 screenHeight = 600, float thickness = 6.0f)
+	public this(PhysicsWorld world, Rigidbody rb, Vector2D p1, Vector2D p2, Color color, int32 screenHeight = 600, float thickness = 6.0f)
 		: base(world, rb, color, screenHeight)
 	{
 		this.localP1 = p1;
@@ -77,7 +77,7 @@ public class TerrainSegment : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;

@@ -178,9 +178,9 @@ public class JointStorage
 			return;
 		}
 
-		nVector2 anchorA = bodies.positions[bodyIndexA]
+		Vector2D anchorA = bodies.positions[bodyIndexA]
 			+ def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
-		nVector2 anchorB;
+		Vector2D anchorB;
 		if (hasBodyB)
 			anchorB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
 		else
@@ -398,7 +398,7 @@ public class JointStorage
 			upperTranslation = swap;
 		}
 
-		nVector2 axis = def.localAxisA.Normalized;
+		Vector2D axis = def.localAxisA.Normalized;
 		if (axis.LengthSquared <= 0.0f)
 			axis = .(1.0f, 0.0f);
 
@@ -482,7 +482,7 @@ public class JointStorage
 			return;
 		}
 
-		nVector2 axis = def.localAxisA.Normalized;
+		Vector2D axis = def.localAxisA.Normalized;
 		if (axis.LengthSquared <= 0.0f)
 			axis = .(0.0f, 1.0f);
 
@@ -979,8 +979,8 @@ public class JointStorage
 			return;
 		}
 
-		nVector2 worldA = bodies.positions[bodyIndexA] + def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
-		nVector2 worldB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
+		Vector2D worldA = bodies.positions[bodyIndexA] + def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
+		Vector2D worldB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
 		float lengthA = def.lengthA > 0.0f ? def.lengthA : (worldA - def.groundAnchorA).Length;
 		float lengthB = def.lengthB > 0.0f ? def.lengthB : (worldB - def.groundAnchorB).Length;
 		float constant = def.constant >= 0.0f ? def.constant : lengthA + ratio * lengthB;
@@ -1162,7 +1162,7 @@ public class JointStorage
 			return;
 		}
 
-		nVector2 groove = def.localGrooveB - def.localAnchorA;
+		Vector2D groove = def.localGrooveB - def.localAnchorA;
 		if (groove.LengthSquared <= MinGrooveLengthSquared)
 		{
 			freeMetas.Add(index);
@@ -1484,19 +1484,19 @@ public class JointStorage
 				return false;
 
 			PrismaticJoint joint = prismaticJoints[meta.poolIndex];
-			nVector2 positionA = bodies.positions[indexA];
+			Vector2D positionA = bodies.positions[indexA];
 			float rotationA = bodies.rotations[indexA];
-			nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
 
-			nVector2 worldB;
+			Vector2D worldB;
 			int indexB;
 			if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out indexB))
 				worldB = bodies.positions[indexB] + joint.localAnchorB.Rotate(bodies.rotations[indexB]);
 			else
 				worldB = joint.worldAnchorB;
 
-			nVector2 axis = joint.localAxisA.Rotate(rotationA);
-			coordinate = nVector2.Dot(axis, worldB - worldA);
+			Vector2D axis = joint.localAxisA.Rotate(rotationA);
+			coordinate = Vector2D.Dot(axis, worldB - worldA);
 			return true;
 		}
 
@@ -1884,7 +1884,7 @@ public class JointStorage
 	// Queued motor pose target. linearOffset is in body A's local frame and
 	// correctionFactor is clamped to [0, 1]; the cached impulses are reset so the
 	// motor follows the new pose without a stale kick.
-	public bool SetMotorJointTarget(JointId id, nVector2 linearOffset, float angularOffset, float correctionFactor)
+	public bool SetMotorJointTarget(JointId id, Vector2D linearOffset, float angularOffset, float correctionFactor)
 	{
 		int index;
 		if (!TryGetMeta(id, out index))
@@ -1932,7 +1932,7 @@ public class JointStorage
 
 	// Queued mouse-target setter. Moving the target also resets the accumulated
 	// soft impulse so the drag follows the new point without a stale kick.
-	public bool SetTarget(JointId id, nVector2 target)
+	public bool SetTarget(JointId id, Vector2D target)
 	{
 		int index;
 		if (!TryGetMeta(id, out index))

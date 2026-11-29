@@ -50,7 +50,7 @@ public static class JointDistanceTests
 		PhysicsWorld world = scope .(0);
 		world.useWorldBounds = false;
 
-		nVector2 anchor = .(0.0f, 10.0f);
+		Vector2D anchor = .(0.0f, 10.0f);
 		Rigidbody body = world.AddBody(.(0.0f, 8.0f), 1.0f);
 		body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -86,7 +86,7 @@ public static class JointDistanceTests
 		PhysicsWorld world = scope .(0);
 		world.useWorldBounds = false;
 
-		nVector2 anchor = .(0.0f, 10.0f);
+		Vector2D anchor = .(0.0f, 10.0f);
 		Rigidbody body = world.AddBody(.(0.0f, 9.0f), 1.0f);
 		body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -132,7 +132,7 @@ public static class JointDistanceTests
 			PhysicsWorld world = scope .(0);
 			world.useWorldBounds = false;
 
-			nVector2 anchor = .(0.0f, 10.0f);
+			Vector2D anchor = .(0.0f, 10.0f);
 			Rigidbody body = world.AddBody(.(0.0f, 10.5f), 1.0f, false, 0.0f);
 			body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -160,7 +160,7 @@ public static class JointDistanceTests
 			PhysicsWorld world = scope .(0);
 			world.useWorldBounds = false;
 
-			nVector2 anchor = .(0.0f, 10.0f);
+			Vector2D anchor = .(0.0f, 10.0f);
 			Rigidbody body = world.AddBody(.(0.0f, 6.0f), 1.0f, false, 0.0f);
 			body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -190,7 +190,7 @@ public static class JointDistanceTests
 		PhysicsWorld world = scope .(0);
 		world.useWorldBounds = false;
 
-		nVector2 anchor = .(0.0f, 0.0f);
+		Vector2D anchor = .(0.0f, 0.0f);
 		Rigidbody body = world.AddBody(.(0.0f, -1.5f), 1.0f, false, 0.0f);
 		body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -251,7 +251,7 @@ public static class JointDistanceTests
 		PhysicsWorld world = scope .(0);
 		world.useWorldBounds = false;
 
-		nVector2 anchor = .(3.0f, 12.0f);
+		Vector2D anchor = .(3.0f, 12.0f);
 		Rigidbody body = world.AddBody(.(3.5f, 9.0f), 1.0f);
 		body.SetCircleShape(0.25f, 0.0f, 0.5f);
 
@@ -259,8 +259,8 @@ public static class JointDistanceTests
 		JointId joint = world.AddDistanceJoint(body.id, anchor);
 		Check(joint.IsValid, "world-anchored distance joint creates a valid JointId");
 
-		nVector2 bodyAnchor;
-		nVector2 fixedAnchor;
+		Vector2D bodyAnchor;
+		Vector2D fixedAnchor;
 		bool hasAnchors = world.TryGetJointWorldAnchors(joint, out bodyAnchor, out fixedAnchor);
 		Check(hasAnchors, "joint world anchors are readable");
 		Check((fixedAnchor - anchor).Length < 0.0001f, "world anchor starts at the requested point");
@@ -381,8 +381,8 @@ public static class JointDistanceTests
 		Check(world.IsBodySleeping(left.id), "left body of the jointed pair sleeps");
 		Check(world.IsBodySleeping(right.id), "right body of the jointed pair sleeps");
 
-		nVector2 leftBefore = left.position;
-		nVector2 rightBefore = right.position;
+		Vector2D leftBefore = left.position;
+		Vector2D rightBefore = right.position;
 		float lengthBefore;
 		world.TryGetJointLength(joint, out lengthBefore);
 
@@ -409,7 +409,7 @@ public static class JointDistanceTests
 			PhysicsWorld world = scope .(0);
 			world.useWorldBounds = false;
 
-			nVector2 anchor = .(0.0f, 10.0f);
+			Vector2D anchor = .(0.0f, 10.0f);
 			Rigidbody body = world.AddBody(.(0.0f, 8.0f), 1.0f);
 			body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -454,7 +454,7 @@ public static class JointDistanceTests
 			PhysicsWorld world = scope .(0);
 			world.useWorldBounds = false;
 
-			nVector2 anchor = .(0.0f, 10.0f);
+			Vector2D anchor = .(0.0f, 10.0f);
 			Rigidbody body = world.AddBody(.(0.0f, 8.0f), 1.0f);
 			body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -550,7 +550,7 @@ public static class JointDistanceTests
 		Rigidbody floor = world.AddBody(.Zero, 1.0f, true, 0.0f);
 		floor.SetBoxShape(20.0f, 0.5f, 0.0f, 0.7f);
 
-		nVector2 anchor = .(0.0f, 7.0f);
+		Vector2D anchor = .(0.0f, 7.0f);
 		Rigidbody previous = world.AddBody(.(0.0f, 6.0f), 1.0f);
 		previous.SetCircleShape(0.25f, 0.1f, 0.5f);
 		world.AddDistanceJoint(previous.id, anchor, 1.0f);
@@ -709,8 +709,8 @@ public static class JointStressTests
 
 			for (int i = 0; i < planks.Count; i++)
 			{
-				nVector2 position = planks[i].position;
-				nVector2 velocity = planks[i].velocity;
+				Vector2D position = planks[i].position;
+				Vector2D velocity = planks[i].velocity;
 				if (position.x.IsNaN || position.y.IsNaN || velocity.x.IsNaN || velocity.y.IsNaN)
 					finite = false;
 				if (position.y < 0.4f || position.y > 2.6f)
@@ -719,8 +719,8 @@ public static class JointStressTests
 
 			for (int i = 0; i < hinges.Count; i++)
 			{
-				nVector2 anchorA;
-				nVector2 anchorB;
+				Vector2D anchorA;
+				Vector2D anchorB;
 				if (world.TryGetJointWorldAnchors(hinges[i], out anchorA, out anchorB))
 					maxHingeGap = Math.Max(maxHingeGap, (anchorB - anchorA).Length);
 			}
@@ -803,7 +803,7 @@ public static class JointStressTests
 		PhysicsWorld world = scope .(0);
 		List<Rigidbody> bodies = scope .();
 		List<JointId> joints = scope .();
-		List<nVector2> starts = scope .();
+		List<Vector2D> starts = scope .();
 		BuildRagdollScene(world, bodies, joints, starts);
 
 		Check(bodies.Count == RagdollBodyCount,
@@ -826,8 +826,8 @@ public static class JointStressTests
 
 			for (int i = 0; i < bodies.Count; i++)
 			{
-				nVector2 position = bodies[i].position;
-				nVector2 velocity = bodies[i].velocity;
+				Vector2D position = bodies[i].position;
+				Vector2D velocity = bodies[i].velocity;
 				float angularVelocity = bodies[i].angularVelocity;
 				if (position.x.IsNaN || position.y.IsNaN || velocity.x.IsNaN || velocity.y.IsNaN || angularVelocity.IsNaN)
 					finite = false;
@@ -840,8 +840,8 @@ public static class JointStressTests
 
 			for (int i = 0; i < joints.Count; i++)
 			{
-				nVector2 anchorA;
-				nVector2 anchorB;
+				Vector2D anchorA;
+				Vector2D anchorB;
 				if (world.TryGetJointWorldAnchors(joints[i], out anchorA, out anchorB))
 					maxHingeGap = Math.Max(maxHingeGap, (anchorB - anchorA).Length);
 			}
@@ -867,7 +867,7 @@ public static class JointStressTests
 
 	// 128 four-body ragdolls (torso, head and two arms) spaced far enough apart
 	// that each revolute-connected group settles as its own island.
-	private static void BuildRagdollScene(PhysicsWorld world, List<Rigidbody> bodies, List<JointId> joints, List<nVector2> starts)
+	private static void BuildRagdollScene(PhysicsWorld world, List<Rigidbody> bodies, List<JointId> joints, List<Vector2D> starts)
 	{
 		world.useWorldBounds = false;
 
@@ -1050,7 +1050,7 @@ public static class JointStressTests
 		}
 	}
 
-	private static JointId AddLimitedRevolute(PhysicsWorld world, Rigidbody bodyA, Rigidbody bodyB, nVector2 worldAnchor, float lower, float upper)
+	private static JointId AddLimitedRevolute(PhysicsWorld world, Rigidbody bodyA, Rigidbody bodyB, Vector2D worldAnchor, float lower, float upper)
 	{
 		RevoluteJointDef def = RevoluteJointDef.Default();
 		def.bodyA = bodyA.id;
@@ -1063,7 +1063,7 @@ public static class JointStressTests
 		return world.AddRevoluteJoint(def);
 	}
 
-	private static JointId AddMotorRevolute(PhysicsWorld world, Rigidbody bodyA, Rigidbody bodyB, nVector2 worldAnchor, float speed, float maxTorque)
+	private static JointId AddMotorRevolute(PhysicsWorld world, Rigidbody bodyA, Rigidbody bodyB, Vector2D worldAnchor, float speed, float maxTorque)
 	{
 		RevoluteJointDef def = RevoluteJointDef.Default();
 		def.bodyA = bodyA.id;
@@ -1077,7 +1077,7 @@ public static class JointStressTests
 	}
 
 	private static JointId AddBreakableDistance(PhysicsWorld world, Rigidbody bodyA, Rigidbody bodyB,
-		nVector2 worldAnchorA, nVector2 worldAnchorB, float length, float breakForce)
+		Vector2D worldAnchorA, Vector2D worldAnchorB, float length, float breakForce)
 	{
 		DistanceJointDef def = DistanceJointDef.Hard(bodyA.id, bodyB.id,
 			worldAnchorA - bodyA.position, worldAnchorB - bodyB.position, length);

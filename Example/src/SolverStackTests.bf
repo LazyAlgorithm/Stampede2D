@@ -36,6 +36,8 @@ public static class SolverStackTests
 		TestSensorDoesNotDeflect();
 		TestContactEvents();
 		TestSteadyStateAllocationFree();
+		TestRollingResistanceAndImpact();
+		TestWorldBoundsTopplesAndSettles();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
@@ -60,7 +62,7 @@ public static class SolverStackTests
 		float expectedTopY = 0.5f + StackBoxSize * (float)StackBoxCount - 0.25f;
 		bool ordered = true;
 
-		List<nVector2> previous = scope .();
+		List<Vector2D> previous = scope .();
 		for (int i = 0; i < stack.Count; i++)
 			previous.Add(stack[i].position);
 
@@ -79,8 +81,8 @@ public static class SolverStackTests
 
 			for (int i = 0; i < stack.Count; i++)
 			{
-				nVector2 position = stack[i].position;
-				nVector2 velocity = stack[i].velocity;
+				Vector2D position = stack[i].position;
+				Vector2D velocity = stack[i].velocity;
 
 				if (position.x.IsNaN || position.y.IsNaN || velocity.x.IsNaN || velocity.y.IsNaN)
 					finite = false;
@@ -253,8 +255,8 @@ public static class SolverStackTests
 			control.Step(PhysicsSettings.DeltaTime);
 			sensorWorld.Step(PhysicsSettings.DeltaTime);
 
-			nVector2 controlPosition = controlBall.position;
-			nVector2 sensorPosition = sensorBall.position;
+			Vector2D controlPosition = controlBall.position;
+			Vector2D sensorPosition = sensorBall.position;
 			if (controlPosition.x != sensorPosition.x || controlPosition.y != sensorPosition.y)
 				identical = false;
 
@@ -405,6 +407,126 @@ public static class SolverStackTests
 		Check(world.GetContactEventCount() > 0, "the measured steps still emit contact events");
 		Check(grownTicks == 0, scope $"Step() never grows a reusable buffer across {StackTicks} ticks ({grownTicks} growth ticks)");
 		Check(cacheOverflowTicks == 0, scope $"warm-start cache stays within its warm-up capacity ({cacheOverflowTicks} overflow ticks, warm-up max {warmupCacheMax})");
+	}
+
+	// The screen edges must behave like real static surfaces. A tilted capsule or
+	// box dropped onto the bottom bound has to topple onto a face and sleep, and a
+	// box shoved into the side wall has to stop spinning, rather than freezing
+	// tilted on an AABB midpoint or spinning there forever.
+	private static void TestWorldBoundsTopplesAndSettles()
+	{
+		PhysicsWorld world = scope .();
+		world.SetWorldBounds(20.0f, 14.0f);
+
+		Rigidbody capsule = world.AddBody(.(4.0f, 6.0f), 1.0f);
+		capsule.AddCapsuleShape(0.5f, 0.25f, 0.1f, 0.8f);
+		capsule.rotation = 0.7f;
+
+		Rigidbody boxBody = world.AddBody(.(10.0f, 6.0f), 1.0f);
+		boxBody.AddBoxShape(0.6f, 0.3f, 0.1f, 0.8f);
+		boxBody.rotation = 0.7f;
+
+		Rigidbody wallBox = world.AddBody(.(1.0f, 6.0f), 1.0f);
+		wallBox.AddBoxShape(0.6f, 0.3f, 0.1f, 0.8f);
+		wallBox.rotation = 0.7f;
+		wallBox.velocity = .(-3.0f, 0.0f);
+
+		for (int tick = 0; tick < 360; tick++)
+			world.Step(PhysicsSettings.DeltaTime);
+
+		Check(capsule.IsSleeping, "a tilted capsule at the bottom bound settles to sleep");
+		Check(Math.Abs(Math.Sin(capsule.rotation)) < 0.15f,
+			scope $"the capsule topples flat instead of staying tilted (rotation {capsule.rotation})");
+
+		Check(boxBody.IsSleeping, "a tilted box at the bottom bound settles to sleep");
+		Check(Math.Abs(Math.Sin(boxBody.rotation)) < 0.15f,
+			scope $"the box topples onto its wide face instead of staying tilted (rotation {boxBody.rotation})");
+
+		Check(wallBox.IsSleeping, "a box pushed into the side wall comes to rest");
+		Check(Math.Abs(wallBox.angularVelocity) < 0.05f,
+			scope $"the wall box stops spinning (w {wallBox.angularVelocity})");
+		Check(wallBox.position.x > 0.0f && wallBox.position.x < 20.0f,
+			scope $"the wall box stays inside the bounds (x {wallBox.position.x})");
+	}
+
+	// A purely rolling body has zero contact slip, so Coulomb friction cannot slow
+	// it. Contacts add a rolling-resistance torque bounded by the normal impulse,
+	// so a resting roll drags to a natural stop and a hard landing kills spin. The
+	// strength follows angular damping, so drag 0 leaves the body free-spinning.
+	private static void TestRollingResistanceAndImpact()
+	{
+		PhysicsWorld world = scope .();
+		world.useWorldBounds = false;
+
+		Rigidbody floor = world.AddBody(.Zero, 1.0f, true, 0.0f);
+		floor.SetBoxShape(200.0f, 1.0f, 0.0f, 0.8f);
+
+		Rigidbody ball = world.AddBody(.(0.0f, 1.4f), 1.0f);
+		ball.SetCircleShape(0.4f, 0.1f, 0.8f);
+		ball.velocity = .(2.0f, 0.0f);
+		ball.angularVelocity = -5.0f; // rolling without slipping at v = 2 m/s
+		Check(ball.angularDamping > 0.0f, "a fresh body starts with the default angular damping");
+
+		int stopTick = -1;
+		for (int tick = 0; tick < 600; tick++)
+		{
+			world.Step(PhysicsSettings.DeltaTime);
+			if (stopTick < 0 && Math.Abs(ball.angularVelocity) < 0.1f && Math.Abs(ball.velocity.x) < 0.1f)
+				stopTick = tick;
+		}
+
+		Check(stopTick > 0, "the default rolling resistance brings a rolling ball to rest");
+		Check(stopTick > 60 && stopTick < 360,
+			scope $"the rolling ball slows at a natural pace rather than instantly (~{stopTick / 60.0f}s)");
+
+		// Impact: a spinning ball dropped onto the floor loses most of its spin at
+		// the landing tick, because the normal impulse spikes and the rolling bound
+		// with it.
+		PhysicsWorld dropWorld = scope .();
+		dropWorld.useWorldBounds = false;
+		Rigidbody dropFloor = dropWorld.AddBody(.Zero, 1.0f, true, 0.0f);
+		dropFloor.SetBoxShape(50.0f, 1.0f, 0.0f, 0.8f);
+		Rigidbody dropBall = dropWorld.AddBody(.(0.0f, 8.0f), 1.0f);
+		dropBall.SetCircleShape(0.4f, 0.4f, 0.8f);
+		dropBall.angularVelocity = 12.0f;
+
+		float spinBeforeLanding = 0.0f;
+		float spinAfterLanding = 0.0f;
+		float largestSpinDrop = 0.0f;
+		for (int tick = 0; tick < 180; tick++)
+		{
+			float previousSpin = dropBall.angularVelocity;
+			dropWorld.Step(PhysicsSettings.DeltaTime);
+			float spinDrop = Math.Abs(previousSpin) - Math.Abs(dropBall.angularVelocity);
+			if (spinDrop > largestSpinDrop)
+			{
+				largestSpinDrop = spinDrop;
+				spinBeforeLanding = previousSpin;
+				spinAfterLanding = dropBall.angularVelocity;
+			}
+		}
+
+		Check(largestSpinDrop > 1.0f, "the dropped ball lands on the floor");
+		Check(Math.Abs(spinAfterLanding) < Math.Abs(spinBeforeLanding) * 0.5f,
+			scope $"the landing impact kills most of the dropped ball's spin ({spinBeforeLanding} -> {spinAfterLanding})");
+
+		// Setting the drag to zero must restore ideal free spin, including on the
+		// ground: a rolling ball with no drag keeps rolling without slipping.
+		PhysicsWorld freeWorld = scope .();
+		freeWorld.useWorldBounds = false;
+		Rigidbody freeFloor = freeWorld.AddBody(.Zero, 1.0f, true, 0.0f);
+		freeFloor.SetBoxShape(200.0f, 1.0f, 0.0f, 0.8f);
+		Rigidbody freeBall = freeWorld.AddBody(.(0.0f, 1.4f), 1.0f);
+		freeBall.SetCircleShape(0.4f, 0.1f, 0.8f);
+		freeBall.angularDamping = 0.0f;
+		freeBall.velocity = .(2.0f, 0.0f);
+		freeBall.angularVelocity = -5.0f;
+
+		for (int tick = 0; tick < 600; tick++)
+			freeWorld.Step(PhysicsSettings.DeltaTime);
+
+		Check(Math.Abs(freeBall.angularVelocity + 5.0f) < 0.01f,
+			scope $"angularDamping = 0 keeps a rolling body spinning freely (w {freeBall.angularVelocity})");
 	}
 
 	private static void BuildStack(PhysicsWorld world, List<Rigidbody> stack)

@@ -54,21 +54,21 @@ public static class CollisionDetector
 	private struct WorldPolygon
 	{
 		public int count;
-		public nVector2 center;
-		public nVector2[PolygonShape.MaxVertices] vertices;
-		public nVector2[PolygonShape.MaxVertices] normals;
+		public Vector2D center;
+		public Vector2D[PolygonShape.MaxVertices] vertices;
+		public Vector2D[PolygonShape.MaxVertices] normals;
 
-		public static WorldPolygon FromPolygon(PolygonShape shape, nVector2 bodyPosition, float rotation)
+		public static WorldPolygon FromPolygon(PolygonShape shape, Vector2D bodyPosition, float rotation)
 		{
 			WorldPolygon result = .();
 			if (!shape.IsValid())
 				return result;
 
 			result.count = shape.count;
-			nVector2 sum = .Zero;
+			Vector2D sum = .Zero;
 			for (int i = 0; i < shape.count; i++)
 			{
-				nVector2 world = bodyPosition + shape.vertices[i].Rotate(rotation);
+				Vector2D world = bodyPosition + shape.vertices[i].Rotate(rotation);
 				result.vertices[i] = world;
 				result.normals[i] = shape.normals[i].Rotate(rotation);
 				sum += world;
@@ -77,17 +77,17 @@ public static class CollisionDetector
 			return result;
 		}
 
-		public static WorldPolygon FromOrientedBox(nVector2 center, float rotation, nVector2 halfExtents)
+		public static WorldPolygon FromOrientedBox(Vector2D center, float rotation, Vector2D halfExtents)
 		{
 			WorldPolygon result = .();
 			result.count = 4;
 
 			float cos = Math.Cos(rotation);
 			float sin = Math.Sin(rotation);
-			nVector2 axisX = .(cos, sin);
-			nVector2 axisY = .(-sin, cos);
-			nVector2 extentX = axisX * halfExtents.x;
-			nVector2 extentY = axisY * halfExtents.y;
+			Vector2D axisX = .(cos, sin);
+			Vector2D axisY = .(-sin, cos);
+			Vector2D extentX = axisX * halfExtents.x;
+			Vector2D extentY = axisY * halfExtents.y;
 
 			result.vertices[0] = center - extentX - extentY;
 			result.vertices[1] = center + extentX - extentY;
@@ -97,18 +97,18 @@ public static class CollisionDetector
 
 			for (int i = 0; i < 4; i++)
 			{
-				nVector2 edge = result.vertices[(i + 1) % 4] - result.vertices[i];
+				Vector2D edge = result.vertices[(i + 1) % 4] - result.vertices[i];
 				result.normals[i] = .(edge.y, -edge.x).Normalized;
 			}
 			return result;
 		}
 
-		public float ProjectRadius(nVector2 axis)
+		public float ProjectRadius(Vector2D axis)
 		{
 			float result = -float.MaxValue;
 			for (int i = 0; i < count; i++)
 			{
-				float projection = nVector2.Dot(vertices[i] - center, axis);
+				float projection = Vector2D.Dot(vertices[i] - center, axis);
 				if (projection > result)
 					result = projection;
 			}
@@ -120,18 +120,18 @@ public static class CollisionDetector
 	{
 		public bool overlaps;
 		public float penetration;
-		public nVector2 normal;
+		public Vector2D normal;
 	}
 
 	// Orthonormal box frame used by the box-box and box-capsule routines.
 	private struct OBB
 	{
-		public nVector2 center;
-		public nVector2 axisX;
-		public nVector2 axisY;
-		public nVector2 halfExtents;
+		public Vector2D center;
+		public Vector2D axisX;
+		public Vector2D axisY;
+		public Vector2D halfExtents;
 
-		public static OBB Create(nVector2 center, float rotation, nVector2 halfExtents)
+		public static OBB Create(Vector2D center, float rotation, Vector2D halfExtents)
 		{
 			float cos = Math.Cos(rotation);
 			float sin = Math.Sin(rotation);
@@ -144,19 +144,19 @@ public static class CollisionDetector
 			return result;
 		}
 
-		public float ProjectRadius(nVector2 direction)
+		public float ProjectRadius(Vector2D direction)
 		{
-			return Math.Abs(nVector2.Dot(direction, axisX)) * halfExtents.x
-				+ Math.Abs(nVector2.Dot(direction, axisY)) * halfExtents.y;
+			return Math.Abs(Vector2D.Dot(direction, axisX)) * halfExtents.x
+				+ Math.Abs(Vector2D.Dot(direction, axisY)) * halfExtents.y;
 		}
 
-		public nVector2 ToLocal(nVector2 world)
+		public Vector2D ToLocal(Vector2D world)
 		{
-			nVector2 delta = world - center;
-			return .(nVector2.Dot(delta, axisX), nVector2.Dot(delta, axisY));
+			Vector2D delta = world - center;
+			return .(Vector2D.Dot(delta, axisX), Vector2D.Dot(delta, axisY));
 		}
 
-		public nVector2 ToWorld(nVector2 local)
+		public Vector2D ToWorld(Vector2D local)
 		{
 			return center + axisX * local.x + axisY * local.y;
 		}
@@ -217,6 +217,87 @@ public static class CollisionDetector
 		FinalizeManifold(storage, pair, ref manifold, 0);
 		manifolds.Add(manifold);
 		return 1;
+	}
+
+	// World-support query used by the world-bounds resolver. Fills `points` with
+	// the body's world-space extreme points along `direction` (a unit vector): the
+	// single deepest corner of a tilted body, or the two corners of a face lying
+	// flat against a surface. Returns the number written (0, 1 or 2), so the screen
+	// edges can resolve at the real shape surface instead of an AABB midpoint.
+	public static int CollectSupportPoints(BodyStorage storage, int index, Vector2D direction, Span<Vector2D> points)
+	{
+		if (points.Length < 2)
+			return 0;
+
+		const float tolerance = 0.02f;
+
+		Vector2D position = storage.positions[index];
+		float rotation = storage.rotations[index];
+
+		switch (storage.colliderTypes[index])
+		{
+		case .Circle:
+			CircleShape circle;
+			if (!storage.TryGetPrimaryCircle(index, out circle))
+				return 0;
+			points[0] = circle.GetCenter(position, rotation) + direction * circle.radius;
+			return 1;
+
+		case .Box:
+			BoxShape boxShape;
+			if (!storage.TryGetPrimaryBox(index, out boxShape))
+				return 0;
+			WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxShape.GetCenter(position, rotation), rotation, boxShape.halfExtents);
+			return CollectExtremeVertices(boxPolygon, direction, points, tolerance);
+
+		case .Polygon:
+			PolygonShape polygonShape;
+			if (!storage.TryGetPrimaryPolygon(index, out polygonShape))
+				return 0;
+			WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygonShape, position, rotation);
+			return CollectExtremeVertices(worldPolygon, direction, points, tolerance);
+
+		case .Capsule:
+			CapsuleShape capsule;
+			if (!storage.TryGetPrimaryCapsule(index, out capsule))
+				return 0;
+			Vector2D p1 = position + capsule.p1.Rotate(rotation);
+			Vector2D p2 = position + capsule.p2.Rotate(rotation);
+			Vector2D surface1 = p1 + direction * capsule.radius;
+			Vector2D surface2 = p2 + direction * capsule.radius;
+			float projection1 = Vector2D.Dot(p1, direction);
+			float projection2 = Vector2D.Dot(p2, direction);
+			float maxProjection = Math.Max(projection1, projection2);
+			if (Math.Abs(maxProjection - projection1) <= tolerance && Math.Abs(maxProjection - projection2) <= tolerance)
+			{
+				points[0] = surface1;
+				points[1] = surface2;
+				return 2;
+			}
+			points[0] = projection1 >= projection2 ? surface1 : surface2;
+			return 1;
+
+		default:
+			return 0;
+		}
+	}
+
+	private static int CollectExtremeVertices(WorldPolygon polygon, Vector2D direction, Span<Vector2D> points, float tolerance)
+	{
+		if (polygon.count <= 0)
+			return 0;
+
+		float maxProjection = -float.MaxValue;
+		for (int i = 0; i < polygon.count; i++)
+			maxProjection = Math.Max(maxProjection, Vector2D.Dot(polygon.vertices[i], direction));
+
+		int count = 0;
+		for (int i = 0; i < polygon.count && count < 2; i++)
+		{
+			if (Vector2D.Dot(polygon.vertices[i], direction) >= maxProjection - tolerance)
+				points[count++] = polygon.vertices[i];
+		}
+		return count;
 	}
 
 	// Orders the pair by type first, then by body index so equal types are not
@@ -339,7 +420,7 @@ public static class CollisionDetector
 		if (!storage.shapes.TryGetChainAt(chainShapeIndex, out chain))
 			return false;
 
-		nVector2 bodyPosition = storage.positions[chainIndex];
+		Vector2D bodyPosition = storage.positions[chainIndex];
 		float bodyRotation = storage.rotations[chainIndex];
 		AABB otherAABB = storage.ComputeAABB(pair.indexA).Expanded(PhysicsSettings.LinearSlop);
 
@@ -351,7 +432,7 @@ public static class CollisionDetector
 		{
 			SegmentShape segment = BuildChainSegment(chain, segmentIndex, bodyPosition, bodyRotation);
 
-			AABB segmentAABB = .(nVector2.Min(segment.p1, segment.p2), nVector2.Max(segment.p1, segment.p2));
+			AABB segmentAABB = .(Vector2D.Min(segment.p1, segment.p2), Vector2D.Max(segment.p1, segment.p2));
 			if (!segmentAABB.Overlaps(otherAABB))
 				continue;
 
@@ -414,7 +495,7 @@ public static class CollisionDetector
 	// Builds a world-space segment for one chain edge with its adjacent chain
 	// vertices as ghost neighbours (wrapping for loop chains, absent at the open
 	// ends).
-	private static SegmentShape BuildChainSegment(ChainShape chain, int segmentIndex, nVector2 bodyPosition, float bodyRotation)
+	private static SegmentShape BuildChainSegment(ChainShape chain, int segmentIndex, Vector2D bodyPosition, float bodyRotation)
 	{
 		int vertexCount = chain.count;
 		int startIndex = segmentIndex;
@@ -460,7 +541,7 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimarySegment(index, out local))
 			return .();
 
-		nVector2 position = storage.positions[index];
+		Vector2D position = storage.positions[index];
 		float rotation = storage.rotations[index];
 
 		SegmentShape world = local;
@@ -486,9 +567,9 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimaryCircle(indexB, out circleB))
 			return false;
 
-		nVector2 centerA = circleA.GetCenter(storage.positions[indexA], storage.rotations[indexA]);
-		nVector2 centerB = circleB.GetCenter(storage.positions[indexB], storage.rotations[indexB]);
-		nVector2 delta = centerA - centerB;
+		Vector2D centerA = circleA.GetCenter(storage.positions[indexA], storage.rotations[indexA]);
+		Vector2D centerB = circleB.GetCenter(storage.positions[indexB], storage.rotations[indexB]);
+		Vector2D delta = centerA - centerB;
 
 		float radiusSum = circleA.radius + circleB.radius;
 		float distSq = delta.LengthSquared;
@@ -496,7 +577,7 @@ public static class CollisionDetector
 			return false;
 
 		float dist = Math.Sqrt(distSq);
-		nVector2 normal;
+		Vector2D normal;
 		float penetration;
 
 		if (dist > Epsilon)
@@ -512,7 +593,7 @@ public static class CollisionDetector
 		}
 
 		// Midpoint of the two overlapping surfaces.
-		nVector2 contact = centerB + normal * (circleB.radius - penetration * 0.5f);
+		Vector2D contact = centerB + normal * (circleB.radius - penetration * 0.5f);
 
 		manifold.normal = normal;
 		manifold.AddPoint(contact, penetration, FeaturePoint);
@@ -536,27 +617,27 @@ public static class CollisionDetector
 		float cos = Math.Cos(boxRotation);
 		float sin = Math.Sin(boxRotation);
 
-		nVector2 circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
-		nVector2 boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
 
-		nVector2 worldDelta = circleCenter - boxCenter;
-		nVector2 localDelta = .(
+		Vector2D worldDelta = circleCenter - boxCenter;
+		Vector2D localDelta = .(
 			worldDelta.x * cos + worldDelta.y * sin,
 			-worldDelta.x * sin + worldDelta.y * cos
 		);
 
-		nVector2 localClosest = .(
+		Vector2D localClosest = .(
 			Math.Clamp(localDelta.x, -boxShape.halfExtents.x, boxShape.halfExtents.x),
 			Math.Clamp(localDelta.y, -boxShape.halfExtents.y, boxShape.halfExtents.y)
 		);
 
-		nVector2 localDiff = localDelta - localClosest;
+		Vector2D localDiff = localDelta - localClosest;
 		float distSq = localDiff.LengthSquared;
 		if (distSq >= circle.radius * circle.radius)
 			return false;
 
 		float dist = Math.Sqrt(distSq);
-		nVector2 localNormal;
+		Vector2D localNormal;
 		float penetration;
 
 		if (dist > Epsilon)
@@ -582,12 +663,12 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 worldNormal = .(
+		Vector2D worldNormal = .(
 			localNormal.x * cos - localNormal.y * sin,
 			localNormal.x * sin + localNormal.y * cos
 		);
 
-		nVector2 contact = circleCenter - worldNormal * circle.radius;
+		Vector2D contact = circleCenter - worldNormal * circle.radius;
 
 		manifold.normal = worldNormal; // shape -> circle, which is bodyB -> bodyA
 		manifold.AddPoint(contact, penetration, FeaturePoint);
@@ -606,12 +687,12 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
 			return false;
 
-		nVector2 circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
-		nVector2 p1, p2;
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D p1, p2;
 		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
 
-		nVector2 closest = ClosestPointOnSegment(circleCenter, p1, p2);
-		nVector2 delta = circleCenter - closest;
+		Vector2D closest = ClosestPointOnSegment(circleCenter, p1, p2);
+		Vector2D delta = circleCenter - closest;
 
 		float radiusSum = circle.radius + capsule.radius;
 		float distSq = delta.LengthSquared;
@@ -619,7 +700,7 @@ public static class CollisionDetector
 			return false;
 
 		float dist = Math.Sqrt(distSq);
-		nVector2 normal;
+		Vector2D normal;
 		float penetration;
 
 		if (dist > Epsilon)
@@ -629,13 +710,13 @@ public static class CollisionDetector
 		}
 		else
 		{
-			nVector2 capsuleCenter = (p1 + p2) * 0.5f;
-			nVector2 fallback = circleCenter - capsuleCenter;
+			Vector2D capsuleCenter = (p1 + p2) * 0.5f;
+			Vector2D fallback = circleCenter - capsuleCenter;
 			if (fallback.LengthSquared > Epsilon * Epsilon)
 				normal = fallback.Normalized;
 			else
 			{
-				nVector2 direction = p2 - p1;
+				Vector2D direction = p2 - p1;
 				if (direction.LengthSquared > Epsilon * Epsilon)
 					normal = direction.Normalized.Perp;
 				else
@@ -645,7 +726,7 @@ public static class CollisionDetector
 		}
 
 		// Midpoint of the two overlapping surfaces.
-		nVector2 contact = closest + normal * (capsule.radius - penetration * 0.5f);
+		Vector2D contact = closest + normal * (capsule.radius - penetration * 0.5f);
 
 		manifold.normal = normal;
 		manifold.AddPoint(contact, penetration, FeaturePoint);
@@ -670,10 +751,10 @@ public static class CollisionDetector
 		OBB obbA = OBB.Create(shapeA.GetCenter(storage.positions[indexA], rotationA), rotationA, shapeA.halfExtents);
 		OBB obbB = OBB.Create(shapeB.GetCenter(storage.positions[indexB], rotationB), rotationB, shapeB.halfExtents);
 
-		nVector2 centerDelta = obbA.center - obbB.center; // shapeB -> shapeA
+		Vector2D centerDelta = obbA.center - obbB.center; // shapeB -> shapeA
 
 		float bestPenetration = float.MaxValue;
-		nVector2 bestNormal = .Zero;
+		Vector2D bestNormal = .Zero;
 		int bestSource = 0;
 
 		AxisTest test = TestBoxAxis(obbA, obbB, obbA.axisX, centerDelta);
@@ -718,7 +799,7 @@ public static class CollisionDetector
 		// incident shape.
 		OBB reference;
 		OBB incident;
-		nVector2 referenceOutward;
+		Vector2D referenceOutward;
 		if (bestSource < 2)
 		{
 			reference = obbA;
@@ -732,19 +813,19 @@ public static class CollisionDetector
 			referenceOutward = bestNormal; // shapeB face toward shapeA
 		}
 
-		nVector2 referenceFaceCenter = reference.center + referenceOutward * reference.ProjectRadius(referenceOutward);
-		nVector2 referenceTangent = referenceOutward.Perp;
+		Vector2D referenceFaceCenter = reference.center + referenceOutward * reference.ProjectRadius(referenceOutward);
+		Vector2D referenceTangent = referenceOutward.Perp;
 		float referenceHalfWidth = reference.ProjectRadius(referenceTangent);
-		float referenceCoordinate = nVector2.Dot(referenceFaceCenter, referenceTangent);
+		float referenceCoordinate = Vector2D.Dot(referenceFaceCenter, referenceTangent);
 
 		// Incident face: the face of the incident shape whose outward normal is
 		// most opposed to the reference face normal.
-		nVector2 incidentDirection = -referenceOutward;
-		float dotX = nVector2.Dot(incident.axisX, incidentDirection);
-		float dotY = nVector2.Dot(incident.axisY, incidentDirection);
+		Vector2D incidentDirection = -referenceOutward;
+		float dotX = Vector2D.Dot(incident.axisX, incidentDirection);
+		float dotY = Vector2D.Dot(incident.axisY, incidentDirection);
 
-		nVector2 incidentOutward;
-		nVector2 incidentTangent;
+		Vector2D incidentOutward;
+		Vector2D incidentTangent;
 		float incidentHalfWidth;
 		int incidentSource;
 		if (Math.Abs(dotX) >= Math.Abs(dotY))
@@ -762,13 +843,13 @@ public static class CollisionDetector
 			incidentSource = dotY >= 0.0f ? 2 : 3;
 		}
 
-		nVector2 incidentFaceCenter = incident.center + incidentOutward * incident.ProjectRadius(incidentOutward);
-		nVector2 incidentStart = incidentFaceCenter - incidentTangent * incidentHalfWidth;
-		nVector2 incidentEnd = incidentFaceCenter + incidentTangent * incidentHalfWidth;
+		Vector2D incidentFaceCenter = incident.center + incidentOutward * incident.ProjectRadius(incidentOutward);
+		Vector2D incidentStart = incidentFaceCenter - incidentTangent * incidentHalfWidth;
+		Vector2D incidentEnd = incidentFaceCenter + incidentTangent * incidentHalfWidth;
 
 		// Sutherland-Hodgman clipping of the incident edge against the two side
 		// planes of the reference face keeps both endpoints for a face contact.
-		nVector2 clippedStart, clippedEnd;
+		Vector2D clippedStart, clippedEnd;
 		int clippedCount = ClipSegmentToSlab(
 			incidentStart, incidentEnd, referenceTangent,
 			referenceCoordinate - referenceHalfWidth, referenceCoordinate + referenceHalfWidth,
@@ -776,8 +857,8 @@ public static class CollisionDetector
 
 		for (int i = 0; i < clippedCount; i++)
 		{
-			nVector2 point = i == 0 ? clippedStart : clippedEnd;
-			float separation = nVector2.Dot(point - referenceFaceCenter, referenceOutward);
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - referenceFaceCenter, referenceOutward);
 			if (separation > 0.0f)
 				continue;
 
@@ -809,18 +890,18 @@ public static class CollisionDetector
 		float boxRotation = storage.rotations[boxIndex];
 		OBB obb = OBB.Create(boxShape.GetCenter(storage.positions[boxIndex], boxRotation), boxRotation, boxShape.halfExtents);
 
-		nVector2 p1, p2;
+		Vector2D p1, p2;
 		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
 
-		nVector2 segmentDelta = p2 - p1;
+		Vector2D segmentDelta = p2 - p1;
 		float segmentLength = segmentDelta.Length;
-		nVector2 segmentAxis = segmentLength > Epsilon ? segmentDelta / segmentLength : .Zero;
-		nVector2 capsuleCenter = (p1 + p2) * 0.5f;
+		Vector2D segmentAxis = segmentLength > Epsilon ? segmentDelta / segmentLength : .Zero;
+		Vector2D capsuleCenter = (p1 + p2) * 0.5f;
 
 		// SAT against the two face normals of the shape plus the capsule side
 		// normal. The axis is oriented from the shape toward the capsule.
 		float bestPenetration = float.MaxValue;
-		nVector2 bestOutward = .Zero;
+		Vector2D bestOutward = .Zero;
 		int bestSource = -1;
 
 		if (!TestCapsuleAxis(obb, capsuleCenter, segmentDelta, capsule.radius, obb.axisX, 0,
@@ -842,19 +923,19 @@ public static class CollisionDetector
 		// clip the capsule's side line to the face and emit both endpoints.
 		if (bestSource < 2 && segmentLength > Epsilon)
 		{
-			nVector2 faceTangent = bestOutward.Perp;
-			float alignment = Math.Abs(nVector2.Dot(segmentAxis, faceTangent));
+			Vector2D faceTangent = bestOutward.Perp;
+			float alignment = Math.Abs(Vector2D.Dot(segmentAxis, faceTangent));
 			if (alignment > 0.99875f) // cos(2.87 deg), the CapsuleFaceTolerance angle
 			{
-				nVector2 faceCenter = obb.center + bestOutward * obb.ProjectRadius(bestOutward);
+				Vector2D faceCenter = obb.center + bestOutward * obb.ProjectRadius(bestOutward);
 				float faceHalfWidth = obb.ProjectRadius(faceTangent);
-				float faceCoordinate = nVector2.Dot(faceCenter, faceTangent);
+				float faceCoordinate = Vector2D.Dot(faceCenter, faceTangent);
 
 				// Shift the core segment to the capsule's surface facing the shape.
-				nVector2 sideStart = p1 - bestOutward * capsule.radius;
-				nVector2 sideEnd = p2 - bestOutward * capsule.radius;
+				Vector2D sideStart = p1 - bestOutward * capsule.radius;
+				Vector2D sideEnd = p2 - bestOutward * capsule.radius;
 
-				nVector2 clippedStart, clippedEnd;
+				Vector2D clippedStart, clippedEnd;
 				int clippedCount = ClipSegmentToSlab(
 					sideStart, sideEnd, faceTangent,
 					faceCoordinate - faceHalfWidth, faceCoordinate + faceHalfWidth,
@@ -862,8 +943,8 @@ public static class CollisionDetector
 
 				for (int i = 0; i < clippedCount; i++)
 				{
-					nVector2 point = i == 0 ? clippedStart : clippedEnd;
-					float separation = nVector2.Dot(point - faceCenter, bestOutward);
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - faceCenter, bestOutward);
 					if (separation > 0.0f)
 						continue;
 
@@ -882,13 +963,13 @@ public static class CollisionDetector
 
 		// Rounded cap or corner contact: use the closest point pair, which is the
 		// authoritative distance for the capsule's circular ends.
-		nVector2 capsulePoint, boxPoint;
+		Vector2D capsulePoint, boxPoint;
 		float distanceSq = ClosestSegmentToOBB(obb, p1, p2, out capsulePoint, out boxPoint);
 		float distance = Math.Sqrt(distanceSq);
 		if (distance > capsule.radius)
 			return false;
 
-		nVector2 direction; // shape -> capsule
+		Vector2D direction; // shape -> capsule
 		float penetration;
 		if (distance > Epsilon)
 		{
@@ -903,7 +984,7 @@ public static class CollisionDetector
 			penetration = bestPenetration;
 		}
 
-		nVector2 contact = capsulePoint - direction * capsule.radius;
+		Vector2D contact = capsulePoint - direction * capsule.radius;
 		manifold.normal = -direction; // capsule -> shape (bodyB -> bodyA)
 		manifold.AddPoint(contact, penetration, FeaturePoint);
 		return true;
@@ -921,11 +1002,11 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimaryCapsule(indexB, out capsuleB))
 			return false;
 
-		nVector2 p1A, p2A, p1B, p2B;
+		Vector2D p1A, p2A, p1B, p2B;
 		GetCapsuleEndpoints(storage, indexA, capsuleA, out p1A, out p2A);
 		GetCapsuleEndpoints(storage, indexB, capsuleB, out p1B, out p2B);
 
-		nVector2 closestA, closestB;
+		Vector2D closestA, closestB;
 		float distanceSq = ClosestPointsBetweenSegments(p1A, p2A, p1B, p2B, out closestA, out closestB);
 		float distance = Math.Sqrt(distanceSq);
 
@@ -933,8 +1014,8 @@ public static class CollisionDetector
 		if (distance >= radiusSum)
 			return false;
 
-		nVector2 segmentA = p2A - p1A;
-		nVector2 segmentB = p2B - p1B;
+		Vector2D segmentA = p2A - p1A;
+		Vector2D segmentB = p2B - p1B;
 		float lengthA = segmentA.Length;
 		float lengthB = segmentB.Length;
 
@@ -942,31 +1023,31 @@ public static class CollisionDetector
 		// of the shared projection interval become contact points.
 		if (lengthA > Epsilon && lengthB > Epsilon)
 		{
-			nVector2 directionA = segmentA / lengthA;
-			nVector2 directionB = segmentB / lengthB;
-			if (Math.Abs(nVector2.Cross(directionA, directionB)) < CapsuleSideTolerance)
+			Vector2D directionA = segmentA / lengthA;
+			Vector2D directionB = segmentB / lengthB;
+			if (Math.Abs(Vector2D.Cross(directionA, directionB)) < CapsuleSideTolerance)
 			{
-				nVector2 normal = directionA.Perp;
-				nVector2 centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
-				if (nVector2.Dot(centerDelta, normal) < 0.0f)
+				Vector2D normal = directionA.Perp;
+				Vector2D centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
+				if (Vector2D.Dot(centerDelta, normal) < 0.0f)
 					normal = -normal;
 
-				float perpendicularDistance = nVector2.Dot(centerDelta, normal);
+				float perpendicularDistance = Vector2D.Dot(centerDelta, normal);
 				float penetration = radiusSum - perpendicularDistance;
 
-				float minA = Math.Min(nVector2.Dot(p1A, directionA), nVector2.Dot(p2A, directionA));
-				float maxA = Math.Max(nVector2.Dot(p1A, directionA), nVector2.Dot(p2A, directionA));
-				float minB = Math.Min(nVector2.Dot(p1B, directionA), nVector2.Dot(p2B, directionA));
-				float maxB = Math.Max(nVector2.Dot(p1B, directionA), nVector2.Dot(p2B, directionA));
+				float minA = Math.Min(Vector2D.Dot(p1A, directionA), Vector2D.Dot(p2A, directionA));
+				float maxA = Math.Max(Vector2D.Dot(p1A, directionA), Vector2D.Dot(p2A, directionA));
+				float minB = Math.Min(Vector2D.Dot(p1B, directionA), Vector2D.Dot(p2B, directionA));
+				float maxB = Math.Max(Vector2D.Dot(p1B, directionA), Vector2D.Dot(p2B, directionA));
 
 				float overlapStart = Math.Max(minA, minB);
 				float overlapEnd = Math.Min(maxA, maxB);
 
 				if (penetration > 0.0f && overlapEnd > overlapStart + Epsilon)
 				{
-					nVector2 surfaceOffset = normal * (capsuleB.radius - penetration * 0.5f);
-					nVector2 pointStart = ProjectOntoLine(p1B, directionA, overlapStart) + surfaceOffset;
-					nVector2 pointEnd = ProjectOntoLine(p1B, directionA, overlapEnd) + surfaceOffset;
+					Vector2D surfaceOffset = normal * (capsuleB.radius - penetration * 0.5f);
+					Vector2D pointStart = ProjectOntoLine(p1B, directionA, overlapStart) + surfaceOffset;
+					Vector2D pointEnd = ProjectOntoLine(p1B, directionA, overlapEnd) + surfaceOffset;
 
 					manifold.normal = normal;
 					manifold.AddPoint(pointStart, penetration, MakeFeatureId(0, 0, 0));
@@ -976,13 +1057,13 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 contactNormal;
+		Vector2D contactNormal;
 		float contactPenetration = radiusSum - distance;
 		if (distance > Epsilon)
 			contactNormal = (closestA - closestB) / distance;
 		else
 		{
-			nVector2 centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
+			Vector2D centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
 			if (centerDelta.LengthSquared > Epsilon * Epsilon)
 				contactNormal = centerDelta.Normalized;
 			else if (lengthA > Epsilon)
@@ -992,7 +1073,7 @@ public static class CollisionDetector
 		}
 
 		// Midpoint of the two overlapping surfaces.
-		nVector2 contact = closestB + contactNormal * (capsuleB.radius - contactPenetration * 0.5f);
+		Vector2D contact = closestB + contactNormal * (capsuleB.radius - contactPenetration * 0.5f);
 
 		manifold.normal = contactNormal;
 		manifold.AddPoint(contact, contactPenetration, FeaturePoint);
@@ -1023,14 +1104,14 @@ public static class CollisionDetector
 			return false;
 
 		float rotation = storage.rotations[polygonIndex];
-		nVector2 center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
-		nVector2 localCenter = (center - storage.positions[polygonIndex]).InvRotate(rotation);
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D localCenter = (center - storage.positions[polygonIndex]).InvRotate(rotation);
 
 		float maxSeparation = -float.MaxValue;
 		int bestEdge = 0;
 		for (int i = 0; i < polygon.count; i++)
 		{
-			float separation = nVector2.Dot(polygon.normals[i], localCenter - polygon.vertices[i]);
+			float separation = Vector2D.Dot(polygon.normals[i], localCenter - polygon.vertices[i]);
 			if (separation > maxSeparation)
 			{
 				maxSeparation = separation;
@@ -1038,18 +1119,18 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 localNormal;
+		Vector2D localNormal;
 		float penetration;
 
 		if (maxSeparation > 0.0f)
 		{
 			float bestDistanceSq = float.MaxValue;
-			nVector2 bestClosest = .Zero;
+			Vector2D bestClosest = .Zero;
 
 			for (int i = 0; i < polygon.count; i++)
 			{
 				int next = (i + 1) % polygon.count;
-				nVector2 closest = ClosestPointOnSegment(localCenter, polygon.vertices[i], polygon.vertices[next]);
+				Vector2D closest = ClosestPointOnSegment(localCenter, polygon.vertices[i], polygon.vertices[next]);
 				float distanceSq = (localCenter - closest).LengthSquared;
 				if (distanceSq < bestDistanceSq)
 				{
@@ -1074,7 +1155,7 @@ public static class CollisionDetector
 			penetration = circle.radius - maxSeparation;
 		}
 
-		nVector2 worldNormal = localNormal.Rotate(rotation);
+		Vector2D worldNormal = localNormal.Rotate(rotation);
 		manifold.normal = worldNormal; // polygon -> circle (bodyB -> bodyA)
 		manifold.AddPoint(center - worldNormal * circle.radius, penetration, MakeFeatureId(bestEdge, 0, 0));
 		return true;
@@ -1095,7 +1176,7 @@ public static class CollisionDetector
 			return false;
 
 		float boxRotation = storage.rotations[boxIndex];
-		nVector2 boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
 
 		WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxCenter, boxRotation, boxShape.halfExtents);
 		WorldPolygon otherPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex], storage.rotations[polygonIndex]);
@@ -1130,20 +1211,20 @@ public static class CollisionDetector
 		if (shapeA.count < 3 || shapeB.count < 3)
 			return false;
 
-		nVector2 centerDelta = shapeA.center - shapeB.center; // bodyB -> bodyA
+		Vector2D centerDelta = shapeA.center - shapeB.center; // bodyB -> bodyA
 
 		float bestPenetration = float.MaxValue;
-		nVector2 bestNormal = .Zero;
+		Vector2D bestNormal = .Zero;
 		bool bestOnA = false;
 
 		for (int i = 0; i < shapeA.count; i++)
 		{
-			nVector2 axis = shapeA.normals[i];
-			if (nVector2.Dot(axis, centerDelta) < 0.0f)
+			Vector2D axis = shapeA.normals[i];
+			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
 			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
-				- Math.Abs(nVector2.Dot(centerDelta, axis));
+				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
 
@@ -1157,12 +1238,12 @@ public static class CollisionDetector
 
 		for (int i = 0; i < shapeB.count; i++)
 		{
-			nVector2 axis = shapeB.normals[i];
-			if (nVector2.Dot(axis, centerDelta) < 0.0f)
+			Vector2D axis = shapeB.normals[i];
+			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
 			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
-				- Math.Abs(nVector2.Dot(centerDelta, axis));
+				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
 
@@ -1179,7 +1260,7 @@ public static class CollisionDetector
 		// shape.
 		WorldPolygon reference;
 		WorldPolygon incident;
-		nVector2 referenceOutward;
+		Vector2D referenceOutward;
 		int referenceSource;
 		if (bestOnA)
 		{
@@ -1200,7 +1281,7 @@ public static class CollisionDetector
 		float bestAlignment = -float.MaxValue;
 		for (int i = 0; i < reference.count; i++)
 		{
-			float alignment = nVector2.Dot(reference.normals[i], referenceOutward);
+			float alignment = Vector2D.Dot(reference.normals[i], referenceOutward);
 			if (alignment > bestAlignment)
 			{
 				bestAlignment = alignment;
@@ -1208,17 +1289,17 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 referenceStart = reference.vertices[referenceFace];
-		nVector2 referenceEnd = reference.vertices[(referenceFace + 1) % reference.count];
-		nVector2 referenceTangent = (referenceEnd - referenceStart).Normalized;
-		float referenceMin = nVector2.Dot(referenceStart, referenceTangent);
-		float referenceMax = nVector2.Dot(referenceEnd, referenceTangent);
+		Vector2D referenceStart = reference.vertices[referenceFace];
+		Vector2D referenceEnd = reference.vertices[(referenceFace + 1) % reference.count];
+		Vector2D referenceTangent = (referenceEnd - referenceStart).Normalized;
+		float referenceMin = Vector2D.Dot(referenceStart, referenceTangent);
+		float referenceMax = Vector2D.Dot(referenceEnd, referenceTangent);
 
 		int incidentFace = 0;
 		float bestOpposition = float.MaxValue;
 		for (int i = 0; i < incident.count; i++)
 		{
-			float opposition = nVector2.Dot(incident.normals[i], referenceOutward);
+			float opposition = Vector2D.Dot(incident.normals[i], referenceOutward);
 			if (opposition < bestOpposition)
 			{
 				bestOpposition = opposition;
@@ -1226,10 +1307,10 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 incidentStart = incident.vertices[incidentFace];
-		nVector2 incidentEnd = incident.vertices[(incidentFace + 1) % incident.count];
+		Vector2D incidentStart = incident.vertices[incidentFace];
+		Vector2D incidentEnd = incident.vertices[(incidentFace + 1) % incident.count];
 
-		nVector2 clippedStart, clippedEnd;
+		Vector2D clippedStart, clippedEnd;
 		int clippedCount = ClipSegmentToSlab(
 			incidentStart, incidentEnd, referenceTangent,
 			referenceMin, referenceMax,
@@ -1237,8 +1318,8 @@ public static class CollisionDetector
 
 		for (int i = 0; i < clippedCount; i++)
 		{
-			nVector2 point = i == 0 ? clippedStart : clippedEnd;
-			float separation = nVector2.Dot(point - referenceStart, referenceOutward);
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - referenceStart, referenceOutward);
 			if (separation > 0.0f)
 				continue;
 
@@ -1271,23 +1352,23 @@ public static class CollisionDetector
 		if (!polygon.IsValid())
 			return false;
 
-		nVector2 p1, p2;
+		Vector2D p1, p2;
 		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
 
 		float rotation = storage.rotations[polygonIndex];
-		nVector2 position = storage.positions[polygonIndex];
+		Vector2D position = storage.positions[polygonIndex];
 		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, position, rotation);
 
 		// Deep overlap: a capsule core endpoint inside the polygon is pushed out
 		// through the closest face.
-		nVector2 localP1 = (p1 - position).InvRotate(rotation);
-		nVector2 localP2 = (p2 - position).InvRotate(rotation);
+		Vector2D localP1 = (p1 - position).InvRotate(rotation);
+		Vector2D localP2 = (p2 - position).InvRotate(rotation);
 		float separation1 = MaxPolygonSeparation(polygon, localP1);
 		float separation2 = MaxPolygonSeparation(polygon, localP2);
 
 		if (separation1 <= 0.0f || separation2 <= 0.0f)
 		{
-			nVector2 localPoint;
+			Vector2D localPoint;
 			float separation;
 			if (separation1 <= separation2)
 			{
@@ -1301,8 +1382,8 @@ public static class CollisionDetector
 			}
 
 			int edgeIndex = NearestPolygonEdge(polygon, localPoint);
-			nVector2 worldNormal = polygon.normals[edgeIndex].Rotate(rotation);
-			nVector2 worldPoint = position + localPoint.Rotate(rotation);
+			Vector2D worldNormal = polygon.normals[edgeIndex].Rotate(rotation);
+			Vector2D worldPoint = position + localPoint.Rotate(rotation);
 
 			manifold.normal = worldNormal; // polygon -> capsule
 			manifold.AddPoint(worldPoint - worldNormal * capsule.radius, capsule.radius - separation, MakeFeatureId(edgeIndex, 1, 0));
@@ -1311,13 +1392,13 @@ public static class CollisionDetector
 
 		float bestDistanceSq = float.MaxValue;
 		int bestEdge = 0;
-		nVector2 bestCapsulePoint = p1;
-		nVector2 bestPolygonPoint = worldPolygon.vertices[0];
+		Vector2D bestCapsulePoint = p1;
+		Vector2D bestPolygonPoint = worldPolygon.vertices[0];
 
 		for (int i = 0; i < worldPolygon.count; i++)
 		{
 			int next = (i + 1) % worldPolygon.count;
-			nVector2 capsulePoint, polygonPoint;
+			Vector2D capsulePoint, polygonPoint;
 			float distanceSq = ClosestPointsBetweenSegments(
 				p1, p2, worldPolygon.vertices[i], worldPolygon.vertices[next],
 				out capsulePoint, out polygonPoint);
@@ -1334,40 +1415,40 @@ public static class CollisionDetector
 			return false;
 
 		float distance = Math.Sqrt(bestDistanceSq);
-		nVector2 normal = distance > Epsilon
+		Vector2D normal = distance > Epsilon
 			? (bestCapsulePoint - bestPolygonPoint) / distance
 			: worldPolygon.normals[bestEdge];
 
 		// Parallel face contact: clip the capsule surface line to the edge.
-		nVector2 coreAxis = p2 - p1;
+		Vector2D coreAxis = p2 - p1;
 		float coreLength = coreAxis.Length;
-		nVector2 edgeStart = worldPolygon.vertices[bestEdge];
-		nVector2 edgeEnd = worldPolygon.vertices[(bestEdge + 1) % worldPolygon.count];
-		nVector2 edgeAxis = edgeEnd - edgeStart;
+		Vector2D edgeStart = worldPolygon.vertices[bestEdge];
+		Vector2D edgeEnd = worldPolygon.vertices[(bestEdge + 1) % worldPolygon.count];
+		Vector2D edgeAxis = edgeEnd - edgeStart;
 		float edgeLength = edgeAxis.Length;
 
 		if (coreLength > Epsilon && edgeLength > Epsilon)
 		{
-			nVector2 coreDirection = coreAxis / coreLength;
-			nVector2 edgeDirection = edgeAxis / edgeLength;
-			if (Math.Abs(nVector2.Cross(coreDirection, edgeDirection)) < CapsuleFaceTolerance)
+			Vector2D coreDirection = coreAxis / coreLength;
+			Vector2D edgeDirection = edgeAxis / edgeLength;
+			if (Math.Abs(Vector2D.Cross(coreDirection, edgeDirection)) < CapsuleFaceTolerance)
 			{
-				nVector2 tangent = normal.Perp;
-				float minCoordinate = Math.Min(nVector2.Dot(edgeStart, tangent), nVector2.Dot(edgeEnd, tangent));
-				float maxCoordinate = Math.Max(nVector2.Dot(edgeStart, tangent), nVector2.Dot(edgeEnd, tangent));
+				Vector2D tangent = normal.Perp;
+				float minCoordinate = Math.Min(Vector2D.Dot(edgeStart, tangent), Vector2D.Dot(edgeEnd, tangent));
+				float maxCoordinate = Math.Max(Vector2D.Dot(edgeStart, tangent), Vector2D.Dot(edgeEnd, tangent));
 
-				nVector2 sideStart = p1 - normal * capsule.radius;
-				nVector2 sideEnd = p2 - normal * capsule.radius;
+				Vector2D sideStart = p1 - normal * capsule.radius;
+				Vector2D sideEnd = p2 - normal * capsule.radius;
 
-				nVector2 clippedStart, clippedEnd;
+				Vector2D clippedStart, clippedEnd;
 				int clippedCount = ClipSegmentToSlab(
 					sideStart, sideEnd, tangent, minCoordinate, maxCoordinate,
 					out clippedStart, out clippedEnd);
 
 				for (int i = 0; i < clippedCount; i++)
 				{
-					nVector2 point = i == 0 ? clippedStart : clippedEnd;
-					float separation = nVector2.Dot(point - edgeStart, normal);
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - edgeStart, normal);
 					if (separation > 0.0f)
 						continue;
 					manifold.AddPoint(point, -separation, MakeFeatureId(bestEdge, 0, i));
@@ -1403,22 +1484,22 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
 			return false;
 
-		nVector2 center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
 		return CircleVsWorldSegment(circle.radius, center, segment, out manifold);
 	}
 
-	private static bool CircleVsWorldSegment(float radius, nVector2 center, SegmentShape segment, out ContactManifold manifold)
+	private static bool CircleVsWorldSegment(float radius, Vector2D center, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 
-		nVector2 edge = segment.p2 - segment.p1;
+		Vector2D edge = segment.p2 - segment.p1;
 		float length = edge.Length;
 		if (length <= Epsilon)
 			return false;
 
-		nVector2 direction = edge / length;
-		nVector2 edgeNormal = direction.Perp;
-		float side = nVector2.Dot(edgeNormal, center - segment.p1);
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
+		float side = Vector2D.Dot(edgeNormal, center - segment.p1);
 		if (segment.isOneSided)
 		{
 			if (side <= 0.0f)
@@ -1429,21 +1510,21 @@ public static class CollisionDetector
 			edgeNormal = -edgeNormal;
 		}
 
-		nVector2 closest = ClosestPointOnSegment(center, segment.p1, segment.p2);
+		Vector2D closest = ClosestPointOnSegment(center, segment.p1, segment.p2);
 		float distanceSq = (center - closest).LengthSquared;
 		if (distanceSq >= radius * radius)
 			return false;
 
 		float distance = Math.Sqrt(distanceSq);
-		nVector2 normal = distance > Epsilon ? (center - closest) / distance : edgeNormal;
+		Vector2D normal = distance > Epsilon ? (center - closest) / distance : edgeNormal;
 
-		float parameter = nVector2.Dot(closest - segment.p1, direction) / length;
+		float parameter = Vector2D.Dot(closest - segment.p1, direction) / length;
 		if (parameter <= GhostTolerance)
 			normal = ClampGhostNormal(segment, true, edgeNormal, normal);
 		else if (parameter >= 1.0f - GhostTolerance)
 			normal = ClampGhostNormal(segment, false, edgeNormal, normal);
 
-		float penetration = radius - nVector2.Dot(center - closest, normal);
+		float penetration = radius - Vector2D.Dot(center - closest, normal);
 		if (penetration <= 0.0f)
 			return false;
 
@@ -1460,18 +1541,18 @@ public static class CollisionDetector
 		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
 			return false;
 
-		nVector2 p1, p2;
+		Vector2D p1, p2;
 		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
 
-		nVector2 edge = segment.p2 - segment.p1;
+		Vector2D edge = segment.p2 - segment.p1;
 		float length = edge.Length;
 		if (length <= Epsilon)
 			return false;
 
-		nVector2 direction = edge / length;
-		nVector2 edgeNormal = direction.Perp;
-		nVector2 capsuleCenter = (p1 + p2) * 0.5f;
-		float side = nVector2.Dot(edgeNormal, capsuleCenter - segment.p1);
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
+		Vector2D capsuleCenter = (p1 + p2) * 0.5f;
+		float side = Vector2D.Dot(edgeNormal, capsuleCenter - segment.p1);
 		if (segment.isOneSided)
 		{
 			if (side <= 0.0f)
@@ -1482,16 +1563,16 @@ public static class CollisionDetector
 			edgeNormal = -edgeNormal;
 		}
 
-		nVector2 corePoint, edgePoint;
+		Vector2D corePoint, edgePoint;
 		float distanceSq = ClosestPointsBetweenSegments(
 			p1, p2, segment.p1, segment.p2, out corePoint, out edgePoint);
 		if (distanceSq >= capsule.radius * capsule.radius)
 			return false;
 
 		float distance = Math.Sqrt(distanceSq);
-		nVector2 normal = distance > Epsilon ? (corePoint - edgePoint) / distance : edgeNormal;
+		Vector2D normal = distance > Epsilon ? (corePoint - edgePoint) / distance : edgeNormal;
 
-		float parameter = nVector2.Dot(edgePoint - segment.p1, direction) / length;
+		float parameter = Vector2D.Dot(edgePoint - segment.p1, direction) / length;
 		if (parameter <= GhostTolerance)
 			normal = ClampGhostNormal(segment, true, edgeNormal, normal);
 		else if (parameter >= 1.0f - GhostTolerance)
@@ -1499,29 +1580,29 @@ public static class CollisionDetector
 
 		// Parallel side contact: clip the capsule surface line to the edge span
 		// so a capsule sliding along chain terrain gets a stable two-point face.
-		nVector2 coreAxis = p2 - p1;
+		Vector2D coreAxis = p2 - p1;
 		float coreLength = coreAxis.Length;
 		if (coreLength > Epsilon)
 		{
-			nVector2 coreDirection = coreAxis / coreLength;
-			if (Math.Abs(nVector2.Cross(coreDirection, direction)) < CapsuleFaceTolerance)
+			Vector2D coreDirection = coreAxis / coreLength;
+			if (Math.Abs(Vector2D.Cross(coreDirection, direction)) < CapsuleFaceTolerance)
 			{
-				nVector2 tangent = normal.Perp;
-				float minCoordinate = Math.Min(nVector2.Dot(segment.p1, tangent), nVector2.Dot(segment.p2, tangent));
-				float maxCoordinate = Math.Max(nVector2.Dot(segment.p1, tangent), nVector2.Dot(segment.p2, tangent));
+				Vector2D tangent = normal.Perp;
+				float minCoordinate = Math.Min(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+				float maxCoordinate = Math.Max(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
 
-				nVector2 sideStart = p1 - normal * capsule.radius;
-				nVector2 sideEnd = p2 - normal * capsule.radius;
+				Vector2D sideStart = p1 - normal * capsule.radius;
+				Vector2D sideEnd = p2 - normal * capsule.radius;
 
-				nVector2 clippedStart, clippedEnd;
+				Vector2D clippedStart, clippedEnd;
 				int clippedCount = ClipSegmentToSlab(
 					sideStart, sideEnd, tangent, minCoordinate, maxCoordinate,
 					out clippedStart, out clippedEnd);
 
 				for (int i = 0; i < clippedCount; i++)
 				{
-					nVector2 point = i == 0 ? clippedStart : clippedEnd;
-					float separation = nVector2.Dot(point - segment.p1, normal);
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - segment.p1, normal);
 					if (separation > 0.0f)
 						continue;
 					manifold.AddPoint(point, -separation, MakeFeatureId(0, 0, i));
@@ -1536,7 +1617,7 @@ public static class CollisionDetector
 			}
 		}
 
-		float penetration = capsule.radius - nVector2.Dot(corePoint - edgePoint, normal);
+		float penetration = capsule.radius - Vector2D.Dot(corePoint - edgePoint, normal);
 		if (penetration <= 0.0f)
 			return false;
 
@@ -1556,7 +1637,7 @@ public static class CollisionDetector
 			return false;
 
 		float rotation = storage.rotations[boxIndex];
-		nVector2 center = boxShape.GetCenter(storage.positions[boxIndex], rotation);
+		Vector2D center = boxShape.GetCenter(storage.positions[boxIndex], rotation);
 		WorldPolygon polygon = WorldPolygon.FromOrientedBox(center, rotation, boxShape.halfExtents);
 		return SegmentVsWorldPolygon(segment, polygon, out manifold);
 	}
@@ -1586,15 +1667,15 @@ public static class CollisionDetector
 		if (other.count < 3)
 			return false;
 
-		nVector2 edge = segment.p2 - segment.p1;
+		Vector2D edge = segment.p2 - segment.p1;
 		float length = edge.Length;
 		if (length <= Epsilon)
 			return false;
 
-		nVector2 direction = edge / length;
-		nVector2 edgeNormal = direction.Perp;
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
 
-		float side = nVector2.Dot(edgeNormal, other.center - segment.p1);
+		float side = Vector2D.Dot(edgeNormal, other.center - segment.p1);
 		if (segment.isOneSided)
 		{
 			if (side <= 0.0f)
@@ -1605,15 +1686,15 @@ public static class CollisionDetector
 			edgeNormal = -edgeNormal;
 		}
 
-		nVector2 tangent = edgeNormal.Perp;
-		float minCoordinate = Math.Min(nVector2.Dot(segment.p1, tangent), nVector2.Dot(segment.p2, tangent));
-		float maxCoordinate = Math.Max(nVector2.Dot(segment.p1, tangent), nVector2.Dot(segment.p2, tangent));
+		Vector2D tangent = edgeNormal.Perp;
+		float minCoordinate = Math.Min(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+		float maxCoordinate = Math.Max(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
 
 		int incidentFace = 0;
 		float bestOpposition = float.MaxValue;
 		for (int i = 0; i < other.count; i++)
 		{
-			float opposition = nVector2.Dot(other.normals[i], edgeNormal);
+			float opposition = Vector2D.Dot(other.normals[i], edgeNormal);
 			if (opposition < bestOpposition)
 			{
 				bestOpposition = opposition;
@@ -1621,18 +1702,18 @@ public static class CollisionDetector
 			}
 		}
 
-		nVector2 incidentStart = other.vertices[incidentFace];
-		nVector2 incidentEnd = other.vertices[(incidentFace + 1) % other.count];
+		Vector2D incidentStart = other.vertices[incidentFace];
+		Vector2D incidentEnd = other.vertices[(incidentFace + 1) % other.count];
 
-		nVector2 clippedStart, clippedEnd;
+		Vector2D clippedStart, clippedEnd;
 		int clippedCount = ClipSegmentToSlab(
 			incidentStart, incidentEnd, tangent, minCoordinate, maxCoordinate,
 			out clippedStart, out clippedEnd);
 
 		for (int i = 0; i < clippedCount; i++)
 		{
-			nVector2 point = i == 0 ? clippedStart : clippedEnd;
-			float separation = nVector2.Dot(point - segment.p1, edgeNormal);
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - segment.p1, edgeNormal);
 			if (separation > 0.0f)
 				continue;
 			manifold.AddPoint(point, -separation, MakeFeatureId(incidentFace, 0, i));
@@ -1643,15 +1724,15 @@ public static class CollisionDetector
 			// Fallback: deepest polygon vertex behind the one-sided surface that
 			// still lies within the segment span.
 			float deepestSeparation = 0.0f;
-			nVector2 deepestPoint = .Zero;
+			Vector2D deepestPoint = .Zero;
 			for (int i = 0; i < other.count; i++)
 			{
-				nVector2 vertex = other.vertices[i];
-				float coordinate = nVector2.Dot(vertex, tangent);
+				Vector2D vertex = other.vertices[i];
+				float coordinate = Vector2D.Dot(vertex, tangent);
 				if (coordinate < minCoordinate - Epsilon || coordinate > maxCoordinate + Epsilon)
 					continue;
 
-				float separation = nVector2.Dot(vertex - segment.p1, edgeNormal);
+				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal);
 				if (separation < deepestSeparation)
 				{
 					deepestSeparation = separation;
@@ -1673,57 +1754,57 @@ public static class CollisionDetector
 	// normal outside the convex Voronoi cone between the neighbouring edge normal
 	// and this edge normal is clamped to this edge normal. A flat seam (parallel
 	// adjacents) therefore always resolves straight out of the tiled surface.
-	private static nVector2 ClampGhostNormal(SegmentShape segment, bool atStart, nVector2 edgeNormal, nVector2 candidate)
+	private static Vector2D ClampGhostNormal(SegmentShape segment, bool atStart, Vector2D edgeNormal, Vector2D candidate)
 	{
 		if (!segment.hasGhostVertices)
 			return candidate;
 
-		nVector2 adjacentEdge = atStart
+		Vector2D adjacentEdge = atStart
 			? segment.p1 - segment.ghostPrev
 			: segment.ghostNext - segment.p2;
 		if (adjacentEdge.LengthSquared <= Epsilon * Epsilon)
 			return candidate;
 
-		nVector2 adjacentNormal = adjacentEdge.Normalized.Perp;
-		float corner = nVector2.Cross(adjacentNormal, edgeNormal);
+		Vector2D adjacentNormal = adjacentEdge.Normalized.Perp;
+		float corner = Vector2D.Cross(adjacentNormal, edgeNormal);
 		if (Math.Abs(corner) <= ParallelTolerance)
 			return edgeNormal;
 
 		bool inside;
 		if (corner > 0.0f)
 		{
-			inside = nVector2.Cross(adjacentNormal, candidate) >= -ParallelTolerance
-				&& nVector2.Cross(candidate, edgeNormal) >= -ParallelTolerance;
+			inside = Vector2D.Cross(adjacentNormal, candidate) >= -ParallelTolerance
+				&& Vector2D.Cross(candidate, edgeNormal) >= -ParallelTolerance;
 		}
 		else
 		{
-			inside = nVector2.Cross(adjacentNormal, candidate) <= ParallelTolerance
-				&& nVector2.Cross(candidate, edgeNormal) <= ParallelTolerance;
+			inside = Vector2D.Cross(adjacentNormal, candidate) <= ParallelTolerance
+				&& Vector2D.Cross(candidate, edgeNormal) <= ParallelTolerance;
 		}
 
 		return inside ? candidate : edgeNormal;
 	}
 
-	private static float MaxPolygonSeparation(PolygonShape polygon, nVector2 localPoint)
+	private static float MaxPolygonSeparation(PolygonShape polygon, Vector2D localPoint)
 	{
 		float result = -float.MaxValue;
 		for (int i = 0; i < polygon.count; i++)
 		{
-			float separation = nVector2.Dot(polygon.normals[i], localPoint - polygon.vertices[i]);
+			float separation = Vector2D.Dot(polygon.normals[i], localPoint - polygon.vertices[i]);
 			if (separation > result)
 				result = separation;
 		}
 		return result;
 	}
 
-	private static int NearestPolygonEdge(PolygonShape polygon, nVector2 localPoint)
+	private static int NearestPolygonEdge(PolygonShape polygon, Vector2D localPoint)
 	{
 		int bestEdge = 0;
 		float bestDistanceSq = float.MaxValue;
 		for (int i = 0; i < polygon.count; i++)
 		{
 			int next = (i + 1) % polygon.count;
-			nVector2 closest = ClosestPointOnSegment(localPoint, polygon.vertices[i], polygon.vertices[next]);
+			Vector2D closest = ClosestPointOnSegment(localPoint, polygon.vertices[i], polygon.vertices[next]);
 			float distanceSq = (localPoint - closest).LengthSquared;
 			if (distanceSq < bestDistanceSq)
 			{
@@ -1743,13 +1824,13 @@ public static class CollisionDetector
 			| (uint32)(pointIndex & 0xF);
 	}
 
-	private static AxisTest TestBoxAxis(OBB obbA, OBB obbB, nVector2 axis, nVector2 centerDelta)
+	private static AxisTest TestBoxAxis(OBB obbA, OBB obbB, Vector2D axis, Vector2D centerDelta)
 	{
 		AxisTest result = .();
 
 		float radiusA = obbA.ProjectRadius(axis);
 		float radiusB = obbB.ProjectRadius(axis);
-		float distance = nVector2.Dot(centerDelta, axis);
+		float distance = Vector2D.Dot(centerDelta, axis);
 		float penetration = radiusA + radiusB - Math.Abs(distance);
 
 		if (penetration <= 0.0f)
@@ -1762,13 +1843,13 @@ public static class CollisionDetector
 	}
 
 	private static bool TestCapsuleAxis(
-		OBB obb, nVector2 capsuleCenter, nVector2 segmentDelta, float radius,
-		nVector2 axis, int source,
-		ref float bestPenetration, ref nVector2 bestOutward, ref int bestSource)
+		OBB obb, Vector2D capsuleCenter, Vector2D segmentDelta, float radius,
+		Vector2D axis, int source,
+		ref float bestPenetration, ref Vector2D bestOutward, ref int bestSource)
 	{
 		float radiusBox = obb.ProjectRadius(axis);
-		float radiusCapsule = Math.Abs(nVector2.Dot(segmentDelta, axis)) * 0.5f + radius;
-		float distance = nVector2.Dot(capsuleCenter - obb.center, axis);
+		float radiusCapsule = Math.Abs(Vector2D.Dot(segmentDelta, axis)) * 0.5f + radius;
+		float distance = Vector2D.Dot(capsuleCenter - obb.center, axis);
 		float penetration = radiusBox + radiusCapsule - Math.Abs(distance);
 
 		if (penetration <= 0.0f)
@@ -1784,22 +1865,22 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static void GetCapsuleEndpoints(BodyStorage storage, int index, CapsuleShape capsule, out nVector2 p1, out nVector2 p2)
+	private static void GetCapsuleEndpoints(BodyStorage storage, int index, CapsuleShape capsule, out Vector2D p1, out Vector2D p2)
 	{
-		nVector2 position = storage.positions[index];
+		Vector2D position = storage.positions[index];
 		float rotation = storage.rotations[index];
 		p1 = position + capsule.p1.Rotate(rotation);
 		p2 = position + capsule.p2.Rotate(rotation);
 	}
 
-	private static nVector2 ClosestPointOnSegment(nVector2 point, nVector2 p1, nVector2 p2)
+	private static Vector2D ClosestPointOnSegment(Vector2D point, Vector2D p1, Vector2D p2)
 	{
-		nVector2 segment = p2 - p1;
+		Vector2D segment = p2 - p1;
 		float lengthSq = segment.LengthSquared;
 		if (lengthSq <= Epsilon * Epsilon)
 			return p1;
 
-		float t = Math.Clamp(nVector2.Dot(point - p1, segment) / lengthSq, 0.0f, 1.0f);
+		float t = Math.Clamp(Vector2D.Dot(point - p1, segment) / lengthSq, 0.0f, 1.0f);
 		return p1 + segment * t;
 	}
 
@@ -1807,16 +1888,16 @@ public static class CollisionDetector
 	// This is the standard parametric solution with all four endpoint clamping
 	// cases handled explicitly.
 	private static float ClosestPointsBetweenSegments(
-		nVector2 p1, nVector2 q1, nVector2 p2, nVector2 q2,
-		out nVector2 closest1, out nVector2 closest2)
+		Vector2D p1, Vector2D q1, Vector2D p2, Vector2D q2,
+		out Vector2D closest1, out Vector2D closest2)
 	{
-		nVector2 d1 = q1 - p1;
-		nVector2 d2 = q2 - p2;
-		nVector2 r = p1 - p2;
+		Vector2D d1 = q1 - p1;
+		Vector2D d2 = q2 - p2;
+		Vector2D r = p1 - p2;
 
-		float a = nVector2.Dot(d1, d1);
-		float e = nVector2.Dot(d2, d2);
-		float f = nVector2.Dot(d2, r);
+		float a = Vector2D.Dot(d1, d1);
+		float e = Vector2D.Dot(d2, d2);
+		float f = Vector2D.Dot(d2, r);
 
 		float s = 0.0f;
 		float t = 0.0f;
@@ -1834,7 +1915,7 @@ public static class CollisionDetector
 		}
 		else
 		{
-			float c = nVector2.Dot(d1, r);
+			float c = Vector2D.Dot(d1, r);
 			if (e <= epsilonSq)
 			{
 				t = 0.0f;
@@ -1842,7 +1923,7 @@ public static class CollisionDetector
 			}
 			else
 			{
-				float b = nVector2.Dot(d1, d2);
+				float b = Vector2D.Dot(d1, d2);
 				float denominator = a * e - b * b;
 
 				if (denominator > epsilonSq)
@@ -1873,11 +1954,11 @@ public static class CollisionDetector
 	// Closest point pair between a segment and an orthonormal box in its local
 	// space. The closest features between a segment and an axis-aligned rectangle
 	// are covered by testing the four rectangle edges plus the inside cases.
-	private static float ClosestSegmentToOBB(OBB obb, nVector2 p1, nVector2 p2, out nVector2 segmentPoint, out nVector2 boxPoint)
+	private static float ClosestSegmentToOBB(OBB obb, Vector2D p1, Vector2D p2, out Vector2D segmentPoint, out Vector2D boxPoint)
 	{
-		nVector2 localP1 = obb.ToLocal(p1);
-		nVector2 localP2 = obb.ToLocal(p2);
-		nVector2 halfExtents = obb.halfExtents;
+		Vector2D localP1 = obb.ToLocal(p1);
+		Vector2D localP2 = obb.ToLocal(p2);
+		Vector2D halfExtents = obb.halfExtents;
 
 		if (Math.Abs(localP1.x) <= halfExtents.x && Math.Abs(localP1.y) <= halfExtents.y)
 		{
@@ -1894,13 +1975,13 @@ public static class CollisionDetector
 		}
 
 		float bestDistanceSq = float.MaxValue;
-		nVector2 bestSegment = localP1;
-		nVector2 bestBox = localP1;
+		Vector2D bestSegment = localP1;
+		Vector2D bestBox = localP1;
 
 		for (int edge = 0; edge < 4; edge++)
 		{
-			nVector2 edgeStart;
-			nVector2 edgeEnd;
+			Vector2D edgeStart;
+			Vector2D edgeEnd;
 			switch (edge)
 			{
 			case 0:
@@ -1917,7 +1998,7 @@ public static class CollisionDetector
 				edgeEnd = .(-halfExtents.x, -halfExtents.y);
 			}
 
-			nVector2 edgeClosestSegment, edgeClosestBox;
+			Vector2D edgeClosestSegment, edgeClosestBox;
 			float distanceSq = ClosestPointsBetweenSegments(localP1, localP2, edgeStart, edgeEnd, out edgeClosestSegment, out edgeClosestBox);
 			if (distanceSq < bestDistanceSq)
 			{
@@ -1935,14 +2016,14 @@ public static class CollisionDetector
 	// Clips a segment to the slab [minCoord, maxCoord] along the tangent axis.
 	// Returns 0, 1 or 2 points in the out parameters.
 	private static int ClipSegmentToSlab(
-		nVector2 p0, nVector2 p1, nVector2 tangent, float minCoord, float maxCoord,
-		out nVector2 clipped0, out nVector2 clipped1)
+		Vector2D p0, Vector2D p1, Vector2D tangent, float minCoord, float maxCoord,
+		out Vector2D clipped0, out Vector2D clipped1)
 	{
 		clipped0 = p0;
 		clipped1 = p1;
 
-		float t0 = nVector2.Dot(p0, tangent);
-		float t1 = nVector2.Dot(p1, tangent);
+		float t0 = Vector2D.Dot(p0, tangent);
+		float t1 = Vector2D.Dot(p1, tangent);
 		float delta = t1 - t0;
 
 		float startFraction = 0.0f;
@@ -1968,7 +2049,7 @@ public static class CollisionDetector
 				return 0;
 		}
 
-		nVector2 direction = p1 - p0;
+		Vector2D direction = p1 - p0;
 		clipped0 = p0 + direction * startFraction;
 		clipped1 = p0 + direction * endFraction;
 
@@ -1978,13 +2059,13 @@ public static class CollisionDetector
 		return 2;
 	}
 
-	private static void OrderPointsAlongTangent(ref ContactManifold manifold, nVector2 tangent)
+	private static void OrderPointsAlongTangent(ref ContactManifold manifold, Vector2D tangent)
 	{
 		if (manifold.pointCount != 2)
 			return;
 
-		float coordinate0 = nVector2.Dot(manifold.points[0].position, tangent);
-		float coordinate1 = nVector2.Dot(manifold.points[1].position, tangent);
+		float coordinate0 = Vector2D.Dot(manifold.points[0].position, tangent);
+		float coordinate1 = Vector2D.Dot(manifold.points[1].position, tangent);
 		if (coordinate0 <= coordinate1)
 			return;
 
@@ -1998,8 +2079,8 @@ public static class CollisionDetector
 		return ((uint32)referenceSource << 8) | ((uint32)incidentSource << 4) | (uint32)pointIndex;
 	}
 
-	private static nVector2 ProjectOntoLine(nVector2 linePoint, nVector2 direction, float coordinate)
+	private static Vector2D ProjectOntoLine(Vector2D linePoint, Vector2D direction, float coordinate)
 	{
-		return linePoint + direction * (coordinate - nVector2.Dot(linePoint, direction));
+		return linePoint + direction * (coordinate - Vector2D.Dot(linePoint, direction));
 	}
 }

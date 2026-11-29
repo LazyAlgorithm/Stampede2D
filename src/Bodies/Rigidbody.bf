@@ -21,11 +21,11 @@ public struct Rigidbody
 
 	public BodyId bodyId => id;
 
-	public nVector2 position
+	public Vector2D position
 	{
 		get
 		{
-			nVector2 result;
+			Vector2D result;
 			if (world != null && world.TryGetPosition(id, out result))
 				return result;
 			return .Zero;
@@ -53,11 +53,11 @@ public struct Rigidbody
 		}
 	}
 
-	public nVector2 velocity
+	public Vector2D velocity
 	{
 		get
 		{
-			nVector2 result;
+			Vector2D result;
 			if (world != null && world.TryGetVelocity(id, out result))
 				return result;
 			return .Zero;
@@ -114,11 +114,11 @@ public struct Rigidbody
 	}
 
 	// Compound body-local center of mass.
-	public nVector2 centerOfMass
+	public Vector2D centerOfMass
 	{
 		get
 		{
-			nVector2 result;
+			Vector2D result;
 			if (world != null && world.TryGetCenterOfMass(id, out result))
 				return result;
 			return .Zero;
@@ -202,54 +202,54 @@ public struct Rigidbody
 		return .(.Zero, .Zero);
 	}
 
-	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero)
+	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero)
 	{
 		if (world != null)
 			world.SetCircleShape(id, radius, restitution, friction, offset);
 	}
 
-	public void SetBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero)
+	public void SetBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
 	{
 		if (world != null)
 			world.SetBoxShape(id, width, height, restitution, friction, offset);
 	}
 
-	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddCircleShape(id, radius, restitution, friction, offset, filter);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddCapsuleShape(id, halfLength, radius, restitution, friction, offset, filter);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddPolygonShape(Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddPolygonShape(id, vertices, restitution, friction, filter);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddSegmentShape(nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddChainShape(Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
 	{
 		if (world != null)
 			return world.AddChainShape(id, vertices, loop, restitution, friction, filter);
@@ -262,7 +262,7 @@ public struct Rigidbody
 	}
 
 	// Distance joint from this body to another body, anchored at two world points.
-	public JointId AddDistanceJoint(Rigidbody other, nVector2 worldAnchorA, nVector2 worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	public JointId AddDistanceJoint(Rigidbody other, Vector2D worldAnchorA, Vector2D worldAnchorB, float length = -1.0f, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddDistanceJoint(id, other.id, worldAnchorA, worldAnchorB, length, collideConnected);
@@ -270,21 +270,21 @@ public struct Rigidbody
 	}
 
 	// Distance joint from this body's center to a fixed world point.
-	public JointId AddDistanceJointToWorld(nVector2 worldAnchor, float length = -1.0f, bool collideConnected = false)
+	public JointId AddDistanceJointToWorld(Vector2D worldAnchor, float length = -1.0f, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddDistanceJoint(id, worldAnchor, length, collideConnected);
 		return JointId.Invalid;
 	}
 
-	public JointId AddSpringJoint(Rigidbody other, nVector2 worldAnchorA, nVector2 worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	public JointId AddSpringJoint(Rigidbody other, Vector2D worldAnchorA, Vector2D worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddSpringJoint(id, other.id, worldAnchorA, worldAnchorB, restLength, frequency, dampingRatio, collideConnected);
 		return JointId.Invalid;
 	}
 
-	public JointId AddSpringJointToWorld(nVector2 worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	public JointId AddSpringJointToWorld(Vector2D worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddSpringJoint(id, worldAnchor, restLength, frequency, dampingRatio, collideConnected);
@@ -292,7 +292,7 @@ public struct Rigidbody
 	}
 
 	// Revolute hinge from this body to another, sharing one world anchor.
-	public JointId AddRevoluteJoint(Rigidbody other, nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddRevoluteJoint(Rigidbody other, Vector2D worldAnchor, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddRevoluteJoint(id, other.id, worldAnchor, collideConnected);
@@ -300,7 +300,7 @@ public struct Rigidbody
 	}
 
 	// Revolute hinge pinned to a fixed world point.
-	public JointId AddRevoluteJointToWorld(nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddRevoluteJointToWorld(Vector2D worldAnchor, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddRevoluteJoint(id, worldAnchor, collideConnected);
@@ -308,7 +308,7 @@ public struct Rigidbody
 	}
 
 	// Slider between this body and another, sharing one world anchor.
-	public JointId AddPrismaticJoint(Rigidbody other, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	public JointId AddPrismaticJoint(Rigidbody other, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddPrismaticJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
@@ -316,7 +316,7 @@ public struct Rigidbody
 	}
 
 	// Slider pinned to a fixed world anchor.
-	public JointId AddPrismaticJointToWorld(nVector2 worldAnchor, nVector2 worldAxis)
+	public JointId AddPrismaticJointToWorld(Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		if (world != null)
 			return world.AddPrismaticJoint(id, worldAnchor, worldAxis);
@@ -324,7 +324,7 @@ public struct Rigidbody
 	}
 
 	// Wheel joint between this body (chassis) and a wheel body.
-	public JointId AddWheelJoint(Rigidbody other, nVector2 worldAnchor, nVector2 worldAxis, bool collideConnected = false)
+	public JointId AddWheelJoint(Rigidbody other, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddWheelJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
@@ -332,7 +332,7 @@ public struct Rigidbody
 	}
 
 	// Wheel joint between this body and a fixed world anchor.
-	public JointId AddWheelJointToWorld(nVector2 worldAnchor, nVector2 worldAxis)
+	public JointId AddWheelJointToWorld(Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		if (world != null)
 			return world.AddWheelJoint(id, worldAnchor, worldAxis);
@@ -340,7 +340,7 @@ public struct Rigidbody
 	}
 
 	// Rigid weld between this body and another, sharing one world anchor.
-	public JointId AddWeldJoint(Rigidbody other, nVector2 worldAnchor, bool collideConnected = false)
+	public JointId AddWeldJoint(Rigidbody other, Vector2D worldAnchor, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddWeldJoint(id, other.id, worldAnchor, collideConnected);
@@ -348,7 +348,7 @@ public struct Rigidbody
 	}
 
 	// Rigid weld pinning this body to a fixed world point.
-	public JointId AddWeldJointToWorld(nVector2 worldAnchor)
+	public JointId AddWeldJointToWorld(Vector2D worldAnchor)
 	{
 		if (world != null)
 			return world.AddWeldJoint(id, worldAnchor);
@@ -357,7 +357,7 @@ public struct Rigidbody
 
 	// Relative velocity damper between this body and another, sharing one world
 	// anchor; maxForce/maxTorque cap each linear row and the angular row.
-	public JointId AddFrictionJoint(Rigidbody other, nVector2 worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	public JointId AddFrictionJoint(Rigidbody other, Vector2D worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddFrictionJoint(id, other.id, worldAnchor, maxForce, maxTorque, collideConnected);
@@ -365,7 +365,7 @@ public struct Rigidbody
 	}
 
 	// Relative velocity damper between this body and a fixed world point.
-	public JointId AddFrictionJointToWorld(nVector2 worldAnchor, float maxForce, float maxTorque)
+	public JointId AddFrictionJointToWorld(Vector2D worldAnchor, float maxForce, float maxTorque)
 	{
 		if (world != null)
 			return world.AddFrictionJoint(id, worldAnchor, maxForce, maxTorque);
@@ -375,7 +375,7 @@ public struct Rigidbody
 	// Box2D-style motor joint driving the other body toward this body's origin
 	// plus linearOffset (this body's local frame) and the requested relative
 	// angle.
-	public JointId AddMotorJoint(Rigidbody other, nVector2 linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f)
+	public JointId AddMotorJoint(Rigidbody other, Vector2D linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f)
 	{
 		if (world != null)
 			return world.AddMotorJoint(id, other.id, linearOffset, angularOffset, maxForce, maxTorque);
@@ -383,7 +383,7 @@ public struct Rigidbody
 	}
 
 	// Drag joint pulling this body towards a world target.
-	public JointId AddMouseJoint(nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	public JointId AddMouseJoint(Vector2D target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{
 		if (world != null)
 			return world.AddMouseJoint(id, target, maxForce, frequency, dampingRatio);
@@ -393,8 +393,8 @@ public struct Rigidbody
 	// Pulley joint between this body and another. Each body anchor is pulled
 	// toward its own fixed ground anchor; ratio > 1 gives the other body the
 	// mechanical advantage.
-	public JointId AddPulleyJoint(Rigidbody other, nVector2 groundAnchorA, nVector2 groundAnchorB,
-		nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	public JointId AddPulleyJoint(Rigidbody other, Vector2D groundAnchorA, Vector2D groundAnchorB,
+		Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
 	{
 		if (world != null)
 			return world.AddPulleyJoint(id, other.id, groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio, collideConnected);
@@ -454,7 +454,7 @@ public struct Rigidbody
 		return world != null && world.SetShapeSensor(shapeId, isSensor);
 	}
 
-	public void ApplyForce(nVector2 force)
+	public void ApplyForce(Vector2D force)
 	{
 		if (world != null)
 			world.ApplyForce(id, force);
@@ -466,13 +466,13 @@ public struct Rigidbody
 			world.ApplyTorque(id, torque);
 	}
 
-	public void ApplyForceAtPoint(nVector2 force, nVector2 worldPoint)
+	public void ApplyForceAtPoint(Vector2D force, Vector2D worldPoint)
 	{
 		if (world != null)
 			world.ApplyForceAtPoint(id, force, worldPoint);
 	}
 
-	public void ApplyImpulse(nVector2 impulse)
+	public void ApplyImpulse(Vector2D impulse)
 	{
 		if (world != null)
 			world.ApplyImpulse(id, impulse);
@@ -498,7 +498,7 @@ public struct Rigidbody
 			world.ClearForces(id);
 	}
 
-	public bool TryGetRenderTransform(float alpha, out nVector2 outPos, out float outRotation)
+	public bool TryGetRenderTransform(float alpha, out Vector2D outPos, out float outRotation)
 	{
 		if (world != null)
 			return world.TryGetRenderTransform(id, alpha, out outPos, out outRotation);

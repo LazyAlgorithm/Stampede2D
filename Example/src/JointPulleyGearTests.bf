@@ -30,6 +30,7 @@ public static class JointPulleyGearTests
 
 		TestPulleyLengthConservation();
 		TestPulleyMechanicalAdvantage();
+		TestPulleySurvivesBlastImpulse();
 		TestGearCouplesRevoluteAngles();
 		TestGearCouplesPrismaticTranslations();
 		TestGearBetweenDynamicBodies();
@@ -98,7 +99,7 @@ public static class JointPulleyGearTests
 
 		// The assembly refreshes the rope lengths from the start-of-tick transforms,
 		// so a fresh joint must report the length implied by the position it saw.
-		nVector2 positionBeforeStep = bodyA.position;
+		Vector2D positionBeforeStep = bodyA.position;
 		world.Step(DeltaTime);
 		PulleyJoint refreshedJoint;
 		world.TryGetPulleyJoint(pulley, out refreshedJoint);
@@ -149,6 +150,61 @@ public static class JointPulleyGearTests
 			scope $"the counterweight descends as the heavy body rises (y {startCounterweightY} -> {counterweight.position.y})");
 		Check(maxError < 0.03f,
 			scope $"the lifting pulley keeps its length relation (max error {maxError} m)");
+	}
+
+	// A sharp blast-style impulse (what a click-explode or a fast dropped body
+	// does) can stretch the rope far past the linear slop in a single tick. The
+	// NGS position pass must then pull the pair back toward its ground anchors;
+	// if it pushes the wrong way the rope ratchets longer every tick and the pair
+	// falls forever. This mirrors the interactive crane demo.
+	private static void TestPulleySurvivesBlastImpulse()
+	{
+		PhysicsWorld world = scope .(0);
+		world.useWorldBounds = false;
+
+		Rigidbody counterweight = world.AddBody(.(0.0f, 12.3f), 2.5f, false, 1.0f);
+		counterweight.SetBoxShape(0.45f, 0.45f, 0.1f, 0.6f);
+		counterweight.linearDamping = 0.5f;
+		Rigidbody load = world.AddBody(.(2.2f, 11.5f), 5.0f, false, 1.0f);
+		load.SetBoxShape(0.8f, 0.8f, 0.1f, 0.6f);
+		load.linearDamping = 0.5f;
+
+		JointId pulley = world.AddPulleyJoint(counterweight.id, load.id,
+			.(0.0f, 14.8f), .(2.2f, 14.8f), .(0.0f, 12.3f), .(2.2f, 11.5f), 2.0f);
+		Check(pulley.IsValid, "the crane pulley creates a valid JointId");
+
+		PulleyJoint start;
+		world.TryGetPulleyJoint(pulley, out start);
+		float expectedConstant = start.constant;
+		float startRopeTotal = start.lengthA + start.lengthB;
+
+		// A blast: a big sideways + downward kick on the load.
+		world.ApplyImpulse(load.id, .(80.0f, -60.0f));
+
+		float maxError = 0.0f;
+		float maxRopeTotal = startRopeTotal;
+		bool finite = true;
+		for (int tick = 0; tick < 600; tick++)
+		{
+			world.Step(DeltaTime);
+			PulleyJoint current;
+			if (!world.TryGetPulleyJoint(pulley, out current))
+			{
+				finite = false;
+				break;
+			}
+			float relation = current.lengthA + current.ratio * current.lengthB;
+			maxError = Math.Max(maxError, Math.Abs(relation - expectedConstant));
+			maxRopeTotal = Math.Max(maxRopeTotal, current.lengthA + current.lengthB);
+			if (current.lengthA.IsNaN || current.lengthB.IsNaN)
+				finite = false;
+		}
+
+		Check(finite, "the blasted pulley stays finite for 600 ticks");
+		Check(maxError < 0.5f,
+			scope $"the blasted pulley keeps its length relation (max error {maxError} m)");
+		Check(maxRopeTotal < startRopeTotal + 5.0f,
+			scope $"the blasted pulley rope does not ratchet longer (rope {startRopeTotal} -> {maxRopeTotal} m)");
 	}
 
 	// Two wheels pinned to the world by revolute joints and coupled by a ratio-2

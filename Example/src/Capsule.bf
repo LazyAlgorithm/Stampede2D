@@ -12,9 +12,9 @@ public class Capsule : Visualizer
 {
 	private float halfLengthMeters;
 	private float radiusMeters;
-	private nVector2 localOffset;
+	private Vector2D localOffset;
 
-	public this(PhysicsWorld world, Rigidbody rb, float halfLengthMeters, float radiusMeters, Color color, int32 screenHeight = 600, nVector2 offset = .Zero, bool sensor = false, bool ownsBody = true)
+	public this(PhysicsWorld world, Rigidbody rb, float halfLengthMeters, float radiusMeters, Color color, int32 screenHeight = 600, Vector2D offset = .Zero, bool sensor = false, bool ownsBody = true)
 		: base(world, rb, color, screenHeight, sensor, ownsBody)
 	{
 		this.halfLengthMeters = halfLengthMeters;
@@ -24,15 +24,15 @@ public class Capsule : Visualizer
 
 	public override void Draw(float alpha)
 	{
-		nVector2 worldPosition;
+		Vector2D worldPosition;
 		float worldRotation;
 		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
 
-		nVector2 axis = .(Math.Cos(worldRotation), Math.Sin(worldRotation));
-		nVector2 shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
-		nVector2 capA = shapeCenter + axis * halfLengthMeters;
-		nVector2 capB = shapeCenter - axis * halfLengthMeters;
+		Vector2D axis = .(Math.Cos(worldRotation), Math.Sin(worldRotation));
+		Vector2D shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
+		Vector2D capA = shapeCenter + axis * halfLengthMeters;
+		Vector2D capB = shapeCenter - axis * halfLengthMeters;
 
 		float halfLengthPixels = halfLengthMeters * PixelsPerMeter;
 		float radiusPixels = radiusMeters * PixelsPerMeter;
@@ -54,7 +54,7 @@ public class Capsule : Visualizer
 
 		// Side edges: the rectangle already covers the interior, so only the two
 		// long tangent lines plus the cap rims need outlining.
-		nVector2 perpendicular = axis.Perp * radiusMeters;
+		Vector2D perpendicular = axis.Perp * radiusMeters;
 		DrawLineEx(ToScreen(capA + perpendicular), ToScreen(capB + perpendicular), 2.0f, outline);
 		DrawLineEx(ToScreen(capA - perpendicular), ToScreen(capB - perpendicular), 2.0f, outline);
 		DrawCircleLinesV(screenCapA, radiusPixels, outline);

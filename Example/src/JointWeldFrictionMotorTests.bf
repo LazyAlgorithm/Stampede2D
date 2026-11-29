@@ -302,6 +302,8 @@ public static class JointWeldFrictionMotorTests
 		cappedAnchor.SetBoxShape(0.2f, 0.2f, 0.0f, 0.5f);
 		Rigidbody cappedBody = cappedWorld.AddBody(.(1.0f, 3.0f), 1.0f, false, 0.0f);
 		cappedBody.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		// Isolate the torque cap: no rotational drag to help settle the angle.
+		cappedBody.angularDamping = 0.0f;
 
 		MotorJointDef cappedDef = MotorJointDef.Default();
 		cappedDef.bodyA = cappedAnchor.id;
@@ -433,8 +435,8 @@ public static class JointWeldFrictionMotorTests
 			&& Math.Abs(motor.angularOffset - 0.4f) < 0.0001f,
 			"the queued motor joint carries its target pose");
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		// The queued weld is soft (25/3), so one processed tick may leave a tiny
 		// elastic separation at its anchors.
 		Check(world.TryGetJointWorldAnchors(weldId, out anchorA, out anchorB)
@@ -555,8 +557,8 @@ public static class JointWeldFrictionMotorTests
 
 	private static float AnchorSeparation(PhysicsWorld world, JointId joint)
 	{
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		if (!world.TryGetJointWorldAnchors(joint, out anchorA, out anchorB))
 			return float.MaxValue;
 		return (anchorB - anchorA).Length;

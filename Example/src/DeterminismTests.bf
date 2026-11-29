@@ -189,8 +189,8 @@ public static class DeterminismTests
 				finiteChecks++;
 				for (int i = 0; i < bodies.Count; i++)
 				{
-					nVector2 position = bodies[i].position;
-					nVector2 velocity = bodies[i].velocity;
+					Vector2D position = bodies[i].position;
+					Vector2D velocity = bodies[i].velocity;
 					float rotation = bodies[i].rotation;
 					float angularVelocity = bodies[i].angularVelocity;
 
@@ -363,7 +363,7 @@ public static class DeterminismTests
 		bool finite = true;
 		for (int i = 0; i < singleBodies.Count; i++)
 		{
-			nVector2 position = singleBodies[i].position;
+			Vector2D position = singleBodies[i].position;
 			if (position.x.IsNaN || position.y.IsNaN)
 				finite = false;
 		}
@@ -378,7 +378,7 @@ public static class DeterminismTests
 	{
 		world.useWorldBounds = false;
 
-		List<nVector2> groundVertices = scope .();
+		List<Vector2D> groundVertices = scope .();
 		groundVertices.Add(.(0.0f, 6.0f));
 		groundVertices.Add(.(5.25f, 5.6f));
 		groundVertices.Add(.(10.5f, 6.1f));
@@ -414,12 +414,12 @@ public static class DeterminismTests
 		{
 			int column = index % columns;
 			int row = index / columns;
-			nVector2 position = .(2.0f + 1.28f * (float)column, 7.2f + 1.05f * (float)row);
+			Vector2D position = .(2.0f + 1.28f * (float)column, 7.2f + 1.05f * (float)row);
 			AddMixedBody(world, bodies, index, position);
 		}
 	}
 
-	private static void AddRamp(PhysicsWorld world, nVector2 center, float rotation)
+	private static void AddRamp(PhysicsWorld world, Vector2D center, float rotation)
 	{
 		Rigidbody ramp = world.AddBody(center, mass: 1.0f, isStatic: true);
 		ramp.rotation = rotation;
@@ -429,7 +429,7 @@ public static class DeterminismTests
 	// Deterministic shape sequence: circle, rectangle, capsule, hexagon and two
 	// compound layouts, all with index-derived sizes, rotations and masses so
 	// every build of the scene is byte-for-byte the same.
-	private static void AddMixedBody(PhysicsWorld world, List<Rigidbody> bodies, int index, nVector2 position)
+	private static void AddMixedBody(PhysicsWorld world, List<Rigidbody> bodies, int index, Vector2D position)
 	{
 		int kind = index % 6;
 		float mass = 0.8f + 0.1f * (float)(index % 5);
@@ -457,7 +457,7 @@ public static class DeterminismTests
 		}
 		else if (kind == 3)
 		{
-			nVector2[6] hexagon = .(
+			Vector2D[6] hexagon = .(
 				.(0.34f, 0.0f),
 				.(0.17f, 0.294f),
 				.(-0.17f, 0.294f),
@@ -465,7 +465,7 @@ public static class DeterminismTests
 				.(-0.17f, -0.294f),
 				.(0.17f, -0.294f));
 			body = world.AddBody(position, mass: mass);
-			body.AddPolygonShape(Span<nVector2>(&hexagon[0], 6), 0.15f, 0.55f);
+			body.AddPolygonShape(Span<Vector2D>(&hexagon[0], 6), 0.15f, 0.55f);
 		}
 		else if (kind == 4)
 		{
@@ -483,6 +483,9 @@ public static class DeterminismTests
 			body.AddCircleShape(0.16f, 0.15f, 0.55f, .(0.34f, 0.0f));
 		}
 
+		// Free spin: this scene is a deterministic solver-load stress, so it opts
+		// out of the new rolling drag to keep the pile moving for the whole run.
+		body.angularDamping = 0.0f;
 		body.rotation = rotation;
 		body.velocity = .(velocityX, 0.0f);
 		bodies.Add(body);

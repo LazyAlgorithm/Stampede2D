@@ -7,9 +7,9 @@ namespace Stampede2D.Joints;
 // so snapshots and the state hash carry it naturally.
 public struct DistanceJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;   // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;   // Fixed world point when bodyB is Invalid
 
 	public float minLength;         // Lower length bound (0 for rope)
 	public float maxLength;         // Upper length bound (rest length for hard joints)

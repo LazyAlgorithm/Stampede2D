@@ -54,7 +54,7 @@ public class DebugOverlay
 			DrawHud(world);
 	}
 
-	private Vector2 ToScreen(nVector2 worldPosition)
+	private Vector2 ToScreen(Vector2D worldPosition)
 	{
 		return .(worldPosition.x * PixelsPerMeter, screenHeight - worldPosition.y * PixelsPerMeter);
 	}

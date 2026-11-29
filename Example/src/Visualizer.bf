@@ -47,12 +47,12 @@ public class Visualizer
 	{
 	}
 
-	protected bool TryGetBodyTransform(float alpha, out nVector2 worldPosition, out float worldRotation)
+	protected bool TryGetBodyTransform(float alpha, out Vector2D worldPosition, out float worldRotation)
 	{
 		return rb.TryGetRenderTransform(alpha, out worldPosition, out worldRotation);
 	}
 
-	protected Vector2 ToScreen(nVector2 worldPosition)
+	protected Vector2 ToScreen(Vector2D worldPosition)
 	{
 		return .(worldPosition.x * PixelsPerMeter, screenHeight - worldPosition.y * PixelsPerMeter);
 	}

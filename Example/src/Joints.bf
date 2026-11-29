@@ -17,7 +17,7 @@ public class JointVisualizer
 {
 	private struct BreakFlash
 	{
-		public nVector2 position;
+		public Vector2D position;
 		public float age;
 	}
 
@@ -73,8 +73,8 @@ public class JointVisualizer
 	{
 		Color color = TypeColor(meta.type);
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		bool hasAnchors = world.TryGetJointWorldAnchors(id, out anchorA, out anchorB);
 		if (!hasAnchors)
 		{
@@ -122,7 +122,7 @@ public class JointVisualizer
 		DrawReaction(id, meta, anchorA, anchorB);
 	}
 
-	private void DrawAnchors(nVector2 anchorA, nVector2 anchorB, JointMeta meta)
+	private void DrawAnchors(Vector2D anchorA, Vector2D anchorB, JointMeta meta)
 	{
 		Vector2 screenA = ToScreen(anchorA);
 		Vector2 screenB = ToScreen(anchorB);
@@ -135,9 +135,9 @@ public class JointVisualizer
 			DrawCircleV(screenB, AnchorRadius, .(120, 230, 255, 240));
 	}
 
-	private void DrawSliderAxis(JointId id, JointMeta meta, nVector2 anchorA, Color color)
+	private void DrawSliderAxis(JointId id, JointMeta meta, Vector2D anchorA, Color color)
 	{
-		nVector2 localAxis;
+		Vector2D localAxis;
 		if (meta.type == .Prismatic)
 		{
 			PrismaticJoint joint;
@@ -157,8 +157,8 @@ public class JointVisualizer
 		if (!world.TryGetRotation(meta.bodyA, out rotation))
 			return;
 
-		nVector2 axis = localAxis.Rotate(rotation);
-		nVector2 normal = axis.Perp;
+		Vector2D axis = localAxis.Rotate(rotation);
+		Vector2D normal = axis.Perp;
 		Vector2 start = ToScreen(anchorA - axis * 0.75f);
 		Vector2 end = ToScreen(anchorA + axis * 0.75f);
 		DrawLineEx(start, end, 1.5f, Fade(color, 0.7f));
@@ -171,8 +171,8 @@ public class JointVisualizer
 		if (!world.TryGetRevoluteJoint(id, out joint))
 			return;
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		if (!world.TryGetJointWorldAnchors(id, out anchorA, out anchorB))
 			return;
 
@@ -190,7 +190,7 @@ public class JointVisualizer
 		DrawLimitArc(center, rotation, joint.referenceAngle, joint.lowerAngle, joint.upperAngle, worldAnchored, color);
 	}
 
-	private void DrawPrismaticLimits(JointId id, JointMeta meta, nVector2 anchorA, Color color)
+	private void DrawPrismaticLimits(JointId id, JointMeta meta, Vector2D anchorA, Color color)
 	{
 		if (!meta.flags.HasFlag(.EnableLimit))
 			return;
@@ -203,11 +203,11 @@ public class JointVisualizer
 		if (!world.TryGetRotation(meta.bodyA, out rotation))
 			return;
 
-		nVector2 axis = joint.localAxisA.Rotate(rotation);
-		nVector2 normal = axis.Perp;
+		Vector2D axis = joint.localAxisA.Rotate(rotation);
+		Vector2D normal = axis.Perp;
 
-		nVector2 lower = anchorA + axis * joint.lowerTranslation;
-		nVector2 upper = anchorA + axis * joint.upperTranslation;
+		Vector2D lower = anchorA + axis * joint.lowerTranslation;
+		Vector2D upper = anchorA + axis * joint.upperTranslation;
 		DrawLineEx(ToScreen(lower - normal * 0.16f), ToScreen(lower + normal * 0.16f), 2.0f, color);
 		DrawLineEx(ToScreen(upper - normal * 0.16f), ToScreen(upper + normal * 0.16f), 2.0f, color);
 	}
@@ -221,13 +221,13 @@ public class JointVisualizer
 		if (!world.TryGetAuxJoint(id, out joint))
 			return;
 
-		nVector2 centerWorld;
+		Vector2D centerWorld;
 		if (!world.TryGetPosition(meta.bodyA, out centerWorld))
 			return;
 
 		if (meta.bodyB.IsValid)
 		{
-			nVector2 bodyB;
+			Vector2D bodyB;
 			if (world.TryGetPosition(meta.bodyB, out bodyB))
 				centerWorld = (centerWorld + bodyB) * 0.5f;
 		}
@@ -255,14 +255,14 @@ public class JointVisualizer
 
 	private void DrawRatchet(JointId id, JointMeta meta, Color color)
 	{
-		nVector2 bodyA;
+		Vector2D bodyA;
 		if (!world.TryGetPosition(meta.bodyA, out bodyA))
 			return;
 
-		nVector2 center = bodyA;
+		Vector2D center = bodyA;
 		if (meta.bodyB.IsValid)
 		{
-			nVector2 bodyB;
+			Vector2D bodyB;
 			if (world.TryGetPosition(meta.bodyB, out bodyB))
 				center = (bodyA + bodyB) * 0.5f;
 		}
@@ -276,8 +276,8 @@ public class JointVisualizer
 		if (!world.TryGetGearJoint(id, out joint))
 			return;
 
-		nVector2 bodyA;
-		nVector2 bodyB;
+		Vector2D bodyA;
+		Vector2D bodyB;
 		if (!world.TryGetPosition(meta.bodyA, out bodyA))
 			return;
 		if (!world.TryGetPosition(meta.bodyB, out bodyB))
@@ -290,7 +290,7 @@ public class JointVisualizer
 		DrawText(scope $"gear x{joint.ratio}", (int32)middle.x + 8, (int32)middle.y - 20, 16, color);
 	}
 
-	private void DrawPulley(JointId id, JointMeta meta, nVector2 anchorA, nVector2 anchorB, Color color)
+	private void DrawPulley(JointId id, JointMeta meta, Vector2D anchorA, Vector2D anchorB, Color color)
 	{
 		PulleyJoint joint;
 		if (!world.TryGetPulleyJoint(id, out joint))
@@ -316,7 +316,7 @@ public class JointVisualizer
 		if (!world.TryGetGrooveJoint(id, out joint))
 			return;
 
-		nVector2 positionA;
+		Vector2D positionA;
 		if (!world.TryGetPosition(meta.bodyA, out positionA))
 			return;
 
@@ -324,17 +324,17 @@ public class JointVisualizer
 		if (!world.TryGetRotation(meta.bodyA, out rotation))
 			return;
 
-		nVector2 grooveStart = positionA + joint.localAnchorA.Rotate(rotation);
-		nVector2 grooveEnd = positionA + joint.localGrooveB.Rotate(rotation);
-		nVector2 axis = (grooveEnd - grooveStart).Normalized;
-		nVector2 normal = axis.Perp;
+		Vector2D grooveStart = positionA + joint.localAnchorA.Rotate(rotation);
+		Vector2D grooveEnd = positionA + joint.localGrooveB.Rotate(rotation);
+		Vector2D axis = (grooveEnd - grooveStart).Normalized;
+		Vector2D normal = axis.Perp;
 
 		DrawLineEx(ToScreen(grooveStart), ToScreen(grooveEnd), 3.0f, Fade(color, 0.7f));
 		DrawLineEx(ToScreen(grooveStart - normal * 0.14f), ToScreen(grooveStart + normal * 0.14f), 2.0f, color);
 		DrawLineEx(ToScreen(grooveEnd - normal * 0.14f), ToScreen(grooveEnd + normal * 0.14f), 2.0f, color);
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		if (world.TryGetJointWorldAnchors(id, out anchorA, out anchorB))
 		{
 			DrawLineEx(ToScreen(grooveStart), ToScreen(anchorB), 1.5f, Fade(color, 0.8f));
@@ -342,7 +342,7 @@ public class JointVisualizer
 		}
 	}
 
-	private void DrawMotor(JointId id, JointMeta meta, nVector2 anchorA, Color color)
+	private void DrawMotor(JointId id, JointMeta meta, Vector2D anchorA, Color color)
 	{
 		if (meta.type == .Revolute)
 		{
@@ -366,7 +366,7 @@ public class JointVisualizer
 			if (!world.TryGetRotation(meta.bodyA, out rotation))
 				return;
 
-			nVector2 axis = joint.localAxisA.Rotate(rotation);
+			Vector2D axis = joint.localAxisA.Rotate(rotation);
 			float direction = joint.motorSpeed >= 0.0f ? 1.0f : -1.0f;
 			DrawWorldArrow(anchorA, anchorA + axis * (0.5f * direction), color);
 		}
@@ -395,7 +395,7 @@ public class JointVisualizer
 		DrawTriangle(tip, .(tail.x + normal.x * 5.0f, tail.y + normal.y * 5.0f), .(tail.x - normal.x * 5.0f, tail.y - normal.y * 5.0f), color);
 	}
 
-	private void DrawReaction(JointId id, JointMeta meta, nVector2 anchorA, nVector2 anchorB)
+	private void DrawReaction(JointId id, JointMeta meta, Vector2D anchorA, Vector2D anchorB)
 	{
 		float force;
 		float torque;
@@ -405,11 +405,11 @@ public class JointVisualizer
 		if (force < 2.0f)
 			return;
 
-		nVector2 direction = anchorB - anchorA;
+		Vector2D direction = anchorB - anchorA;
 		float directionLength = direction.Length;
 		if (directionLength < 0.02f)
 		{
-			nVector2 bodyB;
+			Vector2D bodyB;
 			if (meta.bodyB.IsValid && world.TryGetPosition(meta.bodyB, out bodyB))
 				direction = bodyB - anchorA;
 			else
@@ -421,8 +421,8 @@ public class JointVisualizer
 		}
 
 		float magnitude = Math.Min(force * ReactionScale, MaxReactionLength);
-		nVector2 unit = direction / directionLength;
-		nVector2 middle = (anchorA + anchorB) * 0.5f;
+		Vector2D unit = direction / directionLength;
+		Vector2D middle = (anchorA + anchorB) * 0.5f;
 		Vector2 start = ToScreen(middle - unit * (magnitude * 0.5f));
 		Vector2 end = ToScreen(middle + unit * (magnitude * 0.5f));
 
@@ -440,7 +440,7 @@ public class JointVisualizer
 		DrawTriangle(end, .(tail.x + side.x * 4.5f, tail.y + side.y * 4.5f), .(tail.x - side.x * 4.5f, tail.y - side.y * 4.5f), reactionColor);
 	}
 
-	private void DrawWorldArrow(nVector2 from, nVector2 to, Color color)
+	private void DrawWorldArrow(Vector2D from, Vector2D to, Color color)
 	{
 		Vector2 start = ToScreen(from);
 		Vector2 end = ToScreen(to);
@@ -501,8 +501,8 @@ public class JointVisualizer
 				if (!world.TryGetJointBreakEvent(i, out breakEvent))
 					continue;
 
-				nVector2 position = .Zero;
-				nVector2 other;
+				Vector2D position = .Zero;
+				Vector2D other;
 				if (world.TryGetJointWorldAnchors(breakEvent.joint, out position, out other))
 					position = (position + other) * 0.5f;
 				else
@@ -543,7 +543,7 @@ public class JointVisualizer
 		}
 	}
 
-	private Vector2 ToScreen(nVector2 worldPosition)
+	private Vector2 ToScreen(Vector2D worldPosition)
 	{
 		return .(worldPosition.x * PixelsPerMeter, screenHeight - worldPosition.y * PixelsPerMeter);
 	}

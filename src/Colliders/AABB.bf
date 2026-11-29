@@ -2,24 +2,24 @@ namespace Stampede2D.Colliders;
 
 public struct AABB
 {
-	public nVector2 min;
-	public nVector2 max;
+	public Vector2D min;
+	public Vector2D max;
 
-	public this(nVector2 min, nVector2 max)
+	public this(Vector2D min, Vector2D max)
 	{
 		this.min = min;
 		this.max = max;
 	}
 
-	public static AABB FromCenterExtents(nVector2 center, nVector2 halfExtents)
+	public static AABB FromCenterExtents(Vector2D center, Vector2D halfExtents)
 	{
 		return .(center - halfExtents, center + halfExtents);
 	}
 
-	public nVector2 Center => (min + max) * 0.5f;
+	public Vector2D Center => (min + max) * 0.5f;
 
 	// Half-size of the box (max - min) / 2.
-	public nVector2 Extents => (max - min) * 0.5f;
+	public Vector2D Extents => (max - min) * 0.5f;
 
 	public float Width => max.x - min.x;
 	public float Height => max.y - min.y;
@@ -34,7 +34,7 @@ public struct AABB
 			&& min.y <= other.max.y && max.y >= other.min.y;
 	}
 
-	public bool Contains(nVector2 point)
+	public bool Contains(Vector2D point)
 	{
 		return point.x >= min.x && point.x <= max.x
 			&& point.y >= min.y && point.y <= max.y;
@@ -51,13 +51,13 @@ public struct AABB
 		return .(.(min.x - margin, min.y - margin), .(max.x + margin, max.y + margin));
 	}
 
-	public AABB Expanded(nVector2 margin)
+	public AABB Expanded(Vector2D margin)
 	{
 		return .(.(min.x - margin.x, min.y - margin.y), .(max.x + margin.x, max.y + margin.y));
 	}
 
 	public AABB Combined(AABB other)
 	{
-		return .(nVector2.Min(min, other.min), nVector2.Max(max, other.max));
+		return .(Vector2D.Min(min, other.min), Vector2D.Max(max, other.max));
 	}
 }

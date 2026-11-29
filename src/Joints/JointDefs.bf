@@ -13,9 +13,9 @@ public struct DistanceJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
 	public float restLength;        // Negative = derive from the anchors
 	public float minLength;         // Negative = 0
@@ -51,7 +51,7 @@ public struct DistanceJointDef
 
 	// Rigid distance joint: the anchor distance is held exactly at restLength
 	// (derived from the current anchors when negative).
-	public static DistanceJointDef Hard(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB, float restLength = -1.0f)
+	public static DistanceJointDef Hard(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float restLength = -1.0f)
 	{
 		DistanceJointDef def = Default();
 		def.bodyA = bodyA;
@@ -63,7 +63,7 @@ public struct DistanceJointDef
 	}
 
 	// Rope joint: free to compress, pulls only when the length exceeds maxLength.
-	public static DistanceJointDef Rope(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB, float maxLength)
+	public static DistanceJointDef Rope(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float maxLength)
 	{
 		DistanceJointDef def = Default();
 		def.bodyA = bodyA;
@@ -79,7 +79,7 @@ public struct DistanceJointDef
 
 	// Soft spring joint targeting restLength with a frequency (Hz) and damping
 	// ratio. frequency 0 falls back to a rigid joint.
-	public static DistanceJointDef Spring(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB, float restLength, float frequency, float dampingRatio)
+	public static DistanceJointDef Spring(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float restLength, float frequency, float dampingRatio)
 	{
 		DistanceJointDef def = Default();
 		def.bodyA = bodyA;
@@ -96,7 +96,7 @@ public struct DistanceJointDef
 	// Converts a pair of world-space anchors into the body-local form. A missing
 	// (invalid/stale) body B turns the joint into a world-anchored joint whose
 	// fixed point is worldAnchorB.
-	public static DistanceJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchorA, nVector2 worldAnchorB)
+	public static DistanceJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB)
 	{
 		DistanceJointDef def = Default();
 		def.bodyA = bodyA;
@@ -133,9 +133,9 @@ public struct RevoluteJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
 	public float referenceAngle;    // Used when captureReferenceAngle is false
 	public bool captureReferenceAngle; // true = derive from the body rotations
@@ -176,7 +176,7 @@ public struct RevoluteJointDef
 	// Converts a single shared world anchor into the body-local form. A missing
 	// (invalid/stale) body B turns the joint into a world-anchored hinge whose
 	// fixed point is worldAnchorB.
-	public static RevoluteJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	public static RevoluteJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
 	{
 		RevoluteJointDef def = Default();
 		def.bodyA = bodyA;
@@ -317,11 +317,11 @@ public struct PrismaticJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
-	public nVector2 localAxisA;        // Unit slider axis in body A local space
+	public Vector2D localAxisA;        // Unit slider axis in body A local space
 
 	public float referenceAngle;       // Used when captureReferenceAngle is false
 	public bool captureReferenceAngle;
@@ -358,13 +358,13 @@ public struct PrismaticJointDef
 	// Converts a single shared world anchor and a world-space axis into the
 	// body-local form. A missing (invalid/stale) body B turns the joint into a
 	// slider anchored to the fixed point worldAnchorB.
-	public static PrismaticJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis)
+	public static PrismaticJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		PrismaticJointDef def = Default();
 		def.bodyA = bodyA;
 		def.bodyB = bodyB;
 
-		nVector2 axis = worldAxis.Normalized;
+		Vector2D axis = worldAxis.Normalized;
 		if (axis.LengthSquared <= 0.0f)
 			axis = .(1.0f, 0.0f);
 
@@ -402,11 +402,11 @@ public struct WheelJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
-	public nVector2 localAxisA;        // Unit suspension axis in body A local space
+	public Vector2D localAxisA;        // Unit suspension axis in body A local space
 
 	public float frequency;            // Suspension frequency in Hz (0 = rigid)
 	public float dampingRatio;         // Suspension damping ratio
@@ -440,13 +440,13 @@ public struct WheelJointDef
 	// Converts a single shared world anchor and a world-space suspension axis
 	// into the body-local form. A missing (invalid/stale) body B turns the joint
 	// into a wheel anchored to the fixed point worldAnchorB.
-	public static WheelJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, nVector2 worldAxis)
+	public static WheelJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis)
 	{
 		WheelJointDef def = Default();
 		def.bodyA = bodyA;
 		def.bodyB = bodyB;
 
-		nVector2 axis = worldAxis.Normalized;
+		Vector2D axis = worldAxis.Normalized;
 		if (axis.LengthSquared <= 0.0f)
 			axis = .(0.0f, 1.0f);
 
@@ -485,9 +485,9 @@ public struct WeldJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
 	public float referenceAngle;       // Used when captureReferenceAngle is false
 	public bool captureReferenceAngle;
@@ -517,7 +517,7 @@ public struct WeldJointDef
 
 	// Converts a single shared world anchor into the body-local form. A missing
 	// (invalid/stale) body B turns the joint into a weld to the fixed point.
-	public static WeldJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	public static WeldJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
 	{
 		WeldJointDef def = Default();
 		def.bodyA = bodyA;
@@ -552,9 +552,9 @@ public struct FrictionJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
 	public float maxForce;             // Per-axis linear impulse cap (N)
 	public float maxTorque;            // Angular impulse cap (N m)
@@ -583,7 +583,7 @@ public struct FrictionJointDef
 	// Converts a single shared world anchor into the body-local form. A missing
 	// (invalid/stale) body B turns the joint into a damper against the fixed
 	// world point worldAnchorB.
-	public static FrictionJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	public static FrictionJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
 	{
 		FrictionJointDef def = Default();
 		def.bodyA = bodyA;
@@ -614,8 +614,8 @@ public struct MouseJointDef
 {
 	public BodyId body;
 
-	public nVector2 localAnchor;    // Body-local grabbed point (Zero = center)
-	public nVector2 target;         // World-space target
+	public Vector2D localAnchor;    // Body-local grabbed point (Zero = center)
+	public Vector2D target;         // World-space target
 
 	public float maxForce;
 	public float frequency;
@@ -655,10 +655,10 @@ public struct PulleyJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 groundAnchorA;      // Fixed world point for body A's rope
-	public nVector2 groundAnchorB;      // Fixed world point for body B's rope
-	public nVector2 localAnchorA;       // Body-A-local anchor
-	public nVector2 localAnchorB;       // Body-B-local anchor
+	public Vector2D groundAnchorA;      // Fixed world point for body A's rope
+	public Vector2D groundAnchorB;      // Fixed world point for body B's rope
+	public Vector2D localAnchorA;       // Body-A-local anchor
+	public Vector2D localAnchorB;       // Body-B-local anchor
 
 	public float lengthA;               // Negative = derive from the anchors
 	public float lengthB;               // Negative = derive from the anchors
@@ -691,7 +691,7 @@ public struct PulleyJointDef
 	// Converts a pair of world-space body anchors into the body-local form. The
 	// ground anchors are already world points and are stored unchanged.
 	public static PulleyJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
-		nVector2 groundAnchorA, nVector2 groundAnchorB, nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f)
+		Vector2D groundAnchorA, Vector2D groundAnchorB, Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f)
 	{
 		PulleyJointDef def = Default();
 		def.bodyA = bodyA;
@@ -759,10 +759,10 @@ public struct GrooveJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;      // Groove start (body A local)
-	public nVector2 localGrooveB;      // Groove end (body A local)
-	public nVector2 localAnchorB;      // Body B anchor (body B local)
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;      // Groove start (body A local)
+	public Vector2D localGrooveB;      // Groove end (body A local)
+	public Vector2D localAnchorB;      // Body B anchor (body B local)
+	public Vector2D worldAnchorB;
 
 	public bool collideConnected;
 	public bool breakable;
@@ -787,7 +787,7 @@ public struct GrooveJointDef
 	// Converts a world-space groove segment and a world-space body anchor into
 	// the body-local form used by the solver.
 	public static GrooveJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
-		nVector2 worldGrooveA, nVector2 worldGrooveB, nVector2 worldAnchorB)
+		Vector2D worldGrooveA, Vector2D worldGrooveB, Vector2D worldAnchorB)
 	{
 		GrooveJointDef def = Default();
 		def.bodyA = bodyA;
@@ -864,9 +864,9 @@ public struct GenericJointDef
 	public BodyId bodyA;
 	public BodyId bodyB;
 
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
 
 	public float referenceAngle;       // Used when captureReferenceAngle is false
 	public bool captureReferenceAngle;
@@ -900,7 +900,7 @@ public struct GenericJointDef
 
 	// Converts a shared world anchor into the body-local form. A missing body B
 	// turns the joint into one anchored to the fixed world point.
-	public static GenericJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	public static GenericJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
 	{
 		GenericJointDef def = Default();
 		def.bodyA = bodyA;
@@ -925,7 +925,7 @@ public struct GenericJointDef
 	}
 
 	// Hinge composition: both linear axes locked, rotation free.
-	public static GenericJointDef Hinge(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB)
+	public static GenericJointDef Hinge(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB)
 	{
 		GenericJointDef def = Default();
 		def.bodyA = bodyA;
@@ -939,7 +939,7 @@ public struct GenericJointDef
 
 	// Slider composition: translation along body A's local X axis, with the
 	// perpendicular translation and the relative rotation locked.
-	public static GenericJointDef Slider(BodyId bodyA, BodyId bodyB, nVector2 localAnchorA, nVector2 localAnchorB)
+	public static GenericJointDef Slider(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB)
 	{
 		GenericJointDef def = Default();
 		def.bodyA = bodyA;

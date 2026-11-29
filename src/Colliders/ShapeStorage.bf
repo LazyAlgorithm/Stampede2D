@@ -40,7 +40,7 @@ public class ShapeStorage
 
 	// Shared vertex pool used by chain shapes (segments are addressed as a range
 	// inside this list). Free ranges are coalesced lazily by first-fit reuse.
-	public List<nVector2> chainVertices = new .() ~ delete _;
+	public List<Vector2D> chainVertices = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeCircles = new .() ~ delete _;
@@ -199,7 +199,7 @@ public class ShapeStorage
 
 	// Copies the polyline into the shared vertex pool. The shape keeps a
 	// reference to the pool List plus its [start, start + count) range.
-	public ShapeId AddChain(int bodyIndex, Span<nVector2> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter)
+	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter)
 	{
 		if (vertexValues.Length < 2)
 			return ShapeId.Invalid;
@@ -460,7 +460,7 @@ public class ShapeStorage
 	}
 
 	// Body-local centroid of the shape (offsets are stored unrotated).
-	public nVector2 GetShapeCentroid(int shapeIndex)
+	public Vector2D GetShapeCentroid(int shapeIndex)
 	{
 		if (shapeIndex < 0 || shapeIndex >= metas.Count)
 			return .Zero;
@@ -497,7 +497,7 @@ public class ShapeStorage
 		}
 	}
 
-	public bool TryComputeShapeAABB(int shapeIndex, nVector2 bodyPosition, float bodyRotation, out AABB aabb)
+	public bool TryComputeShapeAABB(int shapeIndex, Vector2D bodyPosition, float bodyRotation, out AABB aabb)
 	{
 		if (shapeIndex < 0 || shapeIndex >= metas.Count)
 		{
@@ -532,7 +532,7 @@ public class ShapeStorage
 		}
 	}
 
-	public int AllocateChainVertices(Span<nVector2> values)
+	public int AllocateChainVertices(Span<Vector2D> values)
 	{
 		int count = values.Length;
 		if (count <= 0)
@@ -575,7 +575,7 @@ public class ShapeStorage
 		freeChainCounts.Add(count);
 	}
 
-	public nVector2 GetChainVertex(int start, int offset)
+	public Vector2D GetChainVertex(int start, int offset)
 	{
 		int index = start + offset;
 		if (start < 0 || index < 0 || index >= chainVertices.Count)

@@ -480,9 +480,9 @@ public static class PhysicsSnapshot
 			uint32 generation;
 			uint8 flags;
 			int colliderType;
-			nVector2 position;
-			nVector2 prevPosition;
-			nVector2 velocity;
+			Vector2D position;
+			Vector2D prevPosition;
+			Vector2D velocity;
 			float rotation;
 			float prevRotation;
 			float angularVelocity;
@@ -490,11 +490,11 @@ public static class PhysicsSnapshot
 			float invMass;
 			float inertia;
 			float invInertia;
-			nVector2 centerOfMass;
+			Vector2D centerOfMass;
 			float gravityScale;
 			float linearDamping;
 			float angularDamping;
-			nVector2 force;
+			Vector2D force;
 			float torque;
 			float sleepTimer;
 			AABB bodyAABB;
@@ -588,7 +588,7 @@ public static class PhysicsSnapshot
 		for (int i = 0; i < circleCount; i++)
 		{
 			float radius;
-			nVector2 offset;
+			Vector2D offset;
 			float restitution;
 			float friction;
 			if (!reader.ReadFloat(out radius))
@@ -614,8 +614,8 @@ public static class PhysicsSnapshot
 		shapes.boxes.Resize(boxCount);
 		for (int i = 0; i < boxCount; i++)
 		{
-			nVector2 halfExtents;
-			nVector2 offset;
+			Vector2D halfExtents;
+			Vector2D offset;
 			float restitution;
 			float friction;
 			if (!reader.ReadVector(out halfExtents))
@@ -641,8 +641,8 @@ public static class PhysicsSnapshot
 		shapes.capsules.Resize(capsuleCount);
 		for (int i = 0; i < capsuleCount; i++)
 		{
-			nVector2 p1;
-			nVector2 p2;
+			Vector2D p1;
+			Vector2D p2;
 			float radius;
 			float restitution;
 			float friction;
@@ -675,8 +675,8 @@ public static class PhysicsSnapshot
 			polygon.count = vertexCount;
 			for (int v = 0; v < vertexCount; v++)
 			{
-				nVector2 vertex;
-				nVector2 normal;
+				Vector2D vertex;
+				Vector2D normal;
 				if (!reader.ReadVector(out vertex))
 					return false;
 				if (!reader.ReadVector(out normal))
@@ -702,10 +702,10 @@ public static class PhysicsSnapshot
 		shapes.segments.Resize(segmentCount);
 		for (int i = 0; i < segmentCount; i++)
 		{
-			nVector2 p1;
-			nVector2 p2;
-			nVector2 ghostPrev;
-			nVector2 ghostNext;
+			Vector2D p1;
+			Vector2D p2;
+			Vector2D ghostPrev;
+			Vector2D ghostNext;
 			bool hasGhostVertices;
 			bool isOneSided;
 			float restitution;
@@ -829,7 +829,7 @@ public static class PhysicsSnapshot
 		shapes.chainVertices.Resize(chainVertexCount);
 		for (int i = 0; i < chainVertexCount; i++)
 		{
-			nVector2 vertex;
+			Vector2D vertex;
 			if (!reader.ReadVector(out vertex))
 				return false;
 			shapes.chainVertices[i] = vertex;
@@ -929,9 +929,9 @@ public static class PhysicsSnapshot
 		joints.distanceJoints.Resize(distanceCount);
 		for (int i = 0; i < distanceCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float minLength;
 			float maxLength;
 			float restLength;
@@ -981,9 +981,9 @@ public static class PhysicsSnapshot
 		joints.revoluteJoints.Resize(revoluteCount);
 		for (int i = 0; i < revoluteCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float referenceAngle;
 			float lowerAngle;
 			float upperAngle;
@@ -991,7 +991,7 @@ public static class PhysicsSnapshot
 			float maxMotorTorque;
 			float frequency;
 			float dampingRatio;
-			nVector2 pointImpulse;
+			Vector2D pointImpulse;
 			float lowerImpulse;
 			float upperImpulse;
 			float motorImpulse;
@@ -1057,10 +1057,10 @@ public static class PhysicsSnapshot
 		joints.prismaticJoints.Resize(prismaticCount);
 		for (int i = 0; i < prismaticCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
-			nVector2 localAxisA;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			Vector2D localAxisA;
 			float referenceAngle;
 			float lowerTranslation;
 			float upperTranslation;
@@ -1133,10 +1133,10 @@ public static class PhysicsSnapshot
 		joints.wheelJoints.Resize(wheelCount);
 		for (int i = 0; i < wheelCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
-			nVector2 localAxisA;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			Vector2D localAxisA;
 			float frequency;
 			float dampingRatio;
 			float motorSpeed;
@@ -1197,12 +1197,12 @@ public static class PhysicsSnapshot
 		joints.mouseJoints.Resize(mouseCount);
 		for (int i = 0; i < mouseCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 target;
+			Vector2D localAnchorA;
+			Vector2D target;
 			float maxForce;
 			float frequency;
 			float dampingRatio;
-			nVector2 pointImpulse;
+			Vector2D pointImpulse;
 			float reactionImpulse;
 
 			if (!reader.ReadVector(out localAnchorA))
@@ -1301,13 +1301,13 @@ public static class PhysicsSnapshot
 		joints.weldJoints.Resize(weldCount);
 		for (int i = 0; i < weldCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float referenceAngle;
 			float stiffness;
 			float damping;
-			nVector2 pointImpulse;
+			Vector2D pointImpulse;
 			float angularImpulse;
 			float reactionImpulse;
 			float reactionTorqueImpulse;
@@ -1353,12 +1353,12 @@ public static class PhysicsSnapshot
 		joints.frictionJoints.Resize(frictionCount);
 		for (int i = 0; i < frictionCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float maxForce;
 			float maxTorque;
-			nVector2 linearImpulse;
+			Vector2D linearImpulse;
 			float angularImpulse;
 			float reactionImpulse;
 			float reactionTorqueImpulse;
@@ -1401,12 +1401,12 @@ public static class PhysicsSnapshot
 		joints.motorJoints.Resize(motorCount);
 		for (int i = 0; i < motorCount; i++)
 		{
-			nVector2 linearOffset;
+			Vector2D linearOffset;
 			float angularOffset;
 			float correctionFactor;
 			float maxForce;
 			float maxTorque;
-			nVector2 linearImpulse;
+			Vector2D linearImpulse;
 			float angularImpulse;
 			float reactionImpulse;
 			float reactionTorqueImpulse;
@@ -1449,10 +1449,10 @@ public static class PhysicsSnapshot
 		joints.pulleyJoints.Resize(pulleyCount);
 		for (int i = 0; i < pulleyCount; i++)
 		{
-			nVector2 groundAnchorA;
-			nVector2 groundAnchorB;
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
+			Vector2D groundAnchorA;
+			Vector2D groundAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
 			float lengthA;
 			float lengthB;
 			float ratio;
@@ -1543,10 +1543,10 @@ public static class PhysicsSnapshot
 		joints.grooveJoints.Resize(grooveCount);
 		for (int i = 0; i < grooveCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localGrooveB;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localGrooveB;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float perpImpulse;
 			float axialImpulse;
 			float reactionImpulse;
@@ -1619,14 +1619,14 @@ public static class PhysicsSnapshot
 		joints.genericJoints.Resize(genericCount);
 		for (int i = 0; i < genericCount; i++)
 		{
-			nVector2 localAnchorA;
-			nVector2 localAnchorB;
-			nVector2 worldAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
 			float referenceAngle;
 			GenericAxis linearX;
 			GenericAxis linearY;
 			GenericAxis angular;
-			nVector2 linearImpulse;
+			Vector2D linearImpulse;
 			float angularImpulse;
 			float reactionImpulse;
 			float reactionTorqueImpulse;
@@ -1709,7 +1709,7 @@ public static class PhysicsSnapshot
 			uint64 pairKey;
 			uint64 subKey;
 			uint32 featureId;
-			nVector2 position;
+			Vector2D position;
 			float normalImpulse;
 			float tangentImpulse;
 			if (!reader.ReadU64(out pairKey))
@@ -1846,7 +1846,7 @@ public static class PhysicsSnapshot
 			WriteU32(BitConverter.Convert<float, uint32>(value));
 		}
 
-		public void WriteVector(nVector2 value)
+		public void WriteVector(Vector2D value)
 		{
 			WriteFloat(value.x);
 			WriteFloat(value.y);
@@ -1968,7 +1968,7 @@ public static class PhysicsSnapshot
 			return true;
 		}
 
-		public bool ReadVector(out nVector2 value) mut
+		public bool ReadVector(out Vector2D value) mut
 		{
 			float x;
 			float y;
@@ -1989,8 +1989,8 @@ public static class PhysicsSnapshot
 
 		public bool ReadAABB(out AABB value) mut
 		{
-			nVector2 min;
-			nVector2 max;
+			Vector2D min;
+			Vector2D max;
 			if (!ReadVector(out min))
 			{
 				value = .(.Zero, .Zero);
@@ -2008,7 +2008,7 @@ public static class PhysicsSnapshot
 
 		public bool ReadTransform(out BodyTransform value) mut
 		{
-			nVector2 position;
+			Vector2D position;
 			float rotation;
 			if (!ReadVector(out position))
 			{

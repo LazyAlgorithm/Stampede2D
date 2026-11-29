@@ -363,7 +363,7 @@ public static class NarrowphaseTests
 		}
 	}
 
-	private static void CheckVector(nVector2 actual, nVector2 expected, float tolerance, String message)
+	private static void CheckVector(Vector2D actual, Vector2D expected, float tolerance, String message)
 	{
 		checks++;
 		if (Math.Abs(actual.x - expected.x) > tolerance || Math.Abs(actual.y - expected.y) > tolerance)

@@ -4,15 +4,15 @@ namespace Stampede2D.Colliders;
 
 public struct BoxShape
 {
-	public nVector2 halfExtents;
-	public nVector2 offset;
+	public Vector2D halfExtents;
+	public Vector2D offset;
 	public float restitution;
 	public float friction;
 
 	public float Width => halfExtents.x * 2.0f;
 	public float Height => halfExtents.y * 2.0f;
 
-	public this(float width, float height, float restitution = 0.5f, float friction = 0.4f, nVector2 offset = .Zero)
+	public this(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
 	{
 		this.halfExtents = .(width * 0.5f, height * 0.5f);
 		this.offset = offset;
@@ -20,7 +20,7 @@ public struct BoxShape
 		this.friction = friction;
 	}
 
-	public nVector2 GetCenter(nVector2 bodyPosition, float rotation)
+	public Vector2D GetCenter(Vector2D bodyPosition, float rotation)
 	{
 		float cos = Math.Cos(rotation);
 		float sin = Math.Sin(rotation);
@@ -30,9 +30,9 @@ public struct BoxShape
 		);
 	}
 
-	public AABB ComputeAABB(nVector2 bodyPosition, float rotation)
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
 	{
-		nVector2 center = GetCenter(bodyPosition, rotation);
+		Vector2D center = GetCenter(bodyPosition, rotation);
 
 		if (Math.Abs(rotation) < 0.0001f)
 			return .(center - halfExtents, center + halfExtents);
@@ -42,7 +42,7 @@ public struct BoxShape
 
 		float worldHalfX = halfExtents.x * cos + halfExtents.y * sin;
 		float worldHalfY = halfExtents.x * sin + halfExtents.y * cos;
-		nVector2 rotatedExtent = .(worldHalfX, worldHalfY);
+		Vector2D rotatedExtent = .(worldHalfX, worldHalfY);
 
 		return .(center - rotatedExtent, center + rotatedExtent);
 	}

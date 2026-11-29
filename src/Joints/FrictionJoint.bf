@@ -9,14 +9,14 @@ namespace Stampede2D.Joints;
 // hash.
 public struct FrictionJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
 
 	public float maxForce;             // Per-axis linear impulse cap (N)
 	public float maxTorque;            // Angular impulse cap (N m)
 
-	public nVector2 linearImpulse;     // Accumulated linear-row impulses (X/Y)
+	public Vector2D linearImpulse;     // Accumulated linear-row impulses (X/Y)
 	public float angularImpulse;       // Accumulated angular-row impulse
 
 	public float reactionImpulse;      // Linear-impulse magnitude

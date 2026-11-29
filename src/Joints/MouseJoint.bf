@@ -6,13 +6,13 @@ namespace Stampede2D.Joints;
 // every tick. Accumulated impulses live here for warm starting and rollback.
 public struct MouseJoint
 {
-	public nVector2 localAnchorA;      // Body-local grabbed point
-	public nVector2 target;            // World-space target
+	public Vector2D localAnchorA;      // Body-local grabbed point
+	public Vector2D target;            // World-space target
 
 	public float maxForce;             // Force clamp (N)
 	public float frequency;            // Spring frequency in Hz
 	public float dampingRatio;         // Spring damping ratio
 
-	public nVector2 pointImpulse;      // Accumulated soft-row impulse (rows 0-1)
+	public Vector2D pointImpulse;      // Accumulated soft-row impulse (rows 0-1)
 	public float reactionImpulse;      // Impulse magnitude copied at publish
 }

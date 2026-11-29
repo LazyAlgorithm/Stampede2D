@@ -7,9 +7,9 @@ namespace Stampede2D.Joints;
 // and warm starting all carry them naturally.
 public struct RevoluteJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
 
 	public float referenceAngle;       // Captured relative angle at creation
 	public float lowerAngle;           // Lower angle limit (radians)
@@ -21,7 +21,7 @@ public struct RevoluteJoint
 	public float frequency;            // Soft-limit frequency in Hz (0 = hard limit)
 	public float dampingRatio;         // Soft-limit damping ratio
 
-	public nVector2 pointImpulse;      // Accumulated point impulse (rows 0-1)
+	public Vector2D pointImpulse;      // Accumulated point impulse (rows 0-1)
 	public float lowerImpulse;         // Accumulated lower-limit impulse (>= 0)
 	public float upperImpulse;         // Accumulated upper-limit impulse (<= 0)
 	public float motorImpulse;         // Accumulated motor impulse

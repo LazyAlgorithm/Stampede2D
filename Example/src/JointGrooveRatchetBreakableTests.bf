@@ -92,8 +92,8 @@ public static class JointGrooveRatchetBreakableTests
 			scope $"the slider reaches the near endpoint and cannot leave the segment ({slider.position.x})");
 		Check(maxPerpendicular < 0.02f, "the anchor stays on the groove line for the whole run");
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		Check(world.TryGetJointWorldAnchors(groove, out anchorA, out anchorB)
 			&& Math.Abs(anchorA.x + 2.0f) < 0.0001f
 			&& (anchorB - slider.position).Length < 0.0001f,
@@ -372,8 +372,8 @@ public static class JointGrooveRatchetBreakableTests
 		for (int tick = 0; tick < 240; tick++)
 		{
 			world.Step(DeltaTime);
-			nVector2 anchorA;
-			nVector2 anchorB;
+			Vector2D anchorA;
+			Vector2D anchorB;
 			if (world.TryGetJointWorldAnchors(hinge, out anchorA, out anchorB))
 				maxSeparation = Math.Max(maxSeparation, (anchorB - anchorA).Length);
 			maxRotation = Math.Max(maxRotation, Math.Abs(arm.rotation));

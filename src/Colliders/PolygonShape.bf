@@ -17,15 +17,15 @@ public struct PolygonShape
 	private const float WindingEpsilon = 0.000001f;
 
 	public int count;
-	public nVector2[MaxVertices] vertices;
-	public nVector2[MaxVertices] normals;
+	public Vector2D[MaxVertices] vertices;
+	public Vector2D[MaxVertices] normals;
 	public float restitution;
 	public float friction;
 
 	// Validates and copies the caller's vertices. Returns false (and leaves shape
 	// at its default) for degenerate, non-convex, duplicated or oversized input;
 	// clockwise input is accepted and rewound to CCW.
-	public static bool TryCreate(Span<nVector2> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f)
+	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f)
 	{
 		shape = default;
 
@@ -47,7 +47,7 @@ public struct PolygonShape
 		for (int i = 0; i < inputCount; i++)
 		{
 			int next = (i + 1) % inputCount;
-			doubleArea += nVector2.Cross(input[i], input[next]);
+			doubleArea += Vector2D.Cross(input[i], input[next]);
 		}
 
 		if (Math.Abs(doubleArea) <= PhysicsMath.Epsilon)
@@ -66,9 +66,9 @@ public struct PolygonShape
 		{
 			int next = (i + 1) % inputCount;
 			int nextNext = (i + 2) % inputCount;
-			nVector2 firstEdge = shape.vertices[next] - shape.vertices[i];
-			nVector2 secondEdge = shape.vertices[nextNext] - shape.vertices[next];
-			if (nVector2.Cross(firstEdge, secondEdge) <= WindingEpsilon)
+			Vector2D firstEdge = shape.vertices[next] - shape.vertices[i];
+			Vector2D secondEdge = shape.vertices[nextNext] - shape.vertices[next];
+			if (Vector2D.Cross(firstEdge, secondEdge) <= WindingEpsilon)
 			{
 				// Leave the output at its default so a failed call never hands back
 				// a partially copied (and still "valid" looking) polygon.
@@ -85,7 +85,7 @@ public struct PolygonShape
 		for (int i = 0; i < inputCount; i++)
 		{
 			int next = (i + 1) % inputCount;
-			nVector2 edge = shape.vertices[next] - shape.vertices[i];
+			Vector2D edge = shape.vertices[next] - shape.vertices[i];
 			shape.normals[i] = .(edge.y, -edge.x).Normalized;
 		}
 
@@ -97,7 +97,7 @@ public struct PolygonShape
 		return count >= MinVertices && count <= MaxVertices;
 	}
 
-	public nVector2 GetNormal(int index)
+	public Vector2D GetNormal(int index)
 	{
 		return normals[index];
 	}
@@ -111,13 +111,13 @@ public struct PolygonShape
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			doubleArea += nVector2.Cross(vertices[i], vertices[next]);
+			doubleArea += Vector2D.Cross(vertices[i], vertices[next]);
 		}
 
 		return 0.5f * doubleArea;
 	}
 
-	public nVector2 ComputeCentroid()
+	public Vector2D ComputeCentroid()
 	{
 		if (!IsValid())
 			return .Zero;
@@ -129,9 +129,9 @@ public struct PolygonShape
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			nVector2 current = vertices[i];
-			nVector2 following = vertices[next];
-			float cross = nVector2.Cross(current, following);
+			Vector2D current = vertices[i];
+			Vector2D following = vertices[next];
+			float cross = Vector2D.Cross(current, following);
 
 			doubleArea += cross;
 			weightedX += (current.x + following.x) * cross;
@@ -159,14 +159,14 @@ public struct PolygonShape
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			nVector2 current = vertices[i];
-			nVector2 following = vertices[next];
-			float cross = nVector2.Cross(current, following);
+			Vector2D current = vertices[i];
+			Vector2D following = vertices[next];
+			float cross = Vector2D.Cross(current, following);
 
 			doubleArea += cross;
-			secondMoment += cross * (nVector2.Dot(current, current)
-				+ nVector2.Dot(current, following)
-				+ nVector2.Dot(following, following));
+			secondMoment += cross * (Vector2D.Dot(current, current)
+				+ Vector2D.Dot(current, following)
+				+ Vector2D.Dot(following, following));
 		}
 
 		if (doubleArea <= PhysicsMath.Epsilon)
@@ -174,11 +174,11 @@ public struct PolygonShape
 
 		// I_origin = m / (12 * area) * sum, and 12 * area = 6 * doubleArea.
 		float aboutOrigin = mass * secondMoment / (6.0f * doubleArea);
-		nVector2 centroid = ComputeCentroid();
+		Vector2D centroid = ComputeCentroid();
 		return Math.Max(aboutOrigin - mass * centroid.LengthSquared, 0.0f);
 	}
 
-	public AABB ComputeAABB(nVector2 bodyPosition, float rotation)
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
 	{
 		if (!IsValid())
 			return .(bodyPosition, bodyPosition);
@@ -186,17 +186,17 @@ public struct PolygonShape
 		float cos = PhysicsMath.Cos(rotation);
 		float sin = PhysicsMath.Sin(rotation);
 
-		nVector2 local = vertices[0];
-		nVector2 first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
-		nVector2 min = first;
-		nVector2 max = first;
+		Vector2D local = vertices[0];
+		Vector2D first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+		Vector2D min = first;
+		Vector2D max = first;
 
 		for (int i = 1; i < count; i++)
 		{
 			local = vertices[i];
-			nVector2 world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
-			min = nVector2.Min(min, world);
-			max = nVector2.Max(max, world);
+			Vector2D world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+			min = Vector2D.Min(min, world);
+			max = Vector2D.Max(max, world);
 		}
 
 		return .(min, max);

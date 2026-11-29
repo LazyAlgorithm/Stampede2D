@@ -10,10 +10,10 @@ namespace Stampede2D.Joints;
 // so queries, snapshots and the state hash see the solved state.
 public struct PulleyJoint
 {
-	public nVector2 groundAnchorA;
-	public nVector2 groundAnchorB;
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
+	public Vector2D groundAnchorA;
+	public Vector2D groundAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
 
 	public float lengthA;              // Current rope length from ground A
 	public float lengthB;              // Current rope length from ground B

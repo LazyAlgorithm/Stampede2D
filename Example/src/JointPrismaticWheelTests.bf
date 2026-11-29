@@ -29,6 +29,7 @@ public static class JointPrismaticWheelTests
 		TestPrismaticMotorForceCap();
 		TestWheelSuspensionCompression();
 		TestWheelMotorRolling();
+		TestSuspensionFollowsTerrain();
 		TestQueuedCreationAndSetters();
 		TestSnapshotAndWorkerParity();
 
@@ -344,6 +345,40 @@ public static class JointPrismaticWheelTests
 			scope $"the wheel motor torque never exceeds its cap (max {maxTorque} N m)");
 	}
 
+	// A free-rotation chassis on two suspending wheel joints must tilt to follow
+	// the slope under it, with each wheel reaching the surface on its own, instead
+	// of staying flat like a frozen-rotation body.
+	private static void TestSuspensionFollowsTerrain()
+	{
+		PhysicsWorld world = scope .(0);
+		world.useWorldBounds = false;
+
+		Rigidbody ramp = world.AddBody(.(0.0f, 0.0f), 1.0f, true, 0.0f);
+		ramp.rotation = -0.18f;
+		ramp.SetBoxShape(60.0f, 1.0f, 0.6f, 0.9f);
+
+		Rigidbody chassis = world.AddBody(.(0.0f, 2.2f), 3.0f);
+		chassis.AddBoxShape(1.8f, 0.42f, 0.15f, 0.6f);
+
+		float[2] wheelOffsets = .(-0.65f, 0.65f);
+		for (int wheelIndex = 0; wheelIndex < 2; wheelIndex++)
+		{
+			Vector2D wheelPosition = .(wheelOffsets[wheelIndex], 1.8f);
+			Rigidbody wheel = world.AddBody(wheelPosition, 0.7f);
+			wheel.SetCircleShape(0.34f, 0.05f, 0.95f);
+			JointId wheelJoint = world.AddWheelJoint(chassis.id, wheel.id, wheelPosition, .(0.0f, 1.0f));
+			world.SetJointSuspension(wheelJoint, 5.0f, 0.7f);
+			world.SetJointMotor(wheelJoint, true, -5.5f, 45.0f);
+		}
+
+		for (int tick = 0; tick < 240; tick++)
+			world.Step(PhysicsSettings.DeltaTime);
+
+		float tiltError = Math.Abs(chassis.rotation - ramp.rotation);
+		Check(Math.Abs(chassis.rotation) > 0.1f && tiltError < 0.08f,
+			scope $"the chassis tilts to follow the ramp (chassis {chassis.rotation}, ramp {ramp.rotation})");
+	}
+
 	// Pre-assigned ids plus queued Create commands reproduce the joints a
 	// lockstep peer would build, and the queued motor/limit/suspension setters
 	// reach both new pools.
@@ -409,8 +444,8 @@ public static class JointPrismaticWheelTests
 			&& Math.Abs(wheelJoint.maxMotorTorque - 4.0f) < 0.0001f,
 			"the queued wheel joint carries its suspension and motor");
 
-		nVector2 anchorA;
-		nVector2 anchorB;
+		Vector2D anchorA;
+		Vector2D anchorB;
 		Check(world.TryGetJointWorldAnchors(prismaticId, out anchorA, out anchorB)
 			&& world.TryGetJointWorldAnchors(wheelId, out anchorA, out anchorB),
 			"world-anchor accessors cover the prismatic and wheel joints");

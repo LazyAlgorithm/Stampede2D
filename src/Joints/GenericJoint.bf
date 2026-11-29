@@ -77,9 +77,9 @@ public struct GenericAxis
 // state hash.
 public struct GenericJoint
 {
-	public nVector2 localAnchorA;
-	public nVector2 localAnchorB;
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
 
 	public float referenceAngle;       // Captured relative angle at creation
 
@@ -87,7 +87,7 @@ public struct GenericJoint
 	public GenericAxis linearY;
 	public GenericAxis angular;
 
-	public nVector2 linearImpulse;     // Accumulated X/Y linear-row impulses
+	public Vector2D linearImpulse;     // Accumulated X/Y linear-row impulses
 	public float angularImpulse;       // Accumulated angular-row impulse
 
 	public float reactionImpulse;      // Combined linear impulse magnitude

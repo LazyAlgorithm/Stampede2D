@@ -42,7 +42,7 @@ public static class JointRevoluteMouseTests
 		PhysicsWorld world = scope .(0);
 		world.useWorldBounds = false;
 
-		nVector2 anchor = .(0.0f, 10.0f);
+		Vector2D anchor = .(0.0f, 10.0f);
 		Rigidbody body = world.AddBody(.(1.5f, 10.0f), 1.0f);
 		body.SetCircleShape(0.2f, 0.0f, 0.5f);
 
@@ -58,8 +58,8 @@ public static class JointRevoluteMouseTests
 		{
 			world.Step(PhysicsSettings.DeltaTime);
 
-			nVector2 anchorA;
-			nVector2 anchorB;
+			Vector2D anchorA;
+			Vector2D anchorB;
 			world.TryGetJointWorldAnchors(joint, out anchorA, out anchorB);
 			maxAnchorError = Math.Max(maxAnchorError, (anchorA - anchorB).Length);
 
@@ -198,7 +198,7 @@ public static class JointRevoluteMouseTests
 		Rigidbody body = world.AddBody(.Zero, 1.0f);
 		body.SetCircleShape(0.2f, 0.2f, 0.5f);
 
-		nVector2 target = .(5.0f, 3.0f);
+		Vector2D target = .(5.0f, 3.0f);
 		JointId joint = world.AddMouseJoint(body.id, target);
 		Check(joint.IsValid, "mouse joint creates a valid JointId");
 		Check(world.GetJointCount() == 1, "active mouse joint count is one");
@@ -209,7 +209,7 @@ public static class JointRevoluteMouseTests
 		float firstDistance = (body.position - target).Length;
 		Check(firstDistance < 0.08f, scope $"mouse drag holds the body at its target (distance {firstDistance})");
 
-		nVector2 movedTarget = .(-3.0f, 4.0f);
+		Vector2D movedTarget = .(-3.0f, 4.0f);
 		world.SetJointTarget(joint, movedTarget);
 		for (int tick = 0; tick < 300; tick++)
 			world.Step(PhysicsSettings.DeltaTime);
@@ -217,7 +217,7 @@ public static class JointRevoluteMouseTests
 		float movedDistance = (body.position - movedTarget).Length;
 		Check(movedDistance < 0.08f, scope $"SetTarget drags the body to the new target (distance {movedDistance})");
 
-		nVector2 releasePosition = body.position;
+		Vector2D releasePosition = body.position;
 		world.DestroyJoint(joint);
 		world.Step(PhysicsSettings.DeltaTime);
 		Check(!world.IsJointValid(joint), "queued DestroyJoint removes the mouse joint");

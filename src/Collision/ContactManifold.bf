@@ -12,7 +12,7 @@ namespace Stampede2D.Collision;
 // warm starting; the P2b narrowphase leaves them zero and P3b fills them.
 public struct ContactPoint
 {
-	public nVector2 position;    // World-space contact position
+	public Vector2D position;    // World-space contact position
 	public float penetration;    // Positive overlap depth along the manifold normal
 	public uint32 featureId;     // Deterministic feature pair / point identifier
 	public float normalImpulse;  // Accumulated normal impulse (warm start)
@@ -29,7 +29,7 @@ public struct ContactManifold
 
 	public BodyId bodyA;
 	public BodyId bodyB;
-	public nVector2 normal;      // Points from bodyB toward bodyA
+	public Vector2D normal;      // Points from bodyB toward bodyA
 	public uint64 pairKey;       // Canonical pair key, independent of argument order
 	public uint64 subKey;        // Decomposed shape sub-key (chain shape index + segment), 0 otherwise
 	public ColliderType typeA;
@@ -40,7 +40,7 @@ public struct ContactManifold
 	public ContactPoint[MaxPoints] points;
 
 	// Legacy single-point convenience: the deepest contact.
-	public nVector2 contactPoint => points[0].position;
+	public Vector2D contactPoint => points[0].position;
 
 	public float MaxPenetration
 	{
@@ -56,7 +56,7 @@ public struct ContactManifold
 		}
 	}
 
-	public void AddPoint(nVector2 position, float penetration, uint32 featureId) mut
+	public void AddPoint(Vector2D position, float penetration, uint32 featureId) mut
 	{
 		if (pointCount >= MaxPoints)
 			return;
@@ -125,11 +125,11 @@ public struct WarmStartImpulse
 	public uint64 pairKey;
 	public uint64 subKey;
 	public uint32 featureId;
-	public nVector2 position;      // World contact position (nearest-point matching)
+	public Vector2D position;      // World contact position (nearest-point matching)
 	public float normalImpulse;
 	public float tangentImpulse;
 
-	public this(uint64 pairKey, uint64 subKey, uint32 featureId, nVector2 position, float normalImpulse, float tangentImpulse)
+	public this(uint64 pairKey, uint64 subKey, uint32 featureId, Vector2D position, float normalImpulse, float tangentImpulse)
 	{
 		this.pairKey = pairKey;
 		this.subKey = subKey;

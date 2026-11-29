@@ -27,18 +27,18 @@ public struct Rotation2D
 
 	public Rotation2D Inverse => .(cos, -sin);
 
-	public nVector2 XAxis => .(cos, sin);
-	public nVector2 YAxis => .(-sin, cos);
+	public Vector2D XAxis => .(cos, sin);
+	public Vector2D YAxis => .(-sin, cos);
 
 	// Returns the angle in [-pi, pi].
 	public Scalar Angle => PhysicsMath.Atan2(sin, cos);
 
-	public nVector2 Rotate(nVector2 value)
+	public Vector2D Rotate(Vector2D value)
 	{
 		return .(cos * value.x - sin * value.y, sin * value.x + cos * value.y);
 	}
 
-	public nVector2 InvRotate(nVector2 value)
+	public Vector2D InvRotate(Vector2D value)
 	{
 		return .(cos * value.x + sin * value.y, -sin * value.x + cos * value.y);
 	}

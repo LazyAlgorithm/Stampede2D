@@ -8,10 +8,10 @@ namespace Stampede2D.Joints;
 // live here for warm starting, snapshots and the state hash.
 public struct GrooveJoint
 {
-	public nVector2 localAnchorA;      // Groove start (body A local)
-	public nVector2 localGrooveB;      // Groove end (body A local)
-	public nVector2 localAnchorB;      // Body B anchor (body B local)
-	public nVector2 worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAnchorA;      // Groove start (body A local)
+	public Vector2D localGrooveB;      // Groove end (body A local)
+	public Vector2D localAnchorB;      // Body B anchor (body B local)
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
 
 	public float perpImpulse;          // Accumulated perpendicular-row impulse
 	public float axialImpulse;         // Axial limit impulse (>= 0 lower, <= 0 upper)

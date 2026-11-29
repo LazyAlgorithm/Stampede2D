@@ -124,16 +124,16 @@ public static class BroadphaseSleepTests
 			world.Step(PhysicsSettings.DeltaTime);
 		Check(!world.IsBodySleeping(body.id), "body is still awake before the 0.5 s threshold");
 
-		nVector2 restingPosition = body.position;
+		Vector2D restingPosition = body.position;
 		for (int i = 0; i < 15; i++)
 			world.Step(PhysicsSettings.DeltaTime);
 		Check(world.IsBodySleeping(body.id), "body sleeps after 0.5 s at rest");
 		Check(world.GetSleepingBodyCount() == 1, "sleeping body count is one");
 
-		nVector2 sleepingPosition = body.position;
+		Vector2D sleepingPosition = body.position;
 		CheckVector(sleepingPosition, restingPosition, 0.0001f, "sleep transition keeps the transform");
 
-		nVector2 velocity = body.velocity;
+		Vector2D velocity = body.velocity;
 		CheckVector(velocity, .Zero, 0.0001f, "sleeping body has zero velocity");
 
 		for (int i = 0; i < 10; i++)
@@ -553,7 +553,7 @@ public static class BroadphaseSleepTests
 		}
 	}
 
-	private static void CheckVector(nVector2 actual, nVector2 expected, float tolerance, String message)
+	private static void CheckVector(Vector2D actual, Vector2D expected, float tolerance, String message)
 	{
 		checks++;
 		if (Math.Abs(actual.x - expected.x) > tolerance || Math.Abs(actual.y - expected.y) > tolerance)
