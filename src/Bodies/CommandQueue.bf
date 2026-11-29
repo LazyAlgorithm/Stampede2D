@@ -1,8 +1,9 @@
 using System;
 using System.Collections;
-using _2DPhysics.Colliders;
+using Stampede2D.Colliders;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Bodies;
+namespace Stampede2D.Bodies;
 
 // Kind of mutation carried by a PhysicsCommand. Shape topology creation is not
 // queued: AddCircleShape/AddBoxShape must hand back a ShapeId to the caller, so
@@ -30,7 +31,14 @@ public enum PhysicsCommandType : uint8
 	ClearForces,
 	WakeBody,
 	DestroyBody,
-	RemoveShape
+	RemoveShape,
+	CreateJoint,
+	DestroyJoint,
+	SetJointEnabled,
+	SetJointBreakThresholds,
+	SetJointMotor,
+	SetJointLimits,
+	WakeJoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -45,10 +53,17 @@ public struct PhysicsCommand
 	public uint32 sequenceId;
 	public BodyId body;
 	public ShapeId shape;
+	public JointId joint;
 	public nVector2 vector;
 	public nVector2 point;
 	public float scalar;
+	public float scalar2;
 	public bool boolValue;
+
+	// CreateJoint carries the pre-assigned id plus the full typed definition, so
+	// a lockstep peer can reproduce the joint deterministically without relying
+	// on local allocation order.
+	public DistanceJointDef jointDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -264,6 +279,89 @@ public struct PhysicsCommand
 		PhysicsCommand command = .();
 		command.type = .RemoveShape;
 		command.shape = shape;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateJoint(DistanceJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateJoint;
+		command.joint = id;
+		command.jointDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand DestroyJoint(JointId joint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .DestroyJoint;
+		command.joint = joint;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointEnabled(JointId joint, bool enabled, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointEnabled;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointBreakThresholds(JointId joint, float force, float torque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointBreakThresholds;
+		command.joint = joint;
+		command.scalar = force;
+		command.scalar2 = torque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor/limit setters are part of the shared command surface. Distance
+	// joints have neither, so they only wake the connected bodies; later types
+	// consume the same payload.
+	public static PhysicsCommand SetJointMotor(JointId joint, bool enabled, float speed, float maxMagnitude, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotor;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.scalar = speed;
+		command.scalar2 = maxMagnitude;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointLimits(JointId joint, bool enabled, float lower, float upper, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointLimits;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.scalar = lower;
+		command.scalar2 = upper;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand WakeJoint(JointId joint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .WakeJoint;
+		command.joint = joint;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

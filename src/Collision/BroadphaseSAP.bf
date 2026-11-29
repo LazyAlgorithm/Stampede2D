@@ -1,10 +1,11 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
 // One-dimensional sweep-and-prune broadphase. Body AABBs (expanded by
 // BroadphaseMargin) are kept in an insertion-sorted list keyed by the interval's
@@ -64,6 +65,13 @@ public class BroadphaseSAP
 	// and collision filters, then emits all candidate pairs. Zero steady-state
 	// allocations: every list keeps its capacity across ticks.
 	public void Update(BodyStorage storage)
+	{
+		Update(storage, null);
+	}
+
+	// With joints, any enabled joint between the two bodies that cleared its
+	// CollideConnected flag drops the pair before narrowphase.
+	public void Update(BodyStorage storage, JointStorage joints)
 	{
 		int slotCount = storage.generations.Count;
 		EnsureCapacity(slotCount);
@@ -172,6 +180,10 @@ public class BroadphaseSAP
 					continue;
 
 				if (!filterA.ShouldCollide(bodyFilters[indexB]))
+					continue;
+
+				// Joints with collideConnected == false suppress the pair.
+				if (joints != null && joints.SuppressesContact(indexA, indexB))
 					continue;
 
 				pairs.Add(MakePairKey(indexA, indexB));

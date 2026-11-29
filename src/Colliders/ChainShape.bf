@@ -1,8 +1,8 @@
 using System;
 using System.Collections;
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // A polyline of connected segments. The vertex buffer belongs to ShapeStorage
 // (shared by every chain in the world, so a chain costs no per-shape vertex

@@ -1,9 +1,9 @@
 using System;
 using System.Collections;
-using _2DPhysics;
-using _2DPhysics.Bodies;
-using _2DPhysics.Globals;
-using _2DPhysics.Threading;
+using Stampede2D;
+using Stampede2D.Bodies;
+using Stampede2D.Globals;
+using Stampede2D.Threading;
 
 namespace Example;
 

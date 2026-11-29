@@ -1,8 +1,8 @@
 using System;
 using System.Collections;
 using RaylibBeef;
-using _2DPhysics;
-using _2DPhysics.Bodies;
+using Stampede2D;
+using Stampede2D.Bodies;
 using static RaylibBeef.Raylib;
 
 namespace Example;
@@ -34,6 +34,9 @@ class Program
 			if (args[argIndex] == "--test-broadphase-sleep")
 				return BroadphaseSleepTests.Run();
 
+			if (args[argIndex] == "--test-sleep-pile")
+				return SleepPileTests.Run();
+
 			if (args[argIndex] == "--test-solver-stack")
 				return SolverStackTests.Run();
 
@@ -42,6 +45,9 @@ class Program
 
 			if (args[argIndex] == "--test-mt-parity")
 				return MTParityTests.Run();
+
+			if (args[argIndex] == "--test-joint-distance")
+				return JointDistanceTests.Run();
 		}
 
 		const int32 screenWidth = 1200;
@@ -212,7 +218,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 9;
+		const int32 suiteCount = 11;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -229,6 +235,10 @@ class Program
 
 		Console.WriteLine("=== test-all: broadphase-sleep ===");
 		if (BroadphaseSleepTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: sleep-pile ===");
+		if (SleepPileTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: solver-stack ===");
@@ -249,6 +259,10 @@ class Program
 
 		Console.WriteLine("=== test-all: determinism ===");
 		if (DeterminismTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-distance ===");
+		if (JointDistanceTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

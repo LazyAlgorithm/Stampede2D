@@ -1,7 +1,7 @@
 using System;
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // A capsule is the swept disc of the local segment (p1, p2) with the given
 // radius. Both endpoints are body-local, so they rotate with the body, and the

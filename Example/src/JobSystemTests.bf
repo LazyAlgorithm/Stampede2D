@@ -2,7 +2,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.Threading;
-using _2DPhysics.Threading;
+using Stampede2D.Threading;
 
 namespace Example;
 

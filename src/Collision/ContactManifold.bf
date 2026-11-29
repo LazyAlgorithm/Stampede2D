@@ -1,9 +1,9 @@
 using System;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
 // One contact within a manifold. featureId identifies the pair of shape
 // features (reference face, incident face, cap or endpoint) that produced the

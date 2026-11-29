@@ -1,7 +1,7 @@
 using System;
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // Strictly convex polygon primitive. Vertices are body-local and stored in
 // counter-clockwise order; TryCreate enforces that invariant (a clockwise input

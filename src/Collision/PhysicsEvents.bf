@@ -1,8 +1,8 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
+using Stampede2D.Bodies;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
 // One solid contact resolved during the tick. Sensors are reported through
 // SensorEvent instead, so consumers can apply gameplay effects without ever

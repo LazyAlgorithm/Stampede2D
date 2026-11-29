@@ -7,7 +7,7 @@ StartupObject = "Example.Program"
 
 [Dependencies]
 corlib = "*"
-"2DPhysics" = "*"
+"Stampede2D" = "*"
 raylib-beef = "*"
 
 # Link the C++ runtime dynamically. Fedora hosts may ship the GCC C++ runtime

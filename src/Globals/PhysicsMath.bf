@@ -1,6 +1,6 @@
 using System;
 
-namespace _2DPhysics.Globals;
+namespace Stampede2D.Globals;
 
 // Scalar is the simulation floating point type. Same-architecture lockstep uses
 // deterministic IEEE-754 float; a fixed-point backend can later replace the

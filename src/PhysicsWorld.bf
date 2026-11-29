@@ -2,14 +2,15 @@ using System;
 using System.Collections;
 using System.Diagnostics;
 using System.Threading;
-using _2DPhysics.Globals;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Collision;
-using _2DPhysics.Serialization;
-using _2DPhysics.Threading;
+using Stampede2D.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Collision;
+using Stampede2D.Joints;
+using Stampede2D.Serialization;
+using Stampede2D.Threading;
 
-namespace _2DPhysics;
+namespace Stampede2D;
 
 public class PhysicsWorld
 {
@@ -19,6 +20,16 @@ public class PhysicsWorld
 
 	private ShapeStorage shapes = new .() ~ delete _;
 	private BodyStorage storage ~ delete _;
+
+	// Joint framework: deterministic meta/pool storage, the shared constraint-row
+	// solver and the per-tick break-event buffer.
+	private JointStorage joints ~ delete _;
+	private JointSolver jointSolver = new .() ~ delete _;
+	private JointEventBuffer jointEvents = new .() ~ delete _;
+
+	// Combined contact + joint coloring input, rebuilt every tick in assembly
+	// order (all contacts by pair key, then all active joints by type/index).
+	private List<ConstraintItem> coloringItems = new .() ~ delete _;
 
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
@@ -65,6 +76,17 @@ public class PhysicsWorld
 	// the state hash format's rollback story): one entry per contact point.
 	public List<WarmStartImpulse> warmStartImpulses = new .() ~ delete _;
 
+	// Reusable union-find scratch for island sleep. Contact-connected bodies
+	// share an island, and an island only sleeps when every member has been at
+	// rest for TimeToSleep, so wake-on-touch can never keep re-waking the part of
+	// a settled pile that happened to fall asleep a tick earlier.
+	private List<int> sleepParents = new .() ~ delete _;
+	private List<float> sleepRootTimers = new .() ~ delete _;
+
+	// Islands containing a motor/limit/spring joint are pinned awake even after
+	// every member has rested.
+	private List<bool> sleepPinnedRoots = new .() ~ delete _;
+
 	private uint64 tickCount = 0;
 
 	private Stopwatch stopwatch = new .() ~ delete _;
@@ -90,6 +112,8 @@ public class PhysicsWorld
 	public this(int32 workerCount = -1)
 	{
 		storage = new .(shapes);
+		joints = new .(storage);
+		solver.jointSolver = jointSolver;
 		jobs = new .(ResolveWorkerCount(workerCount));
 		ResetSlices();
 	}
@@ -342,6 +366,262 @@ public class PhysicsWorld
 		}
 	}
 
+	// -------------------------------------------------------------------------
+	// Joints
+	// -------------------------------------------------------------------------
+
+	// Immediate creation (like shape topology) so the caller gets the JointId.
+	// Deterministic/networked callers can instead reserve an id and enqueue a
+	// CreateJoint command with it.
+	public JointId AddDistanceJoint(DistanceJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateDistanceJoint(def);
+	}
+
+	// Distance joint between two world-space anchors. A negative length derives
+	// the rest length from the anchors.
+	public JointId AddDistanceJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchorA, nVector2 worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldAnchorA, worldAnchorB);
+			if (length >= 0.0f)
+				def.restLength = length;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Body-center to fixed world anchor. The body is free to rotate around the
+	// anchor; the length is held.
+	public JointId AddDistanceJoint(BodyId bodyA, nVector2 worldAnchor, float length = -1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+			def.collideConnected = collideConnected;
+			int indexA;
+			if (length >= 0.0f)
+				def.restLength = length;
+			else if (storage.TryGetIndex(bodyA, out indexA))
+				def.restLength = (worldAnchor - storage.positions[indexA]).Length;
+			else
+				def.restLength = 0.0f;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Soft spring from the body center to a fixed world anchor.
+	public JointId AddSpringJoint(BodyId bodyA, nVector2 worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+			def.restLength = restLength;
+			def.useSpring = true;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Soft spring between two world-space anchors.
+	public JointId AddSpringJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchorA, nVector2 worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldAnchorA, worldAnchorB);
+			def.restLength = restLength;
+			def.useSpring = true;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Pre-assigns a joint slot for a queued CreateJoint command. The handle is
+	// deterministic and remains invalid until the command is applied.
+	public JointId ReserveJointSlot()
+	{
+		using (syncMonitor.Enter())
+			return joints.ReserveSlot();
+	}
+
+	public void DestroyJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.DestroyJoint(id));
+	}
+
+	public void SetJointEnabled(JointId id, bool enabled)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointEnabled(id, enabled));
+	}
+
+	public void SetJointBreakThresholds(JointId id, float force, float torque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointBreakThresholds(id, force, torque));
+	}
+
+	public void SetJointMotor(JointId id, bool enabled, float speed, float maxMagnitude)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotor(id, enabled, speed, maxMagnitude));
+	}
+
+	public void SetJointLimits(JointId id, bool enabled, float lower, float upper)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointLimits(id, enabled, lower, upper));
+	}
+
+	public void WakeJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.WakeJoint(id));
+	}
+
+	public bool IsJointValid(JointId id)
+	{
+		using (syncMonitor.Enter())
+			return joints.IsValid(id);
+	}
+
+	public int GetJointCount()
+	{
+		using (syncMonitor.Enter())
+			return joints.GetActiveJointCount();
+	}
+
+	public int GetJointSlotCount()
+	{
+		using (syncMonitor.Enter())
+			return joints.SlotCount;
+	}
+
+	public JointId GetJointIdAtSlot(int slot)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (slot < 0 || slot >= joints.metas.Count || !joints.metas[slot].active)
+				return JointId.Invalid;
+			return .((uint32)slot, joints.metas[slot].generation);
+		}
+	}
+
+	public bool TryGetJointBodies(JointId id, out BodyId bodyA, out BodyId bodyB)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				bodyA = BodyId.Invalid;
+				bodyB = BodyId.Invalid;
+				return false;
+			}
+
+			bodyA = joints.metas[index].bodyA;
+			bodyB = joints.metas[index].bodyB;
+			return true;
+		}
+	}
+
+	public bool TryGetJointReaction(JointId id, out float force, out float torque)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				force = 0.0f;
+				torque = 0.0f;
+				return false;
+			}
+
+			force = joints.metas[index].reactionForce;
+			torque = joints.metas[index].reactionTorque;
+			return true;
+		}
+	}
+
+	// Current world-space anchors of a distance joint (for debug drawing/tests).
+	public bool TryGetJointWorldAnchors(JointId id, out nVector2 anchorA, out nVector2 anchorB)
+	{
+		anchorA = .Zero;
+		anchorB = .Zero;
+
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+
+			JointMeta meta = joints.metas[index];
+			if (meta.type != .Distance || meta.poolIndex < 0 || meta.poolIndex >= joints.distanceJoints.Count)
+				return false;
+
+			DistanceJoint joint = joints.distanceJoints[meta.poolIndex];
+			int bodyIndexA;
+			int bodyIndexB = -1;
+			if (!storage.TryGetIndex(meta.bodyA, out bodyIndexA))
+				return false;
+
+			anchorA = storage.positions[bodyIndexA] + joint.localAnchorA.Rotate(storage.rotations[bodyIndexA]);
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndexB))
+				anchorB = storage.positions[bodyIndexB] + joint.localAnchorB.Rotate(storage.rotations[bodyIndexB]);
+			else
+				anchorB = joint.worldAnchorB;
+			return true;
+		}
+	}
+
+	public bool TryGetJointLength(JointId id, out float length)
+	{
+		nVector2 anchorA;
+		nVector2 anchorB;
+		if (!TryGetJointWorldAnchors(id, out anchorA, out anchorB))
+		{
+			length = 0.0f;
+			return false;
+		}
+
+		length = (anchorB - anchorA).Length;
+		return true;
+	}
+
+	public int GetJointBreakEventCount()
+	{
+		using (syncMonitor.Enter())
+			return jointEvents.breakEvents.Count;
+	}
+
+	public bool TryGetJointBreakEvent(int index, out JointBreakEvent breakEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= jointEvents.breakEvents.Count)
+			{
+				breakEvent = .();
+				return false;
+			}
+
+			breakEvent = jointEvents.breakEvents[index];
+			return true;
+		}
+	}
+
 	// Diagnostics for the zero-allocation check: the summed capacity of every
 	// reusable per-tick buffer. Once a scene reaches steady state this value must
 	// not change across Step() calls.
@@ -358,6 +638,10 @@ public class PhysicsWorld
 			total += warmStartImpulses.Capacity;
 			total += snapshotBuffer.Capacity;
 			total += constraintGraph.GetBufferCapacity();
+			total += joints.GetBufferCapacity();
+			total += jointSolver.GetBufferCapacity();
+			total += jointEvents.GetBufferCapacity();
+			total += coloringItems.Capacity;
 			total += sliceStarts.Capacity;
 			total += colorBlockStarts.Capacity;
 			for (int i = 0; i < workerManifolds.Count; i++)
@@ -399,7 +683,7 @@ public class PhysicsWorld
 	public bool ValidateConstraintColoring()
 	{
 		using (syncMonitor.Enter())
-			return constraintGraph.Validate(storage, stepManifolds);
+			return constraintGraph.Validate(storage, coloringItems);
 	}
 
 	public int GetShapeCount(BodyId id)
@@ -612,6 +896,12 @@ public class PhysicsWorld
 			return storage.IsSleeping(id);
 	}
 
+	public bool TryGetSleepTimer(BodyId id, out float seconds)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetSleepTimer(id, out seconds);
+	}
+
 	public int GetSleepingBodyCount()
 	{
 		using (syncMonitor.Enter())
@@ -669,7 +959,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			storage.UpdateAABBs();
-			broadphase.Update(storage);
+			broadphase.Update(storage, joints);
 
 			destination.Clear();
 			for (int i = 0; i < broadphase.pairs.Count; i++)
@@ -727,7 +1017,7 @@ public class PhysicsWorld
 	public uint64 ComputeStateHash()
 	{
 		using (syncMonitor.Enter())
-			return StateHasher.Compute(storage, shapes, tickCount, warmStartImpulses);
+			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses);
 	}
 
 	public uint64 ComputeBodyStateHash()
@@ -747,7 +1037,7 @@ public class PhysicsWorld
 	public void SaveSnapshot()
 	{
 		using (syncMonitor.Enter())
-			PhysicsSnapshot.Save(storage, shapes, tickCount, warmStartImpulses, snapshotBuffer);
+			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, snapshotBuffer);
 	}
 
 	public bool RestoreSnapshot()
@@ -755,10 +1045,11 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, out restoredTick, warmStartImpulses, snapshotBuffer))
+			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, snapshotBuffer))
 				return false;
 
 			tickCount = restoredTick;
+			jointEvents.Clear();
 			RebuildManifoldCache();
 			return true;
 		}
@@ -842,7 +1133,8 @@ public class PhysicsWorld
 	//   4. serial wake propagation, events and greedy constraint-graph coloring,
 	//   5. color-major constraints, serial warm start, parallel per-color velocity
 	//      iterations, parallel position integration, parallel per-color NGS,
-	//   6. parallel sleep evaluation and the serial cache/render swap.
+	//   6. parallel rest-timer update, serial island sleep and the serial
+	//      cache/render swap.
 	// Every buffer used here is owned and reused, so a steady-state step performs
 	// no heap allocation. Public so lockstep clients and deterministic test
 	// harnesses can drive the world manually; Simulate() wraps it in a wall-clock
@@ -867,8 +1159,9 @@ public class PhysicsWorld
 			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
 
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
+			// Joints with collideConnected == false drop their pair here.
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
-			broadphase.Update(storage);
+			broadphase.Update(storage, joints);
 
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
@@ -885,27 +1178,36 @@ public class PhysicsWorld
 			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);
 
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
-			// manifold list, all in candidate-pair order.
+			// manifold list, all in candidate-pair order. Jointed bodies wake their
+			// partners before the solver runs.
 			MergeSolidManifolds(sliceCount);
+			WakeJointPartners();
 
-			// 5. Deterministic greedy coloring for the per-color solver.
-			constraintGraph.AssignColors(storage, stepManifolds);
+			// 5. Assemble joint rows, build the combined coloring list (all contacts
+			// by pair key, then all active joints by type/index) and run greedy
+			// coloring over both.
+			jointSolver.Assemble(storage, joints, deltaTime);
+			BuildColoringItems();
+			constraintGraph.AssignColors(storage, coloringItems);
 
 			// 6. Build solver constraints color-major and record every color's block
-			// range. One block is one manifold, so its two points always run in the
-			// same worker callback.
+			// range. One block is one manifold or one joint, so its rows always run
+			// in the same worker callback.
 			solver.Begin();
 			colorBlockStarts.Clear();
 			colorBlockStarts.Add(0);
 			int colorCount = constraintGraph.ColorCount;
 			for (int color = 0; color < colorCount; color++)
 			{
-				int manifoldStart = constraintGraph.GetColorStart(color);
-				int manifoldEnd = constraintGraph.GetColorEnd(color);
-				for (int position = manifoldStart; position < manifoldEnd; position++)
+				int itemStart = constraintGraph.GetColorStart(color);
+				int itemEnd = constraintGraph.GetColorEnd(color);
+				for (int position = itemStart; position < itemEnd; position++)
 				{
-					int manifoldIndex = constraintGraph.GetManifoldIndex(position);
-					solver.AddManifold(storage, stepManifolds[manifoldIndex], manifoldIndex, manifoldCache);
+					ConstraintItem item = constraintGraph.GetItem(position);
+					if (item.kind == .Contact)
+						solver.AddManifold(storage, stepManifolds[item.payload], item.payload, manifoldCache);
+					else
+						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload));
 				}
 				colorBlockStarts.Add(solver.BlockCount);
 			}
@@ -943,9 +1245,18 @@ public class PhysicsWorld
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
 
+			// Joint impulses, reaction forces and break events (deterministically
+			// queued for tickCount + 1 so this tick's hash is unaffected).
+			jointEvents.Clear();
+			jointSolver.Publish(storage, joints, deltaTime, jointEvents);
+			EnqueueJointBreaks();
+
 			// Auto-sleep uses the post-solver velocity, so a body resting on a
 			// contact still counts down instead of being kept awake by gravity.
+			// The parallel pass only accumulates rest timers; the serial island
+			// pass is what actually sleeps a connected pile atomically.
 			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
+			SleepIslands();
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
 
 			storage.PublishRenderState();
@@ -1112,7 +1423,257 @@ public class PhysicsWorld
 	private static void UpdateSleepBody(void* rawContext, int32 index)
 	{
 		StepContext* context = (StepContext*)rawContext;
-		context.storage.UpdateSleepState(index, context.deltaTime);
+		context.storage.UpdateSleepTimer(index, context.deltaTime);
+	}
+
+	// One island per connected component of awake dynamic bodies linked by solid
+	// contacts. Static bodies are not members (they cannot sleep), and sleeping
+	// bodies are not members (wake-on-touch already woke anyone an awake body
+	// actually touches). An island sleeps atomically once every member has been
+	// resting for TimeToSleep, which is what stops a settled pile from waking
+	// itself forever.
+	private void SleepIslands()
+	{
+		int count = storage.generations.Count;
+		if (count <= 0)
+			return;
+
+		sleepParents.Resize(count);
+		sleepRootTimers.Resize(count);
+		sleepPinnedRoots.Resize(count);
+		for (int i = 0; i < count; i++)
+		{
+			sleepParents[i] = i;
+			sleepRootTimers[i] = float.MaxValue;
+			sleepPinnedRoots[i] = false;
+		}
+
+		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		{
+			ContactManifold manifold = stepManifolds[manifoldIndex];
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+				continue;
+			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+				continue;
+			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+				continue;
+
+			UnionSleep(indexA, indexB);
+		}
+
+		// Joint edges make a jointed pair one island, so half of it can never
+		// sleep while the other half drifts away.
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			JointMeta meta = joints.metas[jointIndex];
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (!meta.bodyB.IsValid)
+				continue;
+
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				continue;
+			if (!storage.TryGetIndex(meta.bodyB, out indexB))
+				continue;
+			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+				continue;
+
+			UnionSleep(indexA, indexB);
+		}
+
+		for (int i = 0; i < count; i++)
+		{
+			if (!IsAwakeDynamic(i))
+				continue;
+			int root = FindSleepRoot(i);
+			float timer = storage.sleepTimers[i];
+			if (timer < sleepRootTimers[root])
+				sleepRootTimers[root] = timer;
+		}
+
+		// Springs, motors and active limits keep their island awake.
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			JointMeta meta = joints.metas[jointIndex];
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (!meta.flags.HasFlag(.UseSpring) && !meta.flags.HasFlag(.EnableMotor) && !meta.flags.HasFlag(.EnableLimit))
+				continue;
+
+			int index;
+			if (storage.TryGetIndex(meta.bodyA, out index) && IsAwakeDynamic(index))
+				sleepPinnedRoots[FindSleepRoot(index)] = true;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out index) && IsAwakeDynamic(index))
+				sleepPinnedRoots[FindSleepRoot(index)] = true;
+		}
+
+		for (int i = 0; i < count; i++)
+		{
+			if (!IsAwakeDynamic(i))
+				continue;
+			int root = FindSleepRoot(i);
+			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= PhysicsSettings.TimeToSleep)
+				storage.SleepBody(i);
+		}
+	}
+
+	// Union by lowest slot keeps the parent tree deterministic; path compression
+	// keeps the near-linear cost in practice.
+	private void UnionSleep(int indexA, int indexB)
+	{
+		int rootA = FindSleepRoot(indexA);
+		int rootB = FindSleepRoot(indexB);
+		if (rootA == rootB)
+			return;
+		if (rootA < rootB)
+			sleepParents[rootB] = rootA;
+		else
+			sleepParents[rootA] = rootB;
+	}
+
+	private int FindSleepRoot(int index)
+	{
+		int root = index;
+		while (sleepParents[root] != root)
+			root = sleepParents[root];
+
+		int current = index;
+		while (sleepParents[current] != current)
+		{
+			int next = sleepParents[current];
+			sleepParents[current] = root;
+			current = next;
+		}
+		return root;
+	}
+
+	private bool IsAwakeDynamic(int index)
+	{
+		return storage.active[index]
+			&& !storage.flags[index].HasFlag(.IsStatic)
+			&& !storage.flags[index].HasFlag(.IsSleeping);
+	}
+
+	// A jointed body wakes its sleeping partner, iterating to a fixed point so a
+	// whole chain wakes from one end. Bounded by the joint count.
+	private void WakeJointPartners()
+	{
+		if (joints.metas.Count == 0)
+			return;
+
+		bool changed = true;
+		int passes = 0;
+		while (changed && passes <= joints.metas.Count)
+		{
+			changed = false;
+			for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+			{
+				JointMeta meta = joints.metas[jointIndex];
+				if (!meta.active || !meta.flags.HasFlag(.Enabled))
+					continue;
+				if (!meta.bodyB.IsValid)
+					continue;
+
+				int indexA;
+				int indexB;
+				if (!storage.TryGetIndex(meta.bodyA, out indexA))
+					continue;
+				if (!storage.TryGetIndex(meta.bodyB, out indexB))
+					continue;
+
+				if (IsAwakeDynamic(indexA) && storage.IsSleeping(indexB))
+				{
+					storage.WakeBody(indexB);
+					changed = true;
+				}
+				else if (IsAwakeDynamic(indexB) && storage.IsSleeping(indexA))
+				{
+					storage.WakeBody(indexA);
+					changed = true;
+				}
+			}
+			passes++;
+		}
+	}
+
+	// Contacts first (pair-key order), then active joint blocks (type/index
+	// order). This is the deterministic assembly order Section 1.3 requires.
+	private void BuildColoringItems()
+	{
+		coloringItems.Clear();
+
+		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		{
+			ContactManifold manifold = stepManifolds[manifoldIndex];
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+				indexA = -1;
+			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+				indexB = -1;
+
+			ConstraintItem item = .();
+			item.indexA = indexA;
+			item.indexB = indexB;
+			item.payload = manifoldIndex;
+			item.kind = .Contact;
+			coloringItems.Add(item);
+		}
+
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			if (jointSolver.GetRowCount(jointIndex) <= 0)
+				continue;
+
+			JointMeta meta = joints.metas[jointIndex];
+			int indexA;
+			int indexB = -1;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				indexA = -1;
+			if (meta.bodyB.IsValid && !storage.TryGetIndex(meta.bodyB, out indexB))
+				indexB = -1;
+
+			ConstraintItem item = .();
+			item.indexA = indexA;
+			item.indexB = indexB;
+			item.payload = jointIndex;
+			item.kind = .Joint;
+			coloringItems.Add(item);
+		}
+	}
+
+	// Break events were sorted by JointId in the publish phase, so the destroy
+	// commands enter the queue in a deterministic order for tickCount + 1.
+	private void EnqueueJointBreaks()
+	{
+		if (jointEvents.breakEvents.Count == 0)
+			return;
+
+		jointEvents.SortByJointId();
+		for (int i = 0; i < jointEvents.breakEvents.Count; i++)
+		{
+			JointBreakEvent event = jointEvents.breakEvents[i];
+			PhysicsCommand command = PhysicsCommand.DestroyJoint(event.joint, tickCount + 1, commands.NextSequenceId());
+			commands.Enqueue(command);
+		}
+	}
+
+	private void WakeJointBodies(JointId id)
+	{
+		int index;
+		if (!joints.TryGetMeta(id, out index))
+			return;
+
+		JointMeta meta = joints.metas[index];
+		int bodyIndex;
+		if (storage.TryGetIndex(meta.bodyA, out bodyIndex))
+			storage.WakeBody(bodyIndex);
+		if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndex))
+			storage.WakeBody(bodyIndex);
 	}
 
 	private static void SolveVelocityBlockBody(void* rawContext, int32 blockIndex)
@@ -1287,9 +1848,27 @@ public class PhysicsWorld
 		case .WakeBody:
 			storage.WakeBody(command.body);
 		case .DestroyBody:
+			joints.DestroyJointsOfBody(command.body);
 			storage.Destroy(command.body);
 		case .RemoveShape:
 			storage.RemoveShape(command.shape);
+		case .CreateJoint:
+			joints.ApplyCreateJoint(command.joint, command.jointDef);
+		case .DestroyJoint:
+			WakeJointBodies(command.joint);
+			joints.Destroy(command.joint);
+		case .SetJointEnabled:
+			if (command.boolValue)
+				WakeJointBodies(command.joint);
+			joints.SetEnabled(command.joint, command.boolValue);
+		case .SetJointBreakThresholds:
+			joints.SetBreakThresholds(command.joint, command.scalar, command.scalar2);
+		case .SetJointMotor:
+			WakeJointBodies(command.joint);
+		case .SetJointLimits:
+			WakeJointBodies(command.joint);
+		case .WakeJoint:
+			WakeJointBodies(command.joint);
 		default:
 			break;
 		}

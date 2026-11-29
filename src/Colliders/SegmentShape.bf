@@ -1,7 +1,7 @@
 using System;
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // A one-sided line segment between two body-local points. Segments carry no
 // thickness and no mass, so they behave as massless terrain edges; a body made

@@ -1,22 +1,41 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
+using Stampede2D.Bodies;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
-// Deterministic greedy graph coloring of the solid contact manifolds for the
-// per-color parallel velocity and position solvers.
+// One colorable unit: a solid contact manifold or one active joint block. Body
+// slots are already resolved (a world anchor / destroyed body is -1), so the
+// coloring pass never touches handles.
+public enum ConstraintItemKind : uint8
+{
+	Contact = 0,
+	Joint = 1
+}
+
+public struct ConstraintItem
+{
+	public int indexA;      // Body slot, -1 for a world anchor or invalid body
+	public int indexB;
+	public int payload;     // Manifold index (Contact) or joint slot (Joint)
+	public ConstraintItemKind kind;
+}
+
+// Deterministic greedy graph coloring of the combined contact + joint constraint
+// list for the per-color parallel velocity and position solvers.
 //
-// Manifolds are colored in their existing (pair-key) order. Two manifolds that
-// share a mutable body (invMass or invInertia non-zero) never share a color, so
-// every body is written by at most one manifold per color and a color batch can
-// be dispatched across workers without locks. Static bodies are never marked
-// busy, which lets every contact against the same floor or wall land in color 0.
+// Items are colored in their existing deterministic order: every contact
+// manifold in pair-key order, then every active joint in (JointType, jointIndex)
+// order. Two items that share a mutable body (invMass or invInertia non-zero)
+// never share a color, so every body is written by at most one block per color
+// and a color batch can be dispatched across workers without locks. Static
+// bodies are never marked busy, which lets every contact against the same floor
+// or wall land in color 0.
 //
 // The hot path keeps one uint64 "used colors" mask per body slot. A mask only
-// fills all 64 bits after a body has met 64 differently colored manifolds; that
+// fills all 64 bits after a body has met 64 differently colored items; that
 // pathological case falls back to per-color bucket lists of body slots, which
-// stay deterministic because they are filled in the same manifold order.
+// stay deterministic because they are filled in the same item order.
 //
 // All storage is owned and reused: AssignColors() neither allocates in steady
 // state nor lets container iteration order influence the result.
@@ -25,18 +44,18 @@ public class ConstraintGraph
 	// Colors below this capacity are tracked in one bitmask per body.
 	private const int BitColorCapacity = 64;
 
-	// Per body slot: bit c set when a manifold of color c (c < 64) already uses
+	// Per body slot: bit c set when an item of color c (c < 64) already uses
 	// this mutable body.
 	private List<uint64> bodyColorMasks = new .() ~ delete _;
 
-	// Solid manifold indices in color-major order. The manifolds of color c
-	// occupy [colorStarts[c], colorStarts[c + 1]).
-	private List<int> colorManifolds = new .() ~ delete _;
+	// Items in color-major order. The items of color c occupy
+	// [colorStarts[c], colorStarts[c + 1]).
+	private List<ConstraintItem> colorItems = new .() ~ delete _;
 	private List<int> colorStarts = new .() ~ delete _;
 
-	// Scratch used while assigning: the color chosen for each input manifold and
-	// the write cursor of every color during the color-major fill.
-	private List<int> manifoldColors = new .() ~ delete _;
+	// Scratch used while assigning: the color chosen for each input item and the
+	// write cursor of every color during the color-major fill.
+	private List<int> itemColors = new .() ~ delete _;
 	private List<int> colorFill = new .() ~ delete _;
 
 	// Colors >= 64 keep their member body slots here as one flat range per color.
@@ -46,11 +65,11 @@ public class ConstraintGraph
 
 	// Validation scratch, only touched by Validate().
 	private List<int> validationBodyStamps = new .() ~ delete _;
-	private List<int> validationManifoldStamps = new .() ~ delete _;
+	private List<int> validationItemStamps = new .() ~ delete _;
 	private int validationToken = 0;
 
 	public int ColorCount => colorStarts.Count - 1;
-	public int ManifoldCount => colorManifolds.Count;
+	public int ItemCount => colorItems.Count;
 
 	public this()
 	{
@@ -60,14 +79,14 @@ public class ConstraintGraph
 
 	public int GetColorStart(int color) => colorStarts[color];
 	public int GetColorEnd(int color) => colorStarts[color + 1];
-	public int GetManifoldIndex(int position) => colorManifolds[position];
+	public ConstraintItem GetItem(int position) => colorItems[position];
 
-	// Colors the given solid manifolds. Manifold order is the deterministic input
-	// order; scalar fields are read through BodyStorage.TryGetIndex, so stale
-	// handles simply contribute no conflict.
-	public void AssignColors(BodyStorage storage, List<ContactManifold> manifolds)
+	// Colors the given items. Item order is the deterministic input order; body
+	// slots were resolved by the world, so stale handles simply contribute no
+	// conflict.
+	public void AssignColors(BodyStorage storage, List<ConstraintItem> items)
 	{
-		colorManifolds.Clear();
+		colorItems.Clear();
 		colorStarts.Clear();
 		colorFill.Clear();
 		overflowBodies.Clear();
@@ -79,25 +98,21 @@ public class ConstraintGraph
 		for (int i = 0; i < slotCount; i++)
 			bodyColorMasks[i] = 0;
 
-		manifoldColors.Resize(manifolds.Count);
+		itemColors.Resize(items.Count);
 
 		int maxColor = -1;
-		for (int manifoldIndex = 0; manifoldIndex < manifolds.Count; manifoldIndex++)
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
 		{
-			ContactManifold manifold = manifolds[manifoldIndex];
+			ConstraintItem item = items[itemIndex];
 
-			int indexA;
-			int indexB;
-			bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
-			bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
-			bool mutableA = validA && IsMutable(storage, indexA);
-			bool mutableB = validB && IsMutable(storage, indexB);
+			bool mutableA = item.indexA >= 0 && IsMutable(storage, item.indexA);
+			bool mutableB = item.indexB >= 0 && IsMutable(storage, item.indexB);
 
 			uint64 forbidden = 0;
 			if (mutableA)
-				forbidden = forbidden | bodyColorMasks[indexA];
+				forbidden = forbidden | bodyColorMasks[item.indexA];
 			if (mutableB)
-				forbidden = forbidden | bodyColorMasks[indexB];
+				forbidden = forbidden | bodyColorMasks[item.indexB];
 
 			int color;
 			if (forbidden != ~(uint64)0)
@@ -110,17 +125,17 @@ public class ConstraintGraph
 			{
 				// Every color below 64 is taken by one of the two bodies; look in
 				// the overflow buckets instead.
-				color = FindOverflowColor(mutableA, indexA, mutableB, indexB);
+				color = FindOverflowColor(mutableA, item.indexA, mutableB, item.indexB);
 			}
 
-			manifoldColors[manifoldIndex] = color;
+			itemColors[itemIndex] = color;
 			if (color > maxColor)
 				maxColor = color;
 
 			if (mutableA)
-				MarkBodyColor(indexA, color);
+				MarkBodyColor(item.indexA, color);
 			if (mutableB)
-				MarkBodyColor(indexB, color);
+				MarkBodyColor(item.indexB, color);
 		}
 
 		// Colors are assigned from the lowest free index up, so the used colors are
@@ -130,8 +145,8 @@ public class ConstraintGraph
 		colorFill.Resize(colorCount);
 		for (int color = 0; color < colorCount; color++)
 			colorFill[color] = 0;
-		for (int manifoldIndex = 0; manifoldIndex < manifolds.Count; manifoldIndex++)
-			colorFill[manifoldColors[manifoldIndex]]++;
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
+			colorFill[itemColors[itemIndex]]++;
 
 		int total = 0;
 		for (int color = 0; color < colorCount; color++)
@@ -141,31 +156,43 @@ public class ConstraintGraph
 		}
 		colorStarts[colorCount] = total;
 
-		colorManifolds.Resize(total);
+		colorItems.Resize(total);
 		for (int color = 0; color < colorCount; color++)
 			colorFill[color] = 0;
-		for (int manifoldIndex = 0; manifoldIndex < manifolds.Count; manifoldIndex++)
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
 		{
-			int color = manifoldColors[manifoldIndex];
-			colorManifolds[colorStarts[color] + colorFill[color]] = manifoldIndex;
+			int color = itemColors[itemIndex];
+			colorItems[colorStarts[color] + colorFill[color]] = items[itemIndex];
 			colorFill[color]++;
 		}
 	}
 
-	// Verifies the coloring invariant for a test: every manifold appears exactly
-	// once and no mutable body appears twice within one color batch.
-	public bool Validate(BodyStorage storage, List<ContactManifold> manifolds)
+	// Verifies the coloring invariant for a test: every item appears exactly once
+	// and no mutable body appears twice within one color batch.
+	public bool Validate(BodyStorage storage, List<ConstraintItem> items)
 	{
-		if (manifoldColors.Count != manifolds.Count)
+		if (itemColors.Count != items.Count)
 			return false;
-		if (ManifoldCount != manifolds.Count)
+		if (ItemCount != items.Count)
 			return false;
 
 		int slotCount = storage.generations.Count;
 		validationBodyStamps.Resize(slotCount);
-		validationManifoldStamps.Resize(manifolds.Count);
 
-		int manifoldToken = NextValidationToken();
+		// Contact payloads are manifold indices and joint payloads are joint
+		// slots; (kind, payload) uniquely identifies one input item. Size the
+		// stamp array to the highest key instead of the item count because joint
+		// slots may have holes from free-list reuse.
+		int maxKey = 0;
+		for (int i = 0; i < items.Count; i++)
+		{
+			int key = ItemKey(items[i]);
+			if (key > maxKey)
+				maxKey = key;
+		}
+		validationItemStamps.Resize(maxKey + 1);
+
+		int itemToken = NextValidationToken();
 		for (int color = 0; color < ColorCount; color++)
 		{
 			// A fresh stamp token per color: bodies may legitimately appear in
@@ -175,31 +202,24 @@ public class ConstraintGraph
 			int end = GetColorEnd(color);
 			for (int position = start; position < end; position++)
 			{
-				int manifoldIndex = colorManifolds[position];
-				if (manifoldIndex < 0 || manifoldIndex >= manifolds.Count)
+				ConstraintItem item = colorItems[position];
+				int key = ItemKey(item);
+				if (validationItemStamps[key] == itemToken)
 					return false;
-				if (validationManifoldStamps[manifoldIndex] == manifoldToken)
-					return false;
-				validationManifoldStamps[manifoldIndex] = manifoldToken;
+				validationItemStamps[key] = itemToken;
 
-				ContactManifold manifold = manifolds[manifoldIndex];
-				int indexA;
-				int indexB;
-				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
-				bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
-
-				if (validA && IsMutable(storage, indexA))
+				if (item.indexA >= 0 && IsMutable(storage, item.indexA))
 				{
-					if (validationBodyStamps[indexA] == bodyToken)
+					if (validationBodyStamps[item.indexA] == bodyToken)
 						return false;
-					validationBodyStamps[indexA] = bodyToken;
+					validationBodyStamps[item.indexA] = bodyToken;
 				}
 
-				if (validB && IsMutable(storage, indexB))
+				if (item.indexB >= 0 && IsMutable(storage, item.indexB))
 				{
-					if (validationBodyStamps[indexB] == bodyToken)
+					if (validationBodyStamps[item.indexB] == bodyToken)
 						return false;
-					validationBodyStamps[indexB] = bodyToken;
+					validationBodyStamps[item.indexB] = bodyToken;
 				}
 			}
 		}
@@ -216,8 +236,8 @@ public class ConstraintGraph
 		{
 			for (int i = 0; i < validationBodyStamps.Count; i++)
 				validationBodyStamps[i] = 0;
-			for (int i = 0; i < validationManifoldStamps.Count; i++)
-				validationManifoldStamps[i] = 0;
+			for (int i = 0; i < validationItemStamps.Count; i++)
+				validationItemStamps[i] = 0;
 			validationToken = 1;
 		}
 		return validationToken;
@@ -225,14 +245,21 @@ public class ConstraintGraph
 
 	public int GetBufferCapacity()
 	{
-		return bodyColorMasks.Capacity + colorManifolds.Capacity + colorStarts.Capacity
-			+ manifoldColors.Capacity + colorFill.Capacity
+		return bodyColorMasks.Capacity + colorItems.Capacity + colorStarts.Capacity
+			+ itemColors.Capacity + colorFill.Capacity
 			+ overflowBodies.Capacity + overflowStarts.Capacity + overflowCounts.Capacity
-			+ validationBodyStamps.Capacity + validationManifoldStamps.Capacity;
+			+ validationBodyStamps.Capacity + validationItemStamps.Capacity;
+	}
+
+	private static int ItemKey(ConstraintItem item)
+	{
+		return (int)item.kind * 1000003 + item.payload;
 	}
 
 	private static bool IsMutable(BodyStorage storage, int index)
 	{
+		if (index < 0 || index >= storage.invMasses.Count)
+			return false;
 		return storage.invMasses[index] != 0.0f || storage.invInertias[index] != 0.0f;
 	}
 

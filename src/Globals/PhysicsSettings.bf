@@ -1,4 +1,4 @@
-namespace _2DPhysics.Globals;
+namespace Stampede2D.Globals;
 
 public class PhysicsSettings
 {
@@ -13,6 +13,11 @@ public class PhysicsSettings
 	// Collision stabilization (meters).
 	public const float LinearSlop = 0.005f;
 	public const float BroadphaseMargin = 0.05f;
+
+	// Joint stabilization: the length error a rigid distance joint may keep, and
+	// the angular equivalent for limit rows added by later joint types.
+	public const float JointLinearSlop = 0.005f;
+	public const float JointAngularSlop = 0.01f;
 
 	// Sleeping thresholds.
 	public const float TimeToSleep = 0.5f;

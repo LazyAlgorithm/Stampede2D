@@ -1,10 +1,11 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Collision;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Collision;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Serialization;
+namespace Stampede2D.Serialization;
 
 // Binary snapshot of every piece of state a rollback needs: the per-slot
 // BodyStorage arrays (including previous transforms, force accumulators and rest
@@ -18,9 +19,9 @@ namespace _2DPhysics.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 4;
+	public const uint32 FormatVersion = 5;
 
-	public static void Save(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
 		Writer writer = .(buffer);
 		writer.WriteU32(Magic);
@@ -61,6 +62,7 @@ public static class PhysicsSnapshot
 		}
 
 		writer.WriteI32List(storage.freeSlots);
+		writer.WriteI32List(storage.firstJointIndices);
 
 		writer.WriteI32(shapes.circles.Count);
 		for (int i = 0; i < shapes.circles.Count; i++)
@@ -165,6 +167,48 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
+		// Joint section (v5): metadata, the Distance typed pool (including the
+		// accumulated warm-start impulses) and both free lists.
+		writer.WriteI32(joints.metas.Count);
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			var meta = ref joints.metas[i];
+			writer.WriteU8((uint8)meta.type);
+			writer.WriteU32(meta.bodyA.index);
+			writer.WriteU32(meta.bodyA.generation);
+			writer.WriteU32(meta.bodyB.index);
+			writer.WriteU32(meta.bodyB.generation);
+			writer.WriteI32(meta.poolIndex);
+			writer.WriteI32(meta.nextJointIndexA);
+			writer.WriteI32(meta.nextJointIndexB);
+			writer.WriteU32(meta.generation);
+			writer.WriteBool(meta.active);
+			writer.WriteU32((uint32)(uint16)meta.flags);
+			writer.WriteFloat(meta.breakForce);
+			writer.WriteFloat(meta.breakTorque);
+			writer.WriteFloat(meta.reactionForce);
+			writer.WriteFloat(meta.reactionTorque);
+		}
+
+		writer.WriteI32(joints.distanceJoints.Count);
+		for (int i = 0; i < joints.distanceJoints.Count; i++)
+		{
+			var joint = ref joints.distanceJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.minLength);
+			writer.WriteFloat(joint.maxLength);
+			writer.WriteFloat(joint.restLength);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		writer.WriteI32List(joints.freeMetas);
+		writer.WriteI32List(joints.freeDistanceJoints);
+
 		writer.WriteI32(warmStart.Count);
 		for (int i = 0; i < warmStart.Count; i++)
 		{
@@ -177,7 +221,7 @@ public static class PhysicsSnapshot
 		}
 	}
 
-	public static bool Restore(BodyStorage storage, ShapeStorage shapes, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
 		tickCount = 0;
 
@@ -302,6 +346,8 @@ public static class PhysicsSnapshot
 		}
 
 		if (!ReadI32List(ref reader, storage.freeSlots))
+			return false;
+		if (!ReadI32List(ref reader, storage.firstJointIndices))
 			return false;
 
 		int circleCount;
@@ -575,6 +621,132 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, shapes.freeChainStarts))
 			return false;
 		if (!ReadI32List(ref reader, shapes.freeChainCounts))
+			return false;
+
+		int jointMetaCount;
+		if (!reader.ReadI32(out jointMetaCount) || jointMetaCount < 0)
+			return false;
+		joints.metas.Resize(jointMetaCount);
+		for (int i = 0; i < jointMetaCount; i++)
+		{
+			uint8 type;
+			uint32 bodyAIndex;
+			uint32 bodyAGeneration;
+			uint32 bodyBIndex;
+			uint32 bodyBGeneration;
+			int poolIndex;
+			int nextJointIndexA;
+			int nextJointIndexB;
+			uint32 generation;
+			bool active;
+			uint32 flags;
+			float breakForce;
+			float breakTorque;
+			float reactionForce;
+			float reactionTorque;
+
+			if (!reader.ReadU8(out type))
+				return false;
+			if (!reader.ReadU32(out bodyAIndex))
+				return false;
+			if (!reader.ReadU32(out bodyAGeneration))
+				return false;
+			if (!reader.ReadU32(out bodyBIndex))
+				return false;
+			if (!reader.ReadU32(out bodyBGeneration))
+				return false;
+			if (!reader.ReadI32(out poolIndex))
+				return false;
+			if (!reader.ReadI32(out nextJointIndexA))
+				return false;
+			if (!reader.ReadI32(out nextJointIndexB))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadBool(out active))
+				return false;
+			if (!reader.ReadU32(out flags))
+				return false;
+			if (!reader.ReadFloat(out breakForce))
+				return false;
+			if (!reader.ReadFloat(out breakTorque))
+				return false;
+			if (!reader.ReadFloat(out reactionForce))
+				return false;
+			if (!reader.ReadFloat(out reactionTorque))
+				return false;
+
+			var meta = ref joints.metas[i];
+			meta.type = (JointType)type;
+			meta.bodyA = .(bodyAIndex, bodyAGeneration);
+			meta.bodyB = .(bodyBIndex, bodyBGeneration);
+			meta.poolIndex = poolIndex;
+			meta.nextJointIndexA = nextJointIndexA;
+			meta.nextJointIndexB = nextJointIndexB;
+			meta.generation = generation;
+			meta.active = active;
+			meta.flags = (JointFlags)(uint16)flags;
+			meta.breakForce = breakForce;
+			meta.breakTorque = breakTorque;
+			meta.reactionForce = reactionForce;
+			meta.reactionTorque = reactionTorque;
+		}
+
+		int distanceCount;
+		if (!reader.ReadI32(out distanceCount) || distanceCount < 0)
+			return false;
+		joints.distanceJoints.Resize(distanceCount);
+		for (int i = 0; i < distanceCount; i++)
+		{
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			float minLength;
+			float maxLength;
+			float restLength;
+			float frequency;
+			float dampingRatio;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out minLength))
+				return false;
+			if (!reader.ReadFloat(out maxLength))
+				return false;
+			if (!reader.ReadFloat(out restLength))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			DistanceJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.minLength = minLength;
+			joint.maxLength = maxLength;
+			joint.restLength = restLength;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.distanceJoints[i] = joint;
+		}
+
+		if (!ReadI32List(ref reader, joints.freeMetas))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
 			return false;
 
 		int warmStartCount;

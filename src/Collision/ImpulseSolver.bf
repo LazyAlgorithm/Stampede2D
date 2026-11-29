@@ -1,10 +1,11 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
 // One contact point prepared for the sequential impulse velocity solve and the
 // non-linear Gauss-Seidel position solve. Effective masses and the contact
@@ -33,14 +34,46 @@ public struct ContactConstraint
 	public float restitutionBias;    // Target separation velocity from restitution
 }
 
-// The constraints produced by one manifold. The two points of a manifold share
-// the same body pair, so they form the smallest unit the parallel solver may
-// hand to one worker: splitting them across threads would make the touch
-// ordering depend on scheduling.
+// Which row array a block addresses. Contact blocks index ContactConstraint
+// entries (one normal + one friction constraint per point, fused exactly as the
+// pre-joint solver did); joint blocks index the JointSolver's shared
+// ConstraintRow array.
+public enum ConstraintBlockKind : uint8
+{
+	Contact = 0,
+	Joint = 1
+}
+
+// The unified block unit shared by contacts and joints. A block is the smallest
+// unit the parallel solver may hand to one worker: the two points of a manifold,
+// or every row of one joint, share a body pair and must stay on one thread. The
+// world fills this list color-major and dispatches one color range at a time.
 public struct ConstraintBlock
 {
 	public int start;
 	public int count;
+	public ConstraintBlockKind kind;
+}
+
+// Shared row representation for joint constraints: a 2D linear Jacobian plus an
+// angular Jacobian per body, an effective mass, bias/gamma softness, and an
+// accumulated-impulse clamp. Contacts keep their specialized fused normal +
+// friction form, which is mathematically the same row model but preserves the
+// exact arithmetic (and therefore the warm-start behavior) of P3b.
+public struct ConstraintRow
+{
+	public int indexA;                  // Body slot, -1 for a world anchor
+	public int indexB;
+	public nVector2 linearA;            // Jacobian linear part for body A
+	public nVector2 linearB;
+	public float angularA;              // Jacobian angular part for body A
+	public float angularB;
+	public float effectiveMass;
+	public float bias;                  // Velocity bias (spring / softness)
+	public float gamma;                 // Soft-constraint gamma (0 for rigid rows)
+	public float lowerImpulse;          // Accumulated-impulse clamp
+	public float upperImpulse;
+	public float accumulatedImpulse;    // Warm-started total impulse
 }
 
 // Warm-started sequential impulse solver. The world builds constraints once per
@@ -67,6 +100,10 @@ public class ImpulseSolver
 	// Constraint ranges produced by each manifold that added at least one
 	// constraint. Blocks are the unit of per-color parallel dispatch.
 	private List<ConstraintBlock> blocks = new .() ~ delete _;
+
+	// Non-owning reference to the joint row storage. Set once by PhysicsWorld;
+	// joint blocks in "blocks" index this solver's ConstraintRow array.
+	public JointSolver jointSolver;
 
 	// Diagnostics: constraints built this tick, and how many of them found their
 	// cached impulse from the previous tick.
@@ -175,8 +212,24 @@ public class ImpulseSolver
 			ConstraintBlock block = .();
 			block.start = blockStart;
 			block.count = constraints.Count - blockStart;
+			block.kind = .Contact;
 			blocks.Add(block);
 		}
+	}
+
+	// Appends one joint block covering [rowStart, rowStart + rowCount) in the
+	// JointSolver's rows. Joint rows are assembled before the color-major block
+	// build, so this only records the range in solve order.
+	public void AddJointBlock(int rowStart, int rowCount)
+	{
+		if (rowCount <= 0)
+			return;
+
+		ConstraintBlock block = .();
+		block.start = rowStart;
+		block.count = rowCount;
+		block.kind = .Joint;
+		blocks.Add(block);
 	}
 
 	// Matches a fresh contact point against the manifold cached last tick. Feature
@@ -215,6 +268,9 @@ public class ImpulseSolver
 				+ constraint.tangent * constraint.tangentImpulse;
 			ApplyImpulse(storage, constraint, impulse);
 		}
+
+		if (jointSolver != null)
+			jointSolver.WarmStart(storage);
 	}
 
 	public void SolveVelocities(BodyStorage storage)
@@ -233,6 +289,13 @@ public class ImpulseSolver
 	public void SolveVelocityBlockAt(BodyStorage storage, int blockIndex)
 	{
 		ConstraintBlock block = blocks[blockIndex];
+		if (block.kind == .Joint)
+		{
+			if (jointSolver != null)
+				jointSolver.SolveVelocityRows(storage, block.start, block.count);
+			return;
+		}
+
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
 			SolveVelocity(storage, ref constraints[i]);
@@ -281,6 +344,13 @@ public class ImpulseSolver
 	public void SolvePositionBlockAt(BodyStorage storage, int blockIndex)
 	{
 		ConstraintBlock block = blocks[blockIndex];
+		if (block.kind == .Joint)
+		{
+			if (jointSolver != null)
+				jointSolver.SolvePositionRows(storage, block.start, block.count);
+			return;
+		}
+
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
 			SolvePosition(storage, ref constraints[i]);

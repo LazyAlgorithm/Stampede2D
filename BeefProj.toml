@@ -1,6 +1,6 @@
 FileVersion = 1
 
 [Project]
-Name = "2DPhysics"
+Name = "Stampede2D"
 TargetType = "BeefLib"
-StartupObject = "_2DPhysics.Program"
+StartupObject = "Stampede2D.Program"

@@ -1,11 +1,12 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Collision;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Collision;
+using Stampede2D.Globals;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Serialization;
+namespace Stampede2D.Serialization;
 
 // Deterministic FNV-1a state hash. Bodies are visited in slot index order and
 // inactive slots contribute a single marker, so the hash depends only on the
@@ -14,12 +15,63 @@ namespace _2DPhysics.Serialization;
 // +0.0f), which makes two bit-identical simulations hash identically.
 public static class StateHasher
 {
-	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart)
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart)
 	{
 		uint64 hash = ComputeBodies(storage, tickCount);
 		HashShapes(ref hash, shapes);
+		HashJoints(ref hash, joints);
 		HashWarmStart(ref hash, warmStart);
 		return hash;
+	}
+
+	// Joint configuration, accumulated warm-start impulses and reaction state are
+	// rollback state: two worlds with different joint impulses diverge next tick.
+	private static void HashJoints(ref uint64 hash, JointStorage joints)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.metas.Count);
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			var meta = ref joints.metas[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.type);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyA.index);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyA.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyB.index);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyB.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextJointIndexA);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextJointIndexB);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)(uint16)meta.flags);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.breakForce);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.breakTorque);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.reactionForce);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.reactionTorque);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.distanceJoints.Count);
+		for (int i = 0; i < joints.distanceJoints.Count; i++)
+		{
+			var joint = ref joints.distanceJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.minLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.restLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMetas.Count);
+		for (int i = 0; i < joints.freeMetas.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMetas[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeDistanceJoints.Count);
+		for (int i = 0; i < joints.freeDistanceJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeDistanceJoints[i]);
 	}
 
 	// The cached contact impulses decide next tick's trajectory, so a state hash
@@ -82,6 +134,7 @@ public static class StateHasher
 			hash = HashVector(hash, storage.forces[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.torques[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.sleepTimers[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.firstJointIndices[i]);
 		}
 
 		return hash;

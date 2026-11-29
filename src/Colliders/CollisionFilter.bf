@@ -1,4 +1,4 @@
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // Box2D-style filtering: a pair collides when each side's category is present in
 // the other side's mask. A non-zero groupIndex overrides the mask test and only

@@ -1,4 +1,4 @@
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 public struct AABB
 {

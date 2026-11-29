@@ -1,8 +1,8 @@
 using System;
-using _2DPhysics;
-using _2DPhysics.Bodies;
-using _2DPhysics.Collision;
-using _2DPhysics.Colliders;
+using Stampede2D;
+using Stampede2D.Bodies;
+using Stampede2D.Collision;
+using Stampede2D.Colliders;
 
 namespace Example;
 

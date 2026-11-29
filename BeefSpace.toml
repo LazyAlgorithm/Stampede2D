@@ -4,7 +4,7 @@ FileVersion = 1
 StartupProject = "Example"
 
 [Projects]
-"2DPhysics" = {Path = "."}
+"Stampede2D" = {Path = "."}
 raylib-beef = {Path = "../../raylib-beef/raylib-beef"}
 Example = {Path = "Example"}
 

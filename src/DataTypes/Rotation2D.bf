@@ -1,6 +1,6 @@
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics;
+namespace Stampede2D;
 
 // Cached cosine/sine pair. Bodies compute this once per step so narrowphase and
 // the solver can transform points without repeated deterministic trig calls.

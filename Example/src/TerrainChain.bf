@@ -1,8 +1,8 @@
 using System;
 using System.Collections;
 using RaylibBeef;
-using _2DPhysics;
-using _2DPhysics.Bodies;
+using Stampede2D;
+using Stampede2D.Bodies;
 
 namespace Example;
 

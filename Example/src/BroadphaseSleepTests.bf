@@ -1,10 +1,10 @@
 using System;
 using System.Collections;
-using _2DPhysics;
-using _2DPhysics.Bodies;
-using _2DPhysics.Collision;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D;
+using Stampede2D.Bodies;
+using Stampede2D.Collision;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
 
 namespace Example;
 
@@ -29,6 +29,7 @@ public static class BroadphaseSleepTests
 		TestSapMatchesBruteForce();
 		TestSleepAfterThreshold();
 		TestRestingContactSleeps();
+		TestStackSleepsAsIsland();
 		TestMovingBodyStaysAwake();
 		TestWakeOnImpact();
 		TestWakeOnCommand();
@@ -166,6 +167,48 @@ public static class BroadphaseSleepTests
 		Check(!world.IsBodySleeping(ball.id), "an impulse wakes the resting ball");
 		world.Step(PhysicsSettings.DeltaTime);
 		Check(ball.velocity.x > 0.5f, "the woken ball moves horizontally");
+	}
+
+	// A settled pile is one sleep island: every body must go to sleep on the same
+	// tick and stay asleep, instead of wake-on-touch re-waking neighbours that
+	// fell asleep a tick earlier.
+	private static void TestStackSleepsAsIsland()
+	{
+		PhysicsWorld world = scope .();
+		world.useWorldBounds = false;
+
+		Rigidbody floor = world.AddBody(.(0.0f, -3.0f), 1.0f, true, 0.0f);
+		floor.SetBoxShape(20.0f, 1.0f, 0.0f, 0.8f);
+
+		List<Rigidbody> stack = scope .();
+		for (int i = 0; i < 5; i++)
+		{
+			Rigidbody boxBody = world.AddBody(.(0.0f, -2.0f + i * 1.0f), 1.0f, false, 1.0f);
+			boxBody.SetBoxShape(1.0f, 1.0f, 0.0f, 0.8f);
+			stack.Add(boxBody);
+		}
+
+		for (int i = 0; i < 300; i++)
+			world.Step(PhysicsSettings.DeltaTime);
+
+		int sleeping = 0;
+		for (int i = 0; i < stack.Count; i++)
+		{
+			if (world.IsBodySleeping(stack[i].id))
+				sleeping++;
+		}
+		Check(sleeping == stack.Count, scope $"all five settled boxes sleep together ({sleeping}/{stack.Count})");
+
+		for (int i = 0; i < 180; i++)
+			world.Step(PhysicsSettings.DeltaTime);
+
+		sleeping = 0;
+		for (int i = 0; i < stack.Count; i++)
+		{
+			if (world.IsBodySleeping(stack[i].id))
+				sleeping++;
+		}
+		Check(sleeping == stack.Count, scope $"the settled stack stays asleep ({sleeping}/{stack.Count})");
 	}
 
 	private static void TestMovingBodyStaysAwake()

@@ -1,7 +1,8 @@
 using System;
-using _2DPhysics.Colliders;
+using Stampede2D.Colliders;
+using Stampede2D.Joints;
 
-namespace _2DPhysics.Bodies;
+namespace Stampede2D.Bodies;
 
 // Lightweight engine-style handle to a body. It stores no simulation state; all
 // data lives in the PhysicsWorld SoA storage and is reached through BodyId.
@@ -258,6 +259,36 @@ public struct Rigidbody
 	public bool RemoveShape(ShapeId shapeId)
 	{
 		return world != null && world.RemoveShape(shapeId);
+	}
+
+	// Distance joint from this body to another body, anchored at two world points.
+	public JointId AddDistanceJoint(Rigidbody other, nVector2 worldAnchorA, nVector2 worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDistanceJoint(id, other.id, worldAnchorA, worldAnchorB, length, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Distance joint from this body's center to a fixed world point.
+	public JointId AddDistanceJointToWorld(nVector2 worldAnchor, float length = -1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDistanceJoint(id, worldAnchor, length, collideConnected);
+		return JointId.Invalid;
+	}
+
+	public JointId AddSpringJoint(Rigidbody other, nVector2 worldAnchorA, nVector2 worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSpringJoint(id, other.id, worldAnchorA, worldAnchorB, restLength, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	public JointId AddSpringJointToWorld(nVector2 worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSpringJoint(id, worldAnchor, restLength, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
 	}
 
 	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)

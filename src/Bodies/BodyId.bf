@@ -1,4 +1,4 @@
-namespace _2DPhysics.Bodies;
+namespace Stampede2D.Bodies;
 
 // Lightweight handle into the SoA body storage. The generation invalidates
 // handles to slots that have since been destroyed and reused.

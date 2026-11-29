@@ -1,9 +1,9 @@
 using System;
 using RaylibBeef;
-using _2DPhysics;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Collision;
+using Stampede2D;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Collision;
 
 namespace Example;
 

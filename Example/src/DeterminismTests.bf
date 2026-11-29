@@ -1,9 +1,9 @@
 using System;
 using System.Collections;
 using System.Diagnostics;
-using _2DPhysics;
-using _2DPhysics.Bodies;
-using _2DPhysics.Globals;
+using Stampede2D;
+using Stampede2D.Bodies;
+using Stampede2D.Globals;
 
 namespace Example;
 
@@ -208,7 +208,26 @@ public static class DeterminismTests
 		int ticksPerSecond = (int)(StressTicks * 1000.0 / elapsedMs);
 		int sleepingCount = world.GetSleepingBodyCount();
 
+		float maxSpeed = 0.0f;
+		float maxAngular = 0.0f;
+		float minSleepTimer = float.MaxValue;
+		float maxSleepTimer = 0.0f;
+		for (int i = 0; i < bodies.Count; i++)
+		{
+			if (world.IsBodySleeping(bodies[i].id))
+				continue;
+			maxSpeed = Math.Max(maxSpeed, bodies[i].velocity.Length);
+			maxAngular = Math.Max(maxAngular, Math.Abs(bodies[i].angularVelocity));
+			float sleepTimer;
+			if (world.TryGetSleepTimer(bodies[i].id, out sleepTimer))
+			{
+				minSleepTimer = Math.Min(minSleepTimer, sleepTimer);
+				maxSleepTimer = Math.Max(maxSleepTimer, sleepTimer);
+			}
+		}
+
 		Console.WriteLine(scope $"stress: {StressBodyCount} mixed bodies, chain terrain + 3 segment ramps, {StressTicks} ticks in {(int)elapsedMs} ms ({ticksPerSecond} ticks/s, {world.WorkerCount} workers)");
+		Console.WriteLine(scope $"stress sleep: {sleepingCount}/{StressBodyCount} asleep, awake max speed {maxSpeed}, max angular {maxAngular}, sleep timer range [{minSleepTimer}, {maxSleepTimer}]");
 
 		Check(finiteChecks > 0 && finite, "all stress bodies stay finite for 1,800 ticks");
 		Check(lowestY > 4.5f, scope $"no stress body escapes the terrain (lowest y {lowestY})");

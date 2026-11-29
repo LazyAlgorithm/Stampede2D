@@ -3,7 +3,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Threading;
 
-namespace _2DPhysics.Threading;
+namespace Stampede2D.Threading;
 
 // Body for one element of a dispatched range. A function pointer (not a
 // delegate) keeps dispatch allocation-free: the caller passes whatever state it

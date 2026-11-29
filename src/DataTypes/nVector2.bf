@@ -1,7 +1,7 @@
 using System;
-using _2DPhysics.Globals;
+using Stampede2D.Globals;
 
-namespace _2DPhysics;
+namespace Stampede2D;
 
 public struct nVector2
 {

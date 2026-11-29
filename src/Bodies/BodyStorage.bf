@@ -1,9 +1,9 @@
 using System;
 using System.Collections;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Bodies;
+namespace Stampede2D.Bodies;
 
 public enum BodyFlags : uint8
 {
@@ -57,6 +57,11 @@ public class BodyStorage
 	public List<uint32> generations = new .() ~ delete _;
 	public List<bool> active = new .() ~ delete _;
 
+	// Head of the per-body intrusive joint list maintained by JointStorage
+	// (-1 when the body has no joints). JointStorage walks this list for
+	// collideConnected broadphase rejection and for sleep-island joint edges.
+	public List<int> firstJointIndices = new .() ~ delete _;
+
 	// Interpolation snapshots: backBuffer is the previous step, frontBuffer is the current step.
 	public List<BodyTransform> frontBuffer = new .() ~ delete _;
 	public List<BodyTransform> backBuffer = new .() ~ delete _;
@@ -97,6 +102,7 @@ public class BodyStorage
 		if (freezeRotation)
 			flags[index] = flags[index] | BodyFlags.FreezeRotation;
 		colliderTypes[index] = .None;
+		firstJointIndices[index] = -1;
 		frontBuffer[index] = .(position, 0.0f);
 		backBuffer[index] = .(position, 0.0f);
 
@@ -112,6 +118,7 @@ public class BodyStorage
 
 		shapes.RemoveShapesOfBody(index);
 		colliderTypes[index] = .None;
+		firstJointIndices[index] = -1;
 		active[index] = false;
 		generations[index]++;
 		if (generations[index] == 0)
@@ -578,11 +585,13 @@ public class BodyStorage
 		return true;
 	}
 
-	// Accumulates rest time for one body and puts it to sleep once it has stayed
-	// below the linear/angular sleep tolerances for PhysicsSettings.TimeToSleep.
+	// Accumulates rest time for one body. Island-level sleep in
+	// PhysicsWorld.SleepIslands() is the only place that calls SleepBody, so an
+	// entire contact island transitions at the same tick instead of one body
+	// sleeping early and being re-woken by its still-awake neighbours.
 	// Evaluated after the solver so the final velocity of the tick decides, not
 	// the pre-collision integrated velocity.
-	public void UpdateSleepState(int index, float deltaTime)
+	public void UpdateSleepTimer(int index, float deltaTime)
 	{
 		if (index < 0 || index >= generations.Count || !active[index])
 			return;
@@ -600,8 +609,6 @@ public class BodyStorage
 		}
 
 		sleepTimers[index] += deltaTime;
-		if (sleepTimers[index] >= PhysicsSettings.TimeToSleep)
-			SleepBody(index);
 	}
 
 	public void ResetSleepTimer(int index)
@@ -965,6 +972,7 @@ public class BodyStorage
 		colliderTypes.Resize(count);
 		generations.Resize(count);
 		active.Resize(count);
+		firstJointIndices.Resize(count);
 		frontBuffer.Resize(count);
 		backBuffer.Resize(count);
 		shapes.EnsureBodyCapacity(count);
@@ -1011,6 +1019,7 @@ public class BodyStorage
 			colliderTypes.Add(.None);
 			generations.Add(0);
 			active.Add(false);
+			firstJointIndices.Add(-1);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
 			backBuffer.Add(BodyTransform(.Zero, 0.0f));
 		}

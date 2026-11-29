@@ -1,9 +1,9 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Colliders;
+namespace Stampede2D.Colliders;
 
 // Per-shape metadata shared by every typed pool. Shapes of one body form an
 // intrusive singly linked list (firstShapeIndices[bodyIndex] -> nextShapeIndex)

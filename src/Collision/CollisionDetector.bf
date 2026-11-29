@@ -1,10 +1,10 @@
 using System;
 using System.Collections;
-using _2DPhysics.Bodies;
-using _2DPhysics.Colliders;
-using _2DPhysics.Globals;
+using Stampede2D.Bodies;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
 
-namespace _2DPhysics.Collision;
+namespace Stampede2D.Collision;
 
 // Narrowphase for every solid collider primitive. Every pair is dispatched in a
 // canonical order (typeA <= typeB, then body index) and the result is mirrored
@@ -20,6 +20,14 @@ public static class CollisionDetector
 {
 	private const float Epsilon = 0.00001f;
 	private const float ParallelTolerance = 0.0001f;
+
+	// Capsules need a wider parallelism margin than exact geometry. Two capsule
+	// sides that are within a couple of degrees are a line contact in practice,
+	// and emitting both endpoints stops them rocking forever between the 2-point
+	// parallel branch and the 1-point closest-feature branch (which otherwise
+	// keeps settled capsule piles permanently above the sleep tolerance).
+	private const float CapsuleSideTolerance = 0.05f;
+	private const float CapsuleFaceTolerance = 0.05f;
 	private const float NormalTieTolerance = 0.00001f;
 	private const float GhostTolerance = 0.0001f;
 
@@ -836,7 +844,7 @@ public static class CollisionDetector
 		{
 			nVector2 faceTangent = bestOutward.Perp;
 			float alignment = Math.Abs(nVector2.Dot(segmentAxis, faceTangent));
-			if (alignment > 1.0f - ParallelTolerance)
+			if (alignment > 0.99875f) // cos(2.87 deg), the CapsuleFaceTolerance angle
 			{
 				nVector2 faceCenter = obb.center + bestOutward * obb.ProjectRadius(bestOutward);
 				float faceHalfWidth = obb.ProjectRadius(faceTangent);
@@ -936,7 +944,7 @@ public static class CollisionDetector
 		{
 			nVector2 directionA = segmentA / lengthA;
 			nVector2 directionB = segmentB / lengthB;
-			if (Math.Abs(nVector2.Cross(directionA, directionB)) < ParallelTolerance)
+			if (Math.Abs(nVector2.Cross(directionA, directionB)) < CapsuleSideTolerance)
 			{
 				nVector2 normal = directionA.Perp;
 				nVector2 centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
@@ -1342,7 +1350,7 @@ public static class CollisionDetector
 		{
 			nVector2 coreDirection = coreAxis / coreLength;
 			nVector2 edgeDirection = edgeAxis / edgeLength;
-			if (Math.Abs(nVector2.Cross(coreDirection, edgeDirection)) < ParallelTolerance)
+			if (Math.Abs(nVector2.Cross(coreDirection, edgeDirection)) < CapsuleFaceTolerance)
 			{
 				nVector2 tangent = normal.Perp;
 				float minCoordinate = Math.Min(nVector2.Dot(edgeStart, tangent), nVector2.Dot(edgeEnd, tangent));
@@ -1496,7 +1504,7 @@ public static class CollisionDetector
 		if (coreLength > Epsilon)
 		{
 			nVector2 coreDirection = coreAxis / coreLength;
-			if (Math.Abs(nVector2.Cross(coreDirection, direction)) < ParallelTolerance)
+			if (Math.Abs(nVector2.Cross(coreDirection, direction)) < CapsuleFaceTolerance)
 			{
 				nVector2 tangent = normal.Perp;
 				float minCoordinate = Math.Min(nVector2.Dot(segment.p1, tangent), nVector2.Dot(segment.p2, tangent));
