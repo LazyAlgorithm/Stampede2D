@@ -31,11 +31,15 @@ class Program
 
 			if (args[argIndex] == "--test-solver-stack")
 				return SolverStackTests.Run();
+
+			if (args[argIndex] == "--test-jobsystem")
+				return JobSystemTests.Run();
 		}
 
 		const int32 screenWidth = 800;
 		const int32 screenHeight = 600;
 
+		SetConfigFlags(.FLAG_MSAA_4X_HINT | .FLAG_VSYNC_HINT);
 		InitWindow(screenWidth, screenHeight, scope $"Raylib Beef {RAYLIB_VERSION_MAJOR}.{RAYLIB_VERSION_MINOR}.{RAYLIB_VERSION_PATCH}");
 		InitAudioDevice();
 
