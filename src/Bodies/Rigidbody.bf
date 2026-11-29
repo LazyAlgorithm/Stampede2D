@@ -339,6 +339,49 @@ public struct Rigidbody
 		return JointId.Invalid;
 	}
 
+	// Rigid weld between this body and another, sharing one world anchor.
+	public JointId AddWeldJoint(Rigidbody other, nVector2 worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddWeldJoint(id, other.id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Rigid weld pinning this body to a fixed world point.
+	public JointId AddWeldJointToWorld(nVector2 worldAnchor)
+	{
+		if (world != null)
+			return world.AddWeldJoint(id, worldAnchor);
+		return JointId.Invalid;
+	}
+
+	// Relative velocity damper between this body and another, sharing one world
+	// anchor; maxForce/maxTorque cap each linear row and the angular row.
+	public JointId AddFrictionJoint(Rigidbody other, nVector2 worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddFrictionJoint(id, other.id, worldAnchor, maxForce, maxTorque, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Relative velocity damper between this body and a fixed world point.
+	public JointId AddFrictionJointToWorld(nVector2 worldAnchor, float maxForce, float maxTorque)
+	{
+		if (world != null)
+			return world.AddFrictionJoint(id, worldAnchor, maxForce, maxTorque);
+		return JointId.Invalid;
+	}
+
+	// Box2D-style motor joint driving the other body toward this body's origin
+	// plus linearOffset (this body's local frame) and the requested relative
+	// angle.
+	public JointId AddMotorJoint(Rigidbody other, nVector2 linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f)
+	{
+		if (world != null)
+			return world.AddMotorJoint(id, other.id, linearOffset, angularOffset, maxForce, maxTorque);
+		return JointId.Invalid;
+	}
+
 	// Drag joint pulling this body towards a world target.
 	public JointId AddMouseJoint(nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{

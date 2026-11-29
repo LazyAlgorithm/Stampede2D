@@ -47,7 +47,14 @@ public enum PhysicsCommandType : uint8
 	CreateSimpleMotor,
 	CreatePrismaticJoint,
 	CreateWheelJoint,
-	SetJointSuspension
+	SetJointSuspension,
+	CreateWeldJoint,
+	CreateFrictionJoint,
+	CreateMotorJoint,
+	SetJointWeldSoftness,
+	SetJointFrictionLimits,
+	SetJointMotorTarget,
+	SetJointMotorLimits
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -80,6 +87,9 @@ public struct PhysicsCommand
 	public WheelJointDef wheelDef;
 	public MouseJointDef mouseDef;
 	public AuxJointDef auxDef;
+	public WeldJointDef weldDef;
+	public FrictionJointDef frictionDef;
+	public MotorJointDef motorDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -383,6 +393,93 @@ public struct PhysicsCommand
 		command.type = .CreateWheelJoint;
 		command.joint = id;
 		command.wheelDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateWeldJoint(WeldJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateWeldJoint;
+		command.joint = id;
+		command.weldDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateFrictionJoint(FrictionJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateFrictionJoint;
+		command.joint = id;
+		command.frictionDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateMotorJoint(MotorJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateMotorJoint;
+		command.joint = id;
+		command.motorDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Soft-weld tune. stiffness 0 makes the weld rigid again.
+	public static PhysicsCommand SetJointWeldSoftness(JointId joint, float stiffness, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointWeldSoftness;
+		command.joint = joint;
+		command.scalar = stiffness;
+		command.scalar2 = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Friction impulse caps.
+	public static PhysicsCommand SetJointFrictionLimits(JointId joint, float maxForce, float maxTorque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointFrictionLimits;
+		command.joint = joint;
+		command.scalar = maxForce;
+		command.scalar2 = maxTorque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor pose target: linearOffset in body A's local frame, angularOffset in
+	// radians and the correction factor in [0, 1].
+	public static PhysicsCommand SetJointMotorTarget(JointId joint, nVector2 linearOffset, float angularOffset, float correctionFactor, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotorTarget;
+		command.joint = joint;
+		command.vector = linearOffset;
+		command.scalar = angularOffset;
+		command.scalar2 = correctionFactor;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor force/torque caps.
+	public static PhysicsCommand SetJointMotorLimits(JointId joint, float maxForce, float maxTorque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotorLimits;
+		command.joint = joint;
+		command.scalar = maxForce;
+		command.scalar2 = maxTorque;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

@@ -48,6 +48,11 @@ public class JointSolver
 	const uint8 RolePrismaticPerp = 6;
 	const uint8 RolePrismaticAngular = 7;
 	const uint8 RoleWheelPerp = 8;
+	const uint8 RoleAngular = 9;
+
+	// Box2D's b2_maxAngularCorrection (8 degrees), used by the Motor joint's
+	// angular velocity bias so a large pose error cannot inject a huge velocity.
+	const float MaxMotorAngularCorrection = 0.13962634f;
 
 	const uint8 MouseRowX = 0;
 	const uint8 MouseRowY = 1;
@@ -163,6 +168,12 @@ public class JointSolver
 			AssembleRotaryLimit(jointIndex, meta, deltaTime);
 		case .SimpleMotor:
 			AssembleSimpleMotor(jointIndex, meta, deltaTime);
+		case .Weld:
+			AssembleWeld(jointIndex, meta, deltaTime);
+		case .Friction:
+			AssembleFriction(jointIndex, meta, deltaTime);
+		case .Motor:
+			AssembleMotor(jointIndex, meta, deltaTime);
 		default:
 			break;
 		}
@@ -1001,6 +1012,388 @@ public class JointSolver
 		AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
 	}
 
+	// Direct spring/damper softness for the weld rows: stiffness k (N/m for a
+	// linear row, N m/rad for the angular row) and damping c (N s/m, N m s/rad).
+	// This is ComputeSoftRow with the physical spring and damper substituted for
+	// (frequency, dampingRatio): gamma = 1 / (dt * (c + dt * k)) and
+	// bias = error * dt * k * gamma, which has exactly the units the row solve
+	// expects.
+	private static void ComputeStiffnessRow(float deltaTime, float stiffness, float damping, float error, out float gamma, out float bias)
+	{
+		float denominator = deltaTime * (damping + deltaTime * stiffness);
+		gamma = denominator != 0.0f ? 1.0f / denominator : 0.0f;
+		bias = error * deltaTime * stiffness * gamma;
+	}
+
+	// Weld assembly: two point rows make the anchors coincident and one angular
+	// row holds referenceAngle. A positive stiffness/damping pair turns all three
+	// rows into soft spring rows that skip NGS; stiffness 0 keeps the weld rigid
+	// and NGS removes the remaining pose error. A world-anchored weld holds body
+	// A's absolute rotation at referenceAngle.
+	private void AssembleWeld(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.weldJoints.Count)
+			return;
+
+		var joint = ref joints.weldJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.pointImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+		nVector2 separation = worldB - worldA;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		bool soft = joint.stiffness > 0.0f;
+
+		// Point row X.
+		float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+		if (k11 > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = k11;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, separation.x, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = .(-1.0f, 0.0f);
+			row.linearB = .(1.0f, 0.0f);
+			row.angularA = rA.y;
+			row.angularB = -rB.y;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.pointImpulse.x;
+			AddRow(row, jointIndex, RolePointX, 0.0f, !soft);
+		}
+		else
+			joint.pointImpulse.x = 0.0f;
+
+		// Point row Y.
+		float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+		if (k22 > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = k22;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, separation.y, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = .(0.0f, -1.0f);
+			row.linearB = .(0.0f, 1.0f);
+			row.angularA = -rA.x;
+			row.angularB = rB.x;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.pointImpulse.y;
+			AddRow(row, jointIndex, RolePointY, 0.0f, !soft);
+		}
+		else
+			joint.pointImpulse.y = 0.0f;
+
+		// Angular row: the relative angle (or body A's absolute angle when world
+		// anchored) is held at referenceAngle.
+		float angularMass = invInertiaA + invInertiaB;
+		float angle = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+		if (angularMass > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = angularMass;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, angle, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.angularImpulse;
+			AddRow(row, jointIndex, RoleAngular, joint.referenceAngle, !soft);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
+	// Friction assembly: two linear rows drive the relative anchor velocity to
+	// zero and one angular row drives the relative angular velocity to zero. Each
+	// row is clamped per axis by maxForce * dt / maxTorque * dt and has no bias,
+	// so the joint resists motion without fixing the pose (no NGS).
+	private void AssembleFriction(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.frictionJoints.Count)
+			return;
+
+		var joint = ref joints.frictionJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		nVector2 rA = worldA - positionA;
+		nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float maxLinearImpulse = joint.maxForce * deltaTime;
+		if (maxLinearImpulse > 0.0f)
+		{
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			if (k11 > Epsilon)
+			{
+				ConstraintRow row = .();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = .(-1.0f, 0.0f);
+				row.linearB = .(1.0f, 0.0f);
+				row.angularA = rA.y;
+				row.angularB = -rB.y;
+				row.effectiveMass = 1.0f / k11;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.x, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointX, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.x = 0.0f;
+
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			if (k22 > Epsilon)
+			{
+				ConstraintRow row = .();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = .(0.0f, -1.0f);
+				row.linearB = .(0.0f, 1.0f);
+				row.angularA = -rA.x;
+				row.angularB = rB.x;
+				row.effectiveMass = 1.0f / k22;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.y, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointY, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.y = 0.0f;
+		}
+		else
+			joint.linearImpulse = .Zero;
+
+		float maxAngularImpulse = joint.maxTorque * deltaTime;
+		float angularMass = invInertiaA + invInertiaB;
+		if (maxAngularImpulse > 0.0f && angularMass > Epsilon)
+		{
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.lowerImpulse = -maxAngularImpulse;
+			row.upperImpulse = maxAngularImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.angularImpulse, row.lowerImpulse, row.upperImpulse);
+			AddRow(row, jointIndex, RoleAngular, 0.0f, false);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
+	// Box2D-style Motor assembly: two linear rows drive body B's origin toward
+	// body A's origin plus linearOffset (body A local space) and one angular row
+	// drives the relative angle toward angularOffset. The pose error enters as a
+	// correctionFactor-scaled velocity bias capped by Box2D's maximum linear and
+	// angular correction, and every row is clamped by maxForce * dt per axis /
+	// maxTorque * dt. There is no NGS.
+	private void AssembleMotor(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.motorJoints.Count)
+			return;
+
+		var joint = ref joints.motorJoints[poolIndex];
+
+		int indexA;
+		int indexB = -1;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA) || !storage.TryGetIndex(meta.bodyB, out indexB))
+		{
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 positionB = storage.positions[indexB];
+		float rotationB = storage.rotations[indexB];
+
+		// rA points from body A's origin to the target point of body B's origin,
+		// so the linear error is the actual offset minus the requested one. The
+		// angular terms of body B vanish because its anchor is its own origin.
+		nVector2 rA = joint.linearOffset.Rotate(rotationA);
+		nVector2 rB = .Zero;
+		nVector2 error = positionB - positionA - rA;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaB = storage.invInertias[indexB];
+
+		float inverseDt = deltaTime > 0.0f ? 1.0f / deltaTime : 0.0f;
+		float maxLinearImpulse = joint.maxForce * deltaTime;
+		if (maxLinearImpulse > 0.0f)
+		{
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			if (k11 > Epsilon)
+			{
+				float bias = Math.Clamp(joint.correctionFactor * error.x, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+
+				ConstraintRow row = .();
+				row.indexA = indexA;
+				row.indexB = indexB;
+				row.linearA = .(-1.0f, 0.0f);
+				row.linearB = .(1.0f, 0.0f);
+				row.angularA = rA.y;
+				row.angularB = -rB.y;
+				row.effectiveMass = 1.0f / k11;
+				row.bias = bias;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.x, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointX, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.x = 0.0f;
+
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			if (k22 > Epsilon)
+			{
+				float bias = Math.Clamp(joint.correctionFactor * error.y, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+
+				ConstraintRow row = .();
+				row.indexA = indexA;
+				row.indexB = indexB;
+				row.linearA = .(0.0f, -1.0f);
+				row.linearB = .(0.0f, 1.0f);
+				row.angularA = -rA.x;
+				row.angularB = rB.x;
+				row.effectiveMass = 1.0f / k22;
+				row.bias = bias;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.y, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointY, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.y = 0.0f;
+		}
+		else
+			joint.linearImpulse = .Zero;
+
+		float maxAngularImpulse = joint.maxTorque * deltaTime;
+		float angularMass = invInertiaA + invInertiaB;
+		if (maxAngularImpulse > 0.0f && angularMass > Epsilon)
+		{
+			float angleError = rotationB - rotationA - joint.angularOffset;
+			float bias = Math.Clamp(joint.correctionFactor * angleError, -MaxMotorAngularCorrection, MaxMotorAngularCorrection) * inverseDt;
+
+			ConstraintRow row = .();
+			row.indexA = indexA;
+			row.indexB = indexB;
+			row.angularA = -1.0f;
+			row.angularB = 1.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.bias = bias;
+			row.lowerImpulse = -maxAngularImpulse;
+			row.upperImpulse = maxAngularImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.angularImpulse, row.lowerImpulse, row.upperImpulse);
+			AddRow(row, jointIndex, RoleAngular, joint.angularOffset, false);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
 	// Applies every row's cached impulse once before the first velocity pass.
 	public void WarmStart(BodyStorage storage)
 	{
@@ -1124,6 +1517,17 @@ public class JointSolver
 				if (i != rowStarts[info.jointIndex])
 					continue;
 				SolveWheelPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Weld)
+			{
+				// One combined correction per joint, triggered by its first row.
+				// Soft welds mark every row positionSolve = false and never reach
+				// this branch.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveWeldPosition(storage, meta);
 				continue;
 			}
 
@@ -1492,6 +1896,120 @@ public class JointSolver
 		}
 	}
 
+	// NGS position correction for a rigid Weld joint: one 2x2 point correction
+	// that makes the anchors coincident, followed by an angular-equality
+	// correction that restores referenceAngle. Soft welds never reach this pass.
+	private void SolveWeldPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.weldJoints.Count)
+			return;
+
+		var joint = ref joints.weldJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		nVector2 positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		nVector2 positionB = .Zero;
+		float rotationB = 0.0f;
+		nVector2 worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		nVector2 error = worldB - worldA;
+		float length = error.Length;
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		if (length > slop)
+		{
+			float corrected = length - slop;
+			if (corrected > MaxJointPositionCorrection)
+				corrected = MaxJointPositionCorrection;
+			nVector2 correction = error * (corrected * JointPositionRecovery / length);
+
+			nVector2 rA = worldA - positionA;
+			nVector2 rB = hasBodyB ? worldB - positionB : .Zero;
+
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			float k12 = -invInertiaA * rA.x * rA.y - invInertiaB * rB.x * rB.y;
+			float det = k11 * k22 - k12 * k12;
+
+			if (Math.Abs(det) > Epsilon)
+			{
+				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
+				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
+				nVector2 impulse = .(impulseX, impulseY);
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA - impulse * invMassA;
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA - nVector2.Cross(rA, impulse) * invInertiaA;
+
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB + impulse * invMassB;
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB + nVector2.Cross(rB, impulse) * invInertiaB;
+				}
+			}
+		}
+
+		// Angular equality at referenceAngle.
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float angle = hasBodyB
+			? currentRotationB - currentRotationA - joint.referenceAngle
+			: currentRotationA - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle > angularSlop)
+			positionDelta = -((angle - angularSlop) * JointPositionRecovery);
+		else if (angle < -angularSlop)
+			positionDelta = -((angle + angularSlop) * JointPositionRecovery);
+		else
+			return;
+
+		if (positionDelta > MaxJointPositionCorrection)
+			positionDelta = MaxJointPositionCorrection;
+		else if (positionDelta < -MaxJointPositionCorrection)
+			positionDelta = -MaxJointPositionCorrection;
+
+		if (hasBodyB)
+		{
+			float angularMass = invInertiaA + invInertiaB;
+			if (angularMass <= Epsilon)
+				return;
+			float lambda = positionDelta / angularMass;
+			if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+			if (invInertiaB != 0.0f)
+				storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+		}
+		else if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = currentRotationA + positionDelta;
+	}
+
 	// NGS position correction for a Revolute joint: one 2x2 point correction that
 	// makes the anchors coincident, followed by a hard angle-limit correction.
 	// Soft limits are velocity-only and therefore skip this pass.
@@ -1822,6 +2340,114 @@ public class JointSolver
 				joint.motorImpulse = motorImpulse;
 				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + springImpulse * springImpulse);
 				joint.reactionTorqueImpulse = Math.Abs(motorImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Weld && meta.poolIndex >= 0 && meta.poolIndex < joints.weldJoints.Count)
+			{
+				var joint = ref joints.weldJoints[meta.poolIndex];
+				nVector2 pointImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							pointImpulse.x = accumulated;
+						case RolePointY:
+							pointImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.pointImpulse = pointImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = pointImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Friction && meta.poolIndex >= 0 && meta.poolIndex < joints.frictionJoints.Count)
+			{
+				var joint = ref joints.frictionJoints[meta.poolIndex];
+				nVector2 linearImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							linearImpulse.x = accumulated;
+						case RolePointY:
+							linearImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.linearImpulse = linearImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = linearImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Motor && meta.poolIndex >= 0 && meta.poolIndex < joints.motorJoints.Count)
+			{
+				var joint = ref joints.motorJoints[meta.poolIndex];
+				nVector2 linearImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							linearImpulse.x = accumulated;
+						case RolePointY:
+							linearImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.linearImpulse = linearImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = linearImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
 				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
 				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
 			}

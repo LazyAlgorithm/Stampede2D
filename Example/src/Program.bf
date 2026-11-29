@@ -57,6 +57,9 @@ class Program
 
 			if (args[argIndex] == "--test-joint-prismatic-wheel")
 				return JointPrismaticWheelTests.Run();
+
+			if (args[argIndex] == "--test-joint-weld-friction-motor")
+				return JointWeldFrictionMotorTests.Run();
 		}
 
 		const int32 screenWidth = 1200;
@@ -227,7 +230,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 14;
+		const int32 suiteCount = 15;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -284,6 +287,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-prismatic-wheel ===");
 		if (JointPrismaticWheelTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-weld-friction-motor ===");
+		if (JointWeldFrictionMotorTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

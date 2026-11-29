@@ -42,6 +42,9 @@ public class JointStorage
 	public List<WheelJoint> wheelJoints = new .() ~ delete _;
 	public List<MouseJoint> mouseJoints = new .() ~ delete _;
 	public List<AuxJoint> auxJoints = new .() ~ delete _;
+	public List<WeldJoint> weldJoints = new .() ~ delete _;
+	public List<FrictionJoint> frictionJoints = new .() ~ delete _;
+	public List<MotorJoint> motorJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
@@ -50,6 +53,9 @@ public class JointStorage
 	public List<int> freeWheelJoints = new .() ~ delete _;
 	public List<int> freeMouseJoints = new .() ~ delete _;
 	public List<int> freeAuxJoints = new .() ~ delete _;
+	public List<int> freeWeldJoints = new .() ~ delete _;
+	public List<int> freeFrictionJoints = new .() ~ delete _;
+	public List<int> freeMotorJoints = new .() ~ delete _;
 
 	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
 	// not allocate in steady state.
@@ -678,6 +684,241 @@ public class JointStorage
 			AttachToChain(index, bodyIndexB);
 	}
 
+	public JointId CreateWeldJoint(WeldJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateWeldJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Weld joint. The reference angle is captured
+	// from the body rotations unless the def supplies one explicitly; a positive
+	// stiffness activates the soft rows and the UseSpring flag that keeps the
+	// island awake.
+	public void ApplyCreateWeldJoint(JointId id, WeldJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float stiffness = def.stiffness > 0.0f ? def.stiffness : 0.0f;
+		float damping = stiffness > 0.0f && def.damping > 0.0f ? def.damping : 0.0f;
+
+		int poolIndex = AllocateWeldSlot();
+		WeldJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.stiffness = stiffness;
+		joint.damping = damping;
+		weldJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (stiffness > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Weld;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateFrictionJoint(FrictionJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateFrictionJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Friction joint. Negative caps are treated as
+	// zero, which makes the matching row inactive without extra per-tick work.
+	public void ApplyCreateFrictionJoint(JointId id, FrictionJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateFrictionSlot();
+		FrictionJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.maxTorque = def.maxTorque > 0.0f ? def.maxTorque : 0.0f;
+		frictionJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Friction;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateMotorJoint(MotorJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateMotorJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Box2D-style Motor joint. It needs two live
+	// bodies (the target pose is relative to body A), so an invalid body B
+	// releases the slot. correctionFactor is clamped to [0, 1]; negative force
+	// and torque caps are treated as zero.
+	public void ApplyCreateMotorJoint(JointId id, MotorJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB;
+		if (!bodies.TryGetIndex(def.bodyB, out bodyIndexB) || bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateMotorSlot();
+		MotorJoint joint = default;
+		joint.linearOffset = def.linearOffset;
+		joint.angularOffset = def.angularOffset;
+		joint.correctionFactor = Math.Clamp(def.correctionFactor, 0.0f, 1.0f);
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.maxTorque = def.maxTorque > 0.0f ? def.maxTorque : 0.0f;
+		motorJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.maxForce > 0.0f || joint.maxTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Motor;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = def.bodyB;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		AttachToChain(index, bodyIndexB);
+	}
+
 	public bool Destroy(JointId id)
 	{
 		int index;
@@ -710,6 +951,12 @@ public class JointStorage
 				freeAuxJoints.Add(meta.poolIndex);
 			case .SimpleMotor:
 				freeAuxJoints.Add(meta.poolIndex);
+			case .Weld:
+				freeWeldJoints.Add(meta.poolIndex);
+			case .Friction:
+				freeFrictionJoints.Add(meta.poolIndex);
+			case .Motor:
+				freeMotorJoints.Add(meta.poolIndex);
 			default:
 				break;
 			}
@@ -966,6 +1213,102 @@ public class JointStorage
 		return true;
 	}
 
+	// Queued soft-weld tune. stiffness 0 makes the weld rigid again; the cached
+	// impulses are reset so a tune change never warm-starts from stale values.
+	public bool SetWeldSoftness(JointId id, float stiffness, float damping)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Weld || meta.poolIndex < 0 || meta.poolIndex >= weldJoints.Count)
+			return false;
+
+		var joint = ref weldJoints[meta.poolIndex];
+		joint.stiffness = stiffness > 0.0f ? stiffness : 0.0f;
+		joint.damping = joint.stiffness > 0.0f && damping > 0.0f ? damping : 0.0f;
+		joint.pointImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+
+		if (joint.stiffness > 0.0f)
+			meta.flags = meta.flags | .UseSpring;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.UseSpring);
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued friction caps. The cached impulses are clamped to the new bounds on
+	// the next assembly anyway; resetting them keeps the change immediate.
+	public bool SetFrictionLimits(JointId id, float maxForce, float maxTorque)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Friction || meta.poolIndex < 0 || meta.poolIndex >= frictionJoints.Count)
+			return false;
+
+		var joint = ref frictionJoints[meta.poolIndex];
+		joint.maxForce = maxForce > 0.0f ? maxForce : 0.0f;
+		joint.maxTorque = maxTorque > 0.0f ? maxTorque : 0.0f;
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+		return true;
+	}
+
+	// Queued motor pose target. linearOffset is in body A's local frame and
+	// correctionFactor is clamped to [0, 1]; the cached impulses are reset so the
+	// motor follows the new pose without a stale kick.
+	public bool SetMotorJointTarget(JointId id, nVector2 linearOffset, float angularOffset, float correctionFactor)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Motor || meta.poolIndex < 0 || meta.poolIndex >= motorJoints.Count)
+			return false;
+
+		var joint = ref motorJoints[meta.poolIndex];
+		joint.linearOffset = linearOffset;
+		joint.angularOffset = angularOffset;
+		joint.correctionFactor = Math.Clamp(correctionFactor, 0.0f, 1.0f);
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+		return true;
+	}
+
+	// Queued motor force/torque caps. A motor with both caps at zero keeps its
+	// rows inactive and no longer pins its island awake.
+	public bool SetMotorJointLimits(JointId id, float maxForce, float maxTorque)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Motor || meta.poolIndex < 0 || meta.poolIndex >= motorJoints.Count)
+			return false;
+
+		var joint = ref motorJoints[meta.poolIndex];
+		joint.maxForce = maxForce > 0.0f ? maxForce : 0.0f;
+		joint.maxTorque = maxTorque > 0.0f ? maxTorque : 0.0f;
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+
+		if (joint.maxForce > 0.0f || joint.maxTorque > 0.0f)
+			meta.flags = meta.flags | .EnableMotor;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+		metas[index] = meta;
+		return true;
+	}
+
 	// Queued mouse-target setter. Moving the target also resets the accumulated
 	// soft impulse so the drag follows the new point without a stale kick.
 	public bool SetTarget(JointId id, nVector2 target)
@@ -1059,6 +1402,48 @@ public class JointStorage
 		return true;
 	}
 
+	public bool TryGetWeldJoint(JointId id, out WeldJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Weld
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= weldJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = weldJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetFrictionJoint(JointId id, out FrictionJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Friction
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= frictionJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = frictionJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetMotorJoint(JointId id, out MotorJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Motor
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= motorJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = motorJoints[metas[index].poolIndex];
+		return true;
+	}
+
 	public bool TryGetDistanceJoint(JointId id, out DistanceJoint joint)
 	{
 		int index;
@@ -1124,10 +1509,13 @@ public class JointStorage
 	{
 		return metas.Capacity + distanceJoints.Capacity + revoluteJoints.Capacity
 			+ prismaticJoints.Capacity + wheelJoints.Capacity
-			+ mouseJoints.Capacity + auxJoints.Capacity + freeMetas.Capacity
+			+ mouseJoints.Capacity + auxJoints.Capacity
+			+ weldJoints.Capacity + frictionJoints.Capacity + motorJoints.Capacity
+			+ freeMetas.Capacity
 			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
 			+ freePrismaticJoints.Capacity + freeWheelJoints.Capacity
 			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
+			+ freeWeldJoints.Capacity + freeFrictionJoints.Capacity + freeMotorJoints.Capacity
 			+ destroyScratch.Capacity;
 	}
 
@@ -1230,6 +1618,57 @@ public class JointStorage
 
 		AuxJoint joint = default;
 		auxJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateWeldSlot()
+	{
+		int poolIndex;
+		if (freeWeldJoints.Count > 0)
+			poolIndex = freeWeldJoints.PopBack();
+		else
+		{
+			poolIndex = weldJoints.Count;
+			WeldJoint fresh = default;
+			weldJoints.Add(fresh);
+		}
+
+		WeldJoint joint = default;
+		weldJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateFrictionSlot()
+	{
+		int poolIndex;
+		if (freeFrictionJoints.Count > 0)
+			poolIndex = freeFrictionJoints.PopBack();
+		else
+		{
+			poolIndex = frictionJoints.Count;
+			FrictionJoint fresh = default;
+			frictionJoints.Add(fresh);
+		}
+
+		FrictionJoint joint = default;
+		frictionJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateMotorSlot()
+	{
+		int poolIndex;
+		if (freeMotorJoints.Count > 0)
+			poolIndex = freeMotorJoints.PopBack();
+		else
+		{
+			poolIndex = motorJoints.Count;
+			MotorJoint fresh = default;
+			motorJoints.Add(fresh);
+		}
+
+		MotorJoint joint = default;
+		motorJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

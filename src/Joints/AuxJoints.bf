@@ -104,3 +104,66 @@ public struct AuxJointDef
 		return aux;
 	}
 }
+
+// Tuned data of one Box2D-style Motor joint. Two linear rows drive body B's
+// origin toward body A's origin plus linearOffset (expressed in body A's local
+// frame) and one angular row drives the relative angle toward angularOffset.
+// Every row is biased by correctionFactor * error / dt and clamped by
+// maxForce * dt per axis / maxTorque * dt, so the motor approaches the target
+// pose at the requested rate without ever exceeding its force budget. This
+// joint always connects two bodies; it has no anchors. The accumulated impulses
+// live here for warm starting, snapshots and the state hash.
+public struct MotorJoint
+{
+	public nVector2 linearOffset;      // Target B origin in body A local space
+	public float angularOffset;        // Target relative angle B - A (radians)
+
+	public float correctionFactor;     // Fraction of the pose error removed per tick
+	public float maxForce;             // Per-axis linear impulse cap (N)
+	public float maxTorque;            // Angular impulse cap (N m)
+
+	public nVector2 linearImpulse;     // Accumulated linear-row impulses (X/Y)
+	public float angularImpulse;       // Accumulated angular-row impulse
+
+	public float reactionImpulse;      // Linear-impulse magnitude
+	public float reactionTorqueImpulse; // Angular-impulse magnitude
+}
+
+// Authoring data for a Motor joint. linearOffset is given in body A's local
+// frame and angularOffset is the target B - A rotation. correctionFactor 0
+// keeps the rows velocity-only; 1 removes the whole pose error in one tick's
+// velocity bias (capped internally). maxForce/maxTorque cap each row's impulse.
+public struct MotorJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 linearOffset;
+	public float angularOffset;
+
+	public float correctionFactor;
+	public float maxForce;
+	public float maxTorque;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static MotorJointDef Default()
+	{
+		MotorJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.correctionFactor = 0.3f;
+		def.maxForce = 1.0f;
+		def.maxTorque = 1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}

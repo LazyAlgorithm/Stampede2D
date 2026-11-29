@@ -160,6 +160,52 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
 		}
 
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.weldJoints.Count);
+		for (int i = 0; i < joints.weldJoints.Count; i++)
+		{
+			var joint = ref joints.weldJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.stiffness);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.damping);
+			hash = HashVector(hash, joint.pointImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.frictionJoints.Count);
+		for (int i = 0; i < joints.frictionJoints.Count; i++)
+		{
+			var joint = ref joints.frictionJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxTorque);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.motorJoints.Count);
+		for (int i = 0; i < joints.motorJoints.Count; i++)
+		{
+			var joint = ref joints.motorJoints[i];
+			hash = HashVector(hash, joint.linearOffset);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularOffset);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.correctionFactor);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxTorque);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMetas.Count);
 		for (int i = 0; i < joints.freeMetas.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMetas[i]);
@@ -187,6 +233,18 @@ public static class StateHasher
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeAuxJoints.Count);
 		for (int i = 0; i < joints.freeAuxJoints.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeAuxJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeWeldJoints.Count);
+		for (int i = 0; i < joints.freeWeldJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeWeldJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeFrictionJoints.Count);
+		for (int i = 0; i < joints.freeFrictionJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeFrictionJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMotorJoints.Count);
+		for (int i = 0; i < joints.freeMotorJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMotorJoints[i]);
 	}
 
 	// The cached contact impulses decide next tick's trajectory, so a state hash

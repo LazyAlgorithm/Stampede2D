@@ -475,6 +475,139 @@ public struct WheelJointDef
 	}
 }
 
+// Authoring data for a Weld (fixed) joint. Two body-local anchors become
+// coincident and the relative angle is held at the captured reference angle, so
+// the bodies move as one rigid body. A positive stiffness/damping pair turns
+// every row soft (deflect-and-recover). bodyB == Invalid anchors the joint to
+// the fixed world point worldAnchorB.
+public struct WeldJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float stiffness;            // Soft-weld stiffness (0 = rigid)
+	public float damping;              // Soft-weld damping
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static WeldJointDef Default()
+	{
+		WeldJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a weld to the fixed point.
+	public static WeldJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	{
+		WeldJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Friction joint. Two linear rows damp the relative
+// velocity of the body-local anchors and one angular row damps the relative
+// angular velocity, each clamped by maxForce * dt / maxTorque * dt. The joint
+// adds no position constraint. bodyB == Invalid anchors the linear rows to the
+// fixed world point worldAnchorB.
+public struct FrictionJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public float maxForce;             // Per-axis linear impulse cap (N)
+	public float maxTorque;            // Angular impulse cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static FrictionJointDef Default()
+	{
+		FrictionJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.maxForce = 0.0f;
+		def.maxTorque = 0.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a damper against the fixed
+	// world point worldAnchorB.
+	public static FrictionJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	{
+		FrictionJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
 // Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
 // towards the world-space target by two soft rows; maxForce caps the impulse.
 public struct MouseJointDef

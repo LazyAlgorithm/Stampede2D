@@ -535,6 +535,92 @@ public class PhysicsWorld
 		}
 	}
 
+	// Weld (fixed) joint from a fully authored definition.
+	public JointId AddWeldJoint(WeldJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateWeldJoint(def);
+	}
+
+	// Weld whose two body-local anchors share one world anchor.
+	public JointId AddWeldJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateWeldJoint(def);
+		}
+	}
+
+	// Weld pinning the body rigidly to a fixed world point.
+	public JointId AddWeldJoint(BodyId bodyA, nVector2 worldAnchor)
+	{
+		using (syncMonitor.Enter())
+		{
+			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			return joints.CreateWeldJoint(def);
+		}
+	}
+
+	// Friction (relative velocity damper) joint from a fully authored definition.
+	public JointId AddFrictionJoint(FrictionJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateFrictionJoint(def);
+	}
+
+	// Friction joint whose body-local anchors share one world anchor. maxForce and
+	// maxTorque are the per-axis impulse caps in Newtons and Newton-metres.
+	public JointId AddFrictionJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			FrictionJointDef def = FrictionJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			def.collideConnected = collideConnected;
+			return joints.CreateFrictionJoint(def);
+		}
+	}
+
+	// Friction joint between body A and a fixed world point.
+	public JointId AddFrictionJoint(BodyId bodyA, nVector2 worldAnchor, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+		{
+			FrictionJointDef def = FrictionJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			return joints.CreateFrictionJoint(def);
+		}
+	}
+
+	// Box2D-style Motor joint from a fully authored definition.
+	public JointId AddMotorJoint(MotorJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateMotorJoint(def);
+	}
+
+	// Motor joint driving body B toward body A's origin plus linearOffset (body A
+	// local frame) and the relative angle toward angularOffset.
+	public JointId AddMotorJoint(BodyId bodyA, BodyId bodyB, nVector2 linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f, float correctionFactor = 0.3f)
+	{
+		using (syncMonitor.Enter())
+		{
+			MotorJointDef def = MotorJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.linearOffset = linearOffset;
+			def.angularOffset = angularOffset;
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			def.correctionFactor = correctionFactor;
+			return joints.CreateMotorJoint(def);
+		}
+	}
+
 	// Mouse (drag) joint from a fully authored definition.
 	public JointId AddMouseJoint(MouseJointDef def)
 	{
@@ -720,6 +806,34 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetJointSuspension(id, frequency, dampingRatio));
 	}
 
+	// Queued soft-weld tune; stiffness 0 restores a rigid weld.
+	public void SetJointWeldSoftness(JointId id, float stiffness, float damping)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointWeldSoftness(id, stiffness, damping));
+	}
+
+	// Queued friction impulse caps.
+	public void SetJointFrictionLimits(JointId id, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointFrictionLimits(id, maxForce, maxTorque));
+	}
+
+	// Queued motor pose target (linearOffset in body A's local frame).
+	public void SetMotorJointTarget(JointId id, nVector2 linearOffset, float angularOffset, float correctionFactor = 0.3f)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotorTarget(id, linearOffset, angularOffset, correctionFactor));
+	}
+
+	// Queued motor force/torque caps.
+	public void SetMotorJointLimits(JointId id, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotorLimits(id, maxForce, maxTorque));
+	}
+
 	public void WakeJoint(JointId id)
 	{
 		using (syncMonitor.Enter())
@@ -808,6 +922,24 @@ public class PhysicsWorld
 			return joints.TryGetWheelJoint(id, out joint);
 	}
 
+	public bool TryGetWeldJoint(JointId id, out WeldJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetWeldJoint(id, out joint);
+	}
+
+	public bool TryGetFrictionJoint(JointId id, out FrictionJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetFrictionJoint(id, out joint);
+	}
+
+	public bool TryGetMotorJoint(JointId id, out MotorJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetMotorJoint(id, out joint);
+	}
+
 	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
 	{
 		using (syncMonitor.Enter())
@@ -835,6 +967,8 @@ public class PhysicsWorld
 			float referenceAngle;
 			if (meta.type == .Revolute && meta.poolIndex >= 0 && meta.poolIndex < joints.revoluteJoints.Count)
 				referenceAngle = joints.revoluteJoints[meta.poolIndex].referenceAngle;
+			else if (meta.type == .Weld && meta.poolIndex >= 0 && meta.poolIndex < joints.weldJoints.Count)
+				referenceAngle = joints.weldJoints[meta.poolIndex].referenceAngle;
 			else if ((meta.type == .DampedRotarySpring || meta.type == .RotaryLimit || meta.type == .SimpleMotor)
 				&& meta.poolIndex >= 0 && meta.poolIndex < joints.auxJoints.Count)
 				referenceAngle = joints.auxJoints[meta.poolIndex].referenceAngle;
@@ -921,7 +1055,10 @@ public class PhysicsWorld
 			if (meta.type != .Revolute
 				&& meta.type != .DampedRotarySpring
 				&& meta.type != .RotaryLimit
-				&& meta.type != .SimpleMotor)
+				&& meta.type != .SimpleMotor
+				&& meta.type != .Weld
+				&& meta.type != .Friction
+				&& meta.type != .Motor)
 				return false;
 
 			int bodyIndexA;
@@ -1030,6 +1167,28 @@ public class PhysicsWorld
 				localAnchorA = joint.localAnchorA;
 				localAnchorB = joint.localAnchorB;
 				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Weld && meta.poolIndex < joints.weldJoints.Count)
+			{
+				WeldJoint joint = joints.weldJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Friction && meta.poolIndex < joints.frictionJoints.Count)
+			{
+				FrictionJoint joint = joints.frictionJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Motor && meta.poolIndex < joints.motorJoints.Count)
+			{
+				// The Motor joint constrains the two body origins, so its debug
+				// anchors are the origin points themselves.
+				localAnchorA = .Zero;
+				localAnchorB = .Zero;
+				worldAnchorB = .Zero;
 			}
 			else if (meta.type == .Mouse && meta.poolIndex < joints.mouseJoints.Count)
 			{
@@ -2328,6 +2487,12 @@ public class PhysicsWorld
 			joints.ApplyCreatePrismaticJoint(command.joint, command.prismaticDef);
 		case .CreateWheelJoint:
 			joints.ApplyCreateWheelJoint(command.joint, command.wheelDef);
+		case .CreateWeldJoint:
+			joints.ApplyCreateWeldJoint(command.joint, command.weldDef);
+		case .CreateFrictionJoint:
+			joints.ApplyCreateFrictionJoint(command.joint, command.frictionDef);
+		case .CreateMotorJoint:
+			joints.ApplyCreateMotorJoint(command.joint, command.motorDef);
 		case .CreateMouseJoint:
 			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
 		case .CreateDampedRotarySpring:
@@ -2354,6 +2519,18 @@ public class PhysicsWorld
 		case .SetJointSuspension:
 			WakeJointBodies(command.joint);
 			joints.SetSuspension(command.joint, command.scalar, command.scalar2);
+		case .SetJointWeldSoftness:
+			WakeJointBodies(command.joint);
+			joints.SetWeldSoftness(command.joint, command.scalar, command.scalar2);
+		case .SetJointFrictionLimits:
+			WakeJointBodies(command.joint);
+			joints.SetFrictionLimits(command.joint, command.scalar, command.scalar2);
+		case .SetJointMotorTarget:
+			WakeJointBodies(command.joint);
+			joints.SetMotorJointTarget(command.joint, command.vector, command.scalar, command.scalar2);
+		case .SetJointMotorLimits:
+			WakeJointBodies(command.joint);
+			joints.SetMotorJointLimits(command.joint, command.scalar, command.scalar2);
 		case .SetJointTarget:
 			WakeJointBodies(command.joint);
 			joints.SetTarget(command.joint, command.vector);
