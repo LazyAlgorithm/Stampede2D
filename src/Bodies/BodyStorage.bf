@@ -163,6 +163,59 @@ public class BodyStorage
 		return shapeId;
 	}
 
+	public ShapeId AddCapsuleShape(BodyId id, CapsuleShape shape, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddCapsule(index, shape, filter);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	// Validates the vertex list first; invalid polygons (too few/many vertices,
+	// non-convex, collinear, duplicated) leave the body untouched.
+	public ShapeId AddPolygonShape(BodyId id, Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		PolygonShape shape;
+		if (!PolygonShape.TryCreate(vertices, out shape, restitution, friction))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddPolygon(index, shape, filter);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddSegmentShape(BodyId id, SegmentShape shape, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddSegment(index, shape, filter);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddChainShape(BodyId id, Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter);
+		if (!shapeId.IsValid)
+			return ShapeId.Invalid;
+
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
 	public bool RemoveShape(ShapeId shapeId)
 	{
 		int metaIndex;

@@ -103,6 +103,52 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
 		}
 
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.capsules.Count);
+		for (int i = 0; i < shapes.capsules.Count; i++)
+		{
+			var shape = ref shapes.capsules[i];
+			hash = HashVector(hash, shape.p1);
+			hash = HashVector(hash, shape.p2);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.polygons.Count);
+		for (int i = 0; i < shapes.polygons.Count; i++)
+		{
+			var shape = ref shapes.polygons[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)shape.count);
+			for (int v = 0; v < shape.count && v < PolygonShape.MaxVertices; v++)
+			{
+				hash = HashVector(hash, shape.vertices[v]);
+				hash = HashVector(hash, shape.normals[v]);
+			}
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.segments.Count);
+		for (int i = 0; i < shapes.segments.Count; i++)
+		{
+			var shape = ref shapes.segments[i];
+			hash = HashVector(hash, shape.p1);
+			hash = HashVector(hash, shape.p2);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.chains.Count);
+		for (int i = 0; i < shapes.chains.Count; i++)
+		{
+			var shape = ref shapes.chains[i];
+			hash = PhysicsMath.Fnv1aHash(hash, shape.start);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.count);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.loop ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.metas.Count);
 		for (int i = 0; i < shapes.metas.Count; i++)
 		{
@@ -139,6 +185,22 @@ public static class StateHasher
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeBoxes.Count);
 		for (int i = 0; i < shapes.freeBoxes.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeBoxes[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeCapsules.Count);
+		for (int i = 0; i < shapes.freeCapsules.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeCapsules[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freePolygons.Count);
+		for (int i = 0; i < shapes.freePolygons.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freePolygons[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeSegments.Count);
+		for (int i = 0; i < shapes.freeSegments.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeSegments[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChains.Count);
+		for (int i = 0; i < shapes.freeChains.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChains[i]);
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainStarts.Count);
 		for (int i = 0; i < shapes.freeChainStarts.Count; i++)

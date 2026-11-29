@@ -28,6 +28,10 @@ public class ShapeStorage
 {
 	public List<CircleShape> circles = new .() ~ delete _;
 	public List<BoxShape> boxes = new .() ~ delete _;
+	public List<CapsuleShape> capsules = new .() ~ delete _;
+	public List<PolygonShape> polygons = new .() ~ delete _;
+	public List<SegmentShape> segments = new .() ~ delete _;
+	public List<ChainShape> chains = new .() ~ delete _;
 	public List<ShapeMeta> metas = new .() ~ delete _;
 
 	// Head of each body's shape list, indexed by body slot.
@@ -40,6 +44,10 @@ public class ShapeStorage
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeCircles = new .() ~ delete _;
 	public List<int> freeBoxes = new .() ~ delete _;
+	public List<int> freeCapsules = new .() ~ delete _;
+	public List<int> freePolygons = new .() ~ delete _;
+	public List<int> freeSegments = new .() ~ delete _;
+	public List<int> freeChains = new .() ~ delete _;
 	public List<int> freeChainStarts = new .() ~ delete _;
 	public List<int> freeChainCounts = new .() ~ delete _;
 
@@ -129,6 +137,93 @@ public class ShapeStorage
 		return .((uint32)metaIndex, metas[metaIndex].generation);
 	}
 
+	public ShapeId AddCapsule(int bodyIndex, CapsuleShape shape, CollisionFilter filter)
+	{
+		int metaIndex = AllocateMeta(.Capsule, bodyIndex, filter, shape.restitution, shape.friction);
+
+		int poolIndex;
+		if (freeCapsules.Count > 0)
+			poolIndex = freeCapsules.PopBack();
+		else
+			poolIndex = capsules.Count;
+
+		while (capsules.Count <= poolIndex)
+			capsules.Add(CapsuleShape());
+
+		capsules[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	// The caller is expected to pass a shape produced by PolygonShape.TryCreate;
+	// the pool never validates or rewinds vertices itself.
+	public ShapeId AddPolygon(int bodyIndex, PolygonShape shape, CollisionFilter filter)
+	{
+		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction);
+
+		int poolIndex;
+		if (freePolygons.Count > 0)
+			poolIndex = freePolygons.PopBack();
+		else
+			poolIndex = polygons.Count;
+
+		while (polygons.Count <= poolIndex)
+			polygons.Add(PolygonShape());
+
+		polygons[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	public ShapeId AddSegment(int bodyIndex, SegmentShape shape, CollisionFilter filter)
+	{
+		int metaIndex = AllocateMeta(.Segment, bodyIndex, filter, shape.restitution, shape.friction);
+
+		int poolIndex;
+		if (freeSegments.Count > 0)
+			poolIndex = freeSegments.PopBack();
+		else
+			poolIndex = segments.Count;
+
+		while (segments.Count <= poolIndex)
+			segments.Add(SegmentShape());
+
+		segments[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	// Copies the polyline into the shared vertex pool. The shape keeps a
+	// reference to the pool List plus its [start, start + count) range.
+	public ShapeId AddChain(int bodyIndex, Span<nVector2> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter)
+	{
+		if (vertexValues.Length < 2)
+			return ShapeId.Invalid;
+
+		int start = AllocateChainVertices(vertexValues);
+		if (start < 0)
+			return ShapeId.Invalid;
+
+		int metaIndex = AllocateMeta(.Chain, bodyIndex, filter, restitution, friction);
+
+		int poolIndex;
+		if (freeChains.Count > 0)
+			poolIndex = freeChains.PopBack();
+		else
+			poolIndex = chains.Count;
+
+		while (chains.Count <= poolIndex)
+			chains.Add(ChainShape());
+
+		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction);
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
 	public bool RemoveShape(ShapeId id)
 	{
 		int metaIndex;
@@ -186,6 +281,54 @@ public class ShapeStorage
 		return true;
 	}
 
+	public bool TryGetCapsuleAt(int shapeIndex, out CapsuleShape shape)
+	{
+		shape = CapsuleShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Capsule)
+			return false;
+		shape = capsules[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetPolygonAt(int shapeIndex, out PolygonShape shape)
+	{
+		shape = PolygonShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Polygon)
+			return false;
+		shape = polygons[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetSegmentAt(int shapeIndex, out SegmentShape shape)
+	{
+		shape = SegmentShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Segment)
+			return false;
+		shape = segments[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetChainAt(int shapeIndex, out ChainShape shape)
+	{
+		shape = ChainShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Chain)
+			return false;
+		shape = chains[meta.poolIndex];
+		return true;
+	}
+
 	public bool TryGetCircle(ShapeId id, out CircleShape shape)
 	{
 		int metaIndex;
@@ -208,6 +351,50 @@ public class ShapeStorage
 		return TryGetBoxAt(metaIndex, out shape);
 	}
 
+	public bool TryGetCapsule(ShapeId id, out CapsuleShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = CapsuleShape();
+			return false;
+		}
+		return TryGetCapsuleAt(metaIndex, out shape);
+	}
+
+	public bool TryGetPolygon(ShapeId id, out PolygonShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = PolygonShape();
+			return false;
+		}
+		return TryGetPolygonAt(metaIndex, out shape);
+	}
+
+	public bool TryGetSegment(ShapeId id, out SegmentShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = SegmentShape();
+			return false;
+		}
+		return TryGetSegmentAt(metaIndex, out shape);
+	}
+
+	public bool TryGetChain(ShapeId id, out ChainShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = ChainShape();
+			return false;
+		}
+		return TryGetChainAt(metaIndex, out shape);
+	}
+
 	// Area of the shape in square meters; unknown/not-yet-implemented types
 	// contribute no mass.
 	public float GetShapeArea(int shapeIndex)
@@ -228,6 +415,14 @@ public class ShapeStorage
 				BoxShape boxShape = boxes[meta.poolIndex];
 				return boxShape.Width * boxShape.Height;
 			}
+		case .Capsule:
+			return capsules[meta.poolIndex].ComputeArea();
+		case .Polygon:
+			return polygons[meta.poolIndex].ComputeArea();
+		case .Segment:
+			return segments[meta.poolIndex].ComputeArea();
+		case .Chain:
+			return chains[meta.poolIndex].ComputeArea();
 		default:
 			return 0.0f;
 		}
@@ -244,6 +439,10 @@ public class ShapeStorage
 		{
 		case .Circle: return circles[meta.poolIndex].offset;
 		case .Box: return boxes[meta.poolIndex].offset;
+		case .Capsule: return capsules[meta.poolIndex].ComputeCentroid();
+		case .Polygon: return polygons[meta.poolIndex].ComputeCentroid();
+		case .Segment: return segments[meta.poolIndex].ComputeCentroid();
+		case .Chain: return chains[meta.poolIndex].ComputeCentroid();
 		default: return .Zero;
 		}
 	}
@@ -259,6 +458,10 @@ public class ShapeStorage
 		{
 		case .Circle: return circles[meta.poolIndex].ComputeInertia(shapeMass);
 		case .Box: return boxes[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Capsule: return capsules[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Polygon: return polygons[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Segment: return segments[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Chain: return chains[meta.poolIndex].ComputeInertia(shapeMass);
 		default: return 0.0f;
 		}
 	}
@@ -279,6 +482,18 @@ public class ShapeStorage
 			return true;
 		case .Box:
 			aabb = boxes[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Capsule:
+			aabb = capsules[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Polygon:
+			aabb = polygons[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Segment:
+			aabb = segments[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Chain:
+			aabb = chains[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
 			return true;
 		default:
 			aabb = .(bodyPosition, bodyPosition);
@@ -416,6 +631,16 @@ public class ShapeStorage
 		{
 		case .Circle: freeCircles.Add(meta.poolIndex);
 		case .Box: freeBoxes.Add(meta.poolIndex);
+		case .Capsule: freeCapsules.Add(meta.poolIndex);
+		case .Polygon: freePolygons.Add(meta.poolIndex);
+		case .Segment: freeSegments.Add(meta.poolIndex);
+		case .Chain:
+			{
+				ChainShape chain = chains[meta.poolIndex];
+				if (chain.start >= 0)
+					FreeChainVertices(chain.start, chain.count);
+				freeChains.Add(meta.poolIndex);
+			}
 		default: break;
 		}
 

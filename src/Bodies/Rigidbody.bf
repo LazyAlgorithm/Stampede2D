@@ -1,3 +1,4 @@
+using System;
 using _2DPhysics.Colliders;
 
 namespace _2DPhysics.Bodies;
@@ -223,6 +224,34 @@ public struct Rigidbody
 	{
 		if (world != null)
 			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddCapsuleShape(id, halfLength, radius, restitution, friction, offset, filter);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddPolygonShape(Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddPolygonShape(id, vertices, restitution, friction, filter);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddSegmentShape(nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddChainShape(Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		if (world != null)
+			return world.AddChainShape(id, vertices, loop, restitution, friction, filter);
 		return ShapeId.Invalid;
 	}
 

@@ -132,6 +132,32 @@ public class PhysicsWorld
 			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter);
 	}
 
+	// Capsules are authored as a half-length along the body-local X axis plus a
+	// radius and an offset; the storage shape keeps the two local endpoints.
+	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, nVector2 offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter);
+	}
+
+	public ShapeId AddPolygonShape(BodyId id, Span<nVector2> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddPolygonShape(id, vertices, restitution, friction, filter);
+	}
+
+	public ShapeId AddSegmentShape(BodyId id, nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter);
+	}
+
+	public ShapeId AddChainShape(BodyId id, Span<nVector2> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter);
+	}
+
 	public bool RemoveShape(ShapeId shapeId)
 	{
 		using (syncMonitor.Enter())

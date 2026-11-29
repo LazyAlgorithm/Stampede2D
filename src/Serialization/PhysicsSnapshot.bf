@@ -18,7 +18,7 @@ namespace _2DPhysics.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 1;
+	public const uint32 FormatVersion = 2;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -82,6 +82,52 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(shape.friction);
 		}
 
+		writer.WriteI32(shapes.capsules.Count);
+		for (int i = 0; i < shapes.capsules.Count; i++)
+		{
+			var capsule = ref shapes.capsules[i];
+			writer.WriteVector(capsule.p1);
+			writer.WriteVector(capsule.p2);
+			writer.WriteFloat(capsule.radius);
+			writer.WriteFloat(capsule.restitution);
+			writer.WriteFloat(capsule.friction);
+		}
+
+		writer.WriteI32(shapes.polygons.Count);
+		for (int i = 0; i < shapes.polygons.Count; i++)
+		{
+			var polygon = ref shapes.polygons[i];
+			writer.WriteI32(polygon.count);
+			for (int v = 0; v < polygon.count && v < PolygonShape.MaxVertices; v++)
+			{
+				writer.WriteVector(polygon.vertices[v]);
+				writer.WriteVector(polygon.normals[v]);
+			}
+			writer.WriteFloat(polygon.restitution);
+			writer.WriteFloat(polygon.friction);
+		}
+
+		writer.WriteI32(shapes.segments.Count);
+		for (int i = 0; i < shapes.segments.Count; i++)
+		{
+			var segment = ref shapes.segments[i];
+			writer.WriteVector(segment.p1);
+			writer.WriteVector(segment.p2);
+			writer.WriteFloat(segment.restitution);
+			writer.WriteFloat(segment.friction);
+		}
+
+		writer.WriteI32(shapes.chains.Count);
+		for (int i = 0; i < shapes.chains.Count; i++)
+		{
+			var chain = ref shapes.chains[i];
+			writer.WriteI32(chain.start);
+			writer.WriteI32(chain.count);
+			writer.WriteBool(chain.loop);
+			writer.WriteFloat(chain.restitution);
+			writer.WriteFloat(chain.friction);
+		}
+
 		writer.WriteI32(shapes.metas.Count);
 		for (int i = 0; i < shapes.metas.Count; i++)
 		{
@@ -107,6 +153,10 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeMetas);
 		writer.WriteI32List(shapes.freeCircles);
 		writer.WriteI32List(shapes.freeBoxes);
+		writer.WriteI32List(shapes.freeCapsules);
+		writer.WriteI32List(shapes.freePolygons);
+		writer.WriteI32List(shapes.freeSegments);
+		writer.WriteI32List(shapes.freeChains);
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
@@ -300,6 +350,122 @@ public static class PhysicsSnapshot
 			shapes.boxes[i] = shape;
 		}
 
+		int capsuleCount;
+		if (!reader.ReadI32(out capsuleCount) || capsuleCount < 0)
+			return false;
+		shapes.capsules.Resize(capsuleCount);
+		for (int i = 0; i < capsuleCount; i++)
+		{
+			nVector2 p1;
+			nVector2 p2;
+			float radius;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out p1))
+				return false;
+			if (!reader.ReadVector(out p2))
+				return false;
+			if (!reader.ReadFloat(out radius))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			CapsuleShape capsule = .(p1, p2, radius, restitution, friction);
+			shapes.capsules[i] = capsule;
+		}
+
+		int polygonShapeCount;
+		if (!reader.ReadI32(out polygonShapeCount) || polygonShapeCount < 0)
+			return false;
+		shapes.polygons.Resize(polygonShapeCount);
+		for (int i = 0; i < polygonShapeCount; i++)
+		{
+			int vertexCount;
+			if (!reader.ReadI32(out vertexCount) || vertexCount < 0 || vertexCount > PolygonShape.MaxVertices)
+				return false;
+
+			PolygonShape polygon = default;
+			polygon.count = vertexCount;
+			for (int v = 0; v < vertexCount; v++)
+			{
+				nVector2 vertex;
+				nVector2 normal;
+				if (!reader.ReadVector(out vertex))
+					return false;
+				if (!reader.ReadVector(out normal))
+					return false;
+				polygon.vertices[v] = vertex;
+				polygon.normals[v] = normal;
+			}
+
+			float restitution;
+			float friction;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+			polygon.restitution = restitution;
+			polygon.friction = friction;
+			shapes.polygons[i] = polygon;
+		}
+
+		int segmentCount;
+		if (!reader.ReadI32(out segmentCount) || segmentCount < 0)
+			return false;
+		shapes.segments.Resize(segmentCount);
+		for (int i = 0; i < segmentCount; i++)
+		{
+			nVector2 p1;
+			nVector2 p2;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out p1))
+				return false;
+			if (!reader.ReadVector(out p2))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			SegmentShape segment = .(p1, p2, restitution, friction);
+			shapes.segments[i] = segment;
+		}
+
+		int chainCount;
+		if (!reader.ReadI32(out chainCount) || chainCount < 0)
+			return false;
+		shapes.chains.Resize(chainCount);
+		for (int i = 0; i < chainCount; i++)
+		{
+			int start;
+			int count;
+			bool loop;
+			float restitution;
+			float friction;
+			if (!reader.ReadI32(out start))
+				return false;
+			if (!reader.ReadI32(out count))
+				return false;
+			if (!reader.ReadBool(out loop))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			ChainShape chain = default;
+			chain.vertices = shapes.chainVertices;
+			chain.start = start;
+			chain.count = count;
+			chain.loop = loop;
+			chain.restitution = restitution;
+			chain.friction = friction;
+			shapes.chains[i] = chain;
+		}
+
 		int metaCount;
 		if (!reader.ReadI32(out metaCount) || metaCount < 0)
 			return false;
@@ -373,6 +539,14 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, shapes.freeCircles))
 			return false;
 		if (!ReadI32List(ref reader, shapes.freeBoxes))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeCapsules))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freePolygons))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeSegments))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChains))
 			return false;
 		if (!ReadI32List(ref reader, shapes.freeChainStarts))
 			return false;
