@@ -54,7 +54,9 @@ public enum PhysicsCommandType : uint8
 	SetJointWeldSoftness,
 	SetJointFrictionLimits,
 	SetJointMotorTarget,
-	SetJointMotorLimits
+	SetJointMotorLimits,
+	CreatePulleyJoint,
+	CreateGearJoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -90,6 +92,8 @@ public struct PhysicsCommand
 	public WeldJointDef weldDef;
 	public FrictionJointDef frictionDef;
 	public MotorJointDef motorDef;
+	public PulleyJointDef pulleyDef;
+	public GearJointDef gearDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -426,6 +430,30 @@ public struct PhysicsCommand
 		command.type = .CreateMotorJoint;
 		command.joint = id;
 		command.motorDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreatePulleyJoint(PulleyJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreatePulleyJoint;
+		command.joint = id;
+		command.pulleyDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Gear references travel as JointIds inside the def, so a lockstep peer
+	// resolves the same two joints without any local lookup.
+	public static PhysicsCommand CreateGearJoint(GearJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGearJoint;
+		command.joint = id;
+		command.gearDef = def;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

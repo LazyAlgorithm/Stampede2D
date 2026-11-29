@@ -60,20 +60,41 @@ public struct ConstraintBlock
 // accumulated-impulse clamp. Contacts keep their specialized fused normal +
 // friction form, which is mathematically the same row model but preserves the
 // exact arithmetic (and therefore the warm-start behavior) of P3b.
+//
+// Most rows touch one or two bodies. A Gear joint is the exception: it couples
+// the coordinates of two referenced joints, so one row can weight up to four
+// bodies. Slots C and D stay -1 for every other row; ConstraintRow.New() is the
+// only safe constructor because a plain default leaves indexC/indexD == 0.
 public struct ConstraintRow
 {
 	public int indexA;                  // Body slot, -1 for a world anchor
 	public int indexB;
+	public int indexC;                  // Third/fourth body of a multi-body row
+	public int indexD;
 	public nVector2 linearA;            // Jacobian linear part for body A
 	public nVector2 linearB;
+	public nVector2 linearC;
+	public nVector2 linearD;
 	public float angularA;              // Jacobian angular part for body A
 	public float angularB;
+	public float angularC;
+	public float angularD;
 	public float effectiveMass;
 	public float bias;                  // Velocity bias (spring / softness)
 	public float gamma;                 // Soft-constraint gamma (0 for rigid rows)
 	public float lowerImpulse;          // Accumulated-impulse clamp
 	public float upperImpulse;
 	public float accumulatedImpulse;    // Warm-started total impulse
+
+	public static ConstraintRow New()
+	{
+		ConstraintRow row = .();
+		row.indexA = -1;
+		row.indexB = -1;
+		row.indexC = -1;
+		row.indexD = -1;
+		return row;
+	}
 }
 
 // Warm-started sequential impulse solver. The world builds constraints once per

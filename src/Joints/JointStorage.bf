@@ -45,6 +45,8 @@ public class JointStorage
 	public List<WeldJoint> weldJoints = new .() ~ delete _;
 	public List<FrictionJoint> frictionJoints = new .() ~ delete _;
 	public List<MotorJoint> motorJoints = new .() ~ delete _;
+	public List<PulleyJoint> pulleyJoints = new .() ~ delete _;
+	public List<GearJoint> gearJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
@@ -56,10 +58,16 @@ public class JointStorage
 	public List<int> freeWeldJoints = new .() ~ delete _;
 	public List<int> freeFrictionJoints = new .() ~ delete _;
 	public List<int> freeMotorJoints = new .() ~ delete _;
+	public List<int> freePulleyJoints = new .() ~ delete _;
+	public List<int> freeGearJoints = new .() ~ delete _;
 
 	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
 	// not allocate in steady state.
 	private List<int> destroyScratch = new .() ~ delete _;
+
+	// Gear joints that reference a joint being destroyed. Filled in ascending
+	// joint-slot order so dependent destruction is deterministic.
+	private List<JointId> dependentGears = new .() ~ delete _;
 
 	public this(BodyStorage bodies)
 	{
@@ -919,7 +927,304 @@ public class JointStorage
 		AttachToChain(index, bodyIndexB);
 	}
 
+	public JointId CreatePulleyJoint(PulleyJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreatePulleyJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Pulley joint. Two live, distinct bodies are
+	// required: each body anchor is pulled towards its own fixed ground anchor.
+	// Missing rope lengths are derived from the current anchor distances and a
+	// missing constant is captured as lengthA + ratio * lengthB, so the joint
+	// starts satisfied. A non-positive ratio is degenerate and releases the slot.
+	public void ApplyCreatePulleyJoint(JointId id, PulleyJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB;
+		if (!bodies.TryGetIndex(def.bodyB, out bodyIndexB) || bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float ratio = def.ratio;
+		if (!(ratio > 0.0f))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		nVector2 worldA = bodies.positions[bodyIndexA] + def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
+		nVector2 worldB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
+		float lengthA = def.lengthA > 0.0f ? def.lengthA : (worldA - def.groundAnchorA).Length;
+		float lengthB = def.lengthB > 0.0f ? def.lengthB : (worldB - def.groundAnchorB).Length;
+		float constant = def.constant >= 0.0f ? def.constant : lengthA + ratio * lengthB;
+
+		int poolIndex = AllocatePulleySlot();
+		PulleyJoint joint = default;
+		joint.groundAnchorA = def.groundAnchorA;
+		joint.groundAnchorB = def.groundAnchorB;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.lengthA = lengthA;
+		joint.lengthB = lengthB;
+		joint.ratio = ratio;
+		joint.constant = constant;
+		pulleyJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Pulley;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = def.bodyB;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateGearJoint(GearJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGearJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Gear joint. The two references must be live
+	// Revolute or Prismatic joints on two different moving bodies. The constant is
+	// captured from the current coordinates, so the gear starts exactly satisfied.
+	// The gear's meta bodies are the two geared (moving) bodies, which keeps wake
+	// propagation, sleep islands and collideConnected working unchanged.
+	public void ApplyCreateGearJoint(JointId id, GearJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		if (def.jointA == def.jointB)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!IsGearReference(def.jointA) || !IsGearReference(def.jointB))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int movingIndexA;
+		if (!TryGetGearedBody(def.jointA, out movingIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int movingIndexB;
+		if (!TryGetGearedBody(def.jointB, out movingIndexB) || movingIndexA == movingIndexB)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float coordinateA;
+		if (!TryGetGearCoordinate(def.jointA, out coordinateA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float coordinateB;
+		if (!TryGetGearCoordinate(def.jointB, out coordinateB))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!(def.ratio == def.ratio))
+		{
+			// NaN ratio: reject the authoring data instead of poisoning the solve.
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateGearSlot();
+		GearJoint joint = default;
+		joint.jointA = def.jointA;
+		joint.jointB = def.jointB;
+		joint.ratio = def.ratio;
+		joint.constant = coordinateA + joint.ratio * coordinateB;
+		gearJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Gear;
+		meta.bodyA = bodies.GetId(movingIndexA);
+		meta.bodyB = bodies.GetId(movingIndexB);
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, movingIndexA);
+		AttachToChain(index, movingIndexB);
+	}
+
+	// A gear may only reference a revolute or prismatic joint; a gear-of-gear
+	// reference would make dependent destruction recursive and is rejected.
+	private bool IsGearReference(JointId id)
+	{
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+		JointType type = metas[jointIndex].type;
+		return type == .Revolute || type == .Prismatic;
+	}
+
+	// The geared body of a referenced joint: body B when it exists, otherwise
+	// body A (the world-anchored side).
+	private bool TryGetGearedBody(JointId id, out int bodyIndex)
+	{
+		bodyIndex = -1;
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+
+		JointMeta meta = metas[jointIndex];
+		if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out bodyIndex))
+			return true;
+		return bodies.TryGetIndex(meta.bodyA, out bodyIndex);
+	}
+
+	// Current coordinate of a referenced joint, measured exactly like the solver
+	// measures it: the relative angle for a revolute joint and the translation
+	// along the slider axis for a prismatic joint.
+	private bool TryGetGearCoordinate(JointId id, out float coordinate)
+	{
+		coordinate = 0.0f;
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+
+		JointMeta meta = metas[jointIndex];
+		int indexA;
+		if (!bodies.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		if (meta.type == .Revolute)
+		{
+			if (meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+				return false;
+
+			RevoluteJoint joint = revoluteJoints[meta.poolIndex];
+			int indexB;
+			if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out indexB))
+				coordinate = bodies.rotations[indexB] - bodies.rotations[indexA] - joint.referenceAngle;
+			else
+				coordinate = bodies.rotations[indexA] - joint.referenceAngle;
+			return true;
+		}
+
+		if (meta.type == .Prismatic)
+		{
+			if (meta.poolIndex < 0 || meta.poolIndex >= prismaticJoints.Count)
+				return false;
+
+			PrismaticJoint joint = prismaticJoints[meta.poolIndex];
+			nVector2 positionA = bodies.positions[indexA];
+			float rotationA = bodies.rotations[indexA];
+			nVector2 worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+			nVector2 worldB;
+			int indexB;
+			if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out indexB))
+				worldB = bodies.positions[indexB] + joint.localAnchorB.Rotate(bodies.rotations[indexB]);
+			else
+				worldB = joint.worldAnchorB;
+
+			nVector2 axis = joint.localAxisA.Rotate(rotationA);
+			coordinate = nVector2.Dot(axis, worldB - worldA);
+			return true;
+		}
+
+		return false;
+	}
+
 	public bool Destroy(JointId id)
+	{
+		if (!DestroyInternal(id))
+			return false;
+
+		// A gear that named this joint can never be satisfied again, so it is
+		// destroyed with it. The scan runs in ascending slot order, which makes the
+		// dependent destruction order deterministic for lockstep peers and replay.
+		dependentGears.Clear();
+		for (int i = 0; i < metas.Count; i++)
+		{
+			if (!metas[i].active || metas[i].type != .Gear)
+				continue;
+			if (metas[i].poolIndex < 0 || metas[i].poolIndex >= gearJoints.Count)
+				continue;
+
+			ref GearJoint gear = ref gearJoints[metas[i].poolIndex];
+			if (gear.jointA == id || gear.jointB == id)
+				dependentGears.Add(.((uint32)i, metas[i].generation));
+		}
+
+		for (int i = 0; i < dependentGears.Count; i++)
+			DestroyInternal(dependentGears[i]);
+
+		return true;
+	}
+
+	private bool DestroyInternal(JointId id)
 	{
 		int index;
 		if (!TryGetMeta(id, out index))
@@ -957,6 +1262,10 @@ public class JointStorage
 				freeFrictionJoints.Add(meta.poolIndex);
 			case .Motor:
 				freeMotorJoints.Add(meta.poolIndex);
+			case .Pulley:
+				freePulleyJoints.Add(meta.poolIndex);
+			case .Gear:
+				freeGearJoints.Add(meta.poolIndex);
 			default:
 				break;
 			}
@@ -1457,6 +1766,34 @@ public class JointStorage
 		return true;
 	}
 
+	public bool TryGetPulleyJoint(JointId id, out PulleyJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Pulley
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= pulleyJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = pulleyJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetGearJoint(JointId id, out GearJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Gear
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= gearJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = gearJoints[metas[index].poolIndex];
+		return true;
+	}
+
 	// collideConnected broadphase rejection. Walks one body's intrusive list in
 	// ascending JointId order and drops the pair as soon as an enabled joint
 	// without CollideConnected connects the two bodies.
@@ -1511,12 +1848,14 @@ public class JointStorage
 			+ prismaticJoints.Capacity + wheelJoints.Capacity
 			+ mouseJoints.Capacity + auxJoints.Capacity
 			+ weldJoints.Capacity + frictionJoints.Capacity + motorJoints.Capacity
+			+ pulleyJoints.Capacity + gearJoints.Capacity
 			+ freeMetas.Capacity
 			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
 			+ freePrismaticJoints.Capacity + freeWheelJoints.Capacity
 			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
 			+ freeWeldJoints.Capacity + freeFrictionJoints.Capacity + freeMotorJoints.Capacity
-			+ destroyScratch.Capacity;
+			+ freePulleyJoints.Capacity + freeGearJoints.Capacity
+			+ destroyScratch.Capacity + dependentGears.Capacity;
 	}
 
 	private int AllocateDistanceSlot()
@@ -1669,6 +2008,40 @@ public class JointStorage
 
 		MotorJoint joint = default;
 		motorJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocatePulleySlot()
+	{
+		int poolIndex;
+		if (freePulleyJoints.Count > 0)
+			poolIndex = freePulleyJoints.PopBack();
+		else
+		{
+			poolIndex = pulleyJoints.Count;
+			PulleyJoint fresh = default;
+			pulleyJoints.Add(fresh);
+		}
+
+		PulleyJoint joint = default;
+		pulleyJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGearSlot()
+	{
+		int poolIndex;
+		if (freeGearJoints.Count > 0)
+			poolIndex = freeGearJoints.PopBack();
+		else
+		{
+			poolIndex = gearJoints.Count;
+			GearJoint fresh = default;
+			gearJoints.Add(fresh);
+		}
+
+		GearJoint joint = default;
+		gearJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

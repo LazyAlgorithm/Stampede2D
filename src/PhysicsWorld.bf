@@ -628,6 +628,49 @@ public class PhysicsWorld
 			return joints.CreateMouseJoint(def);
 	}
 
+	// Pulley joint from a fully authored definition.
+	public JointId AddPulleyJoint(PulleyJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreatePulleyJoint(def);
+	}
+
+	// Pulley joint between two world-space body anchors, each pulled toward its
+	// own fixed ground anchor. ratio > 1 gives body B the mechanical advantage.
+	public JointId AddPulleyJoint(BodyId bodyA, BodyId bodyB, nVector2 groundAnchorA, nVector2 groundAnchorB,
+		nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			PulleyJointDef def = PulleyJointDef.FromWorldAnchors(storage, bodyA, bodyB,
+				groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio);
+			def.collideConnected = collideConnected;
+			return joints.CreatePulleyJoint(def);
+		}
+	}
+
+	// Gear joint from a fully authored definition. The referenced joints must
+	// already exist and be Revolute or Prismatic joints.
+	public JointId AddGearJoint(GearJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGearJoint(def);
+	}
+
+	// Gear joint coupling two existing revolute/prismatic joints by ratio.
+	public JointId AddGearJoint(JointId jointA, JointId jointB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GearJointDef def = GearJointDef.Default();
+			def.jointA = jointA;
+			def.jointB = jointB;
+			def.ratio = ratio;
+			def.collideConnected = collideConnected;
+			return joints.CreateGearJoint(def);
+		}
+	}
+
 	// Drag joint pulling the body center towards a world target.
 	public JointId AddMouseJoint(BodyId body, nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
 	{
@@ -952,6 +995,18 @@ public class PhysicsWorld
 			return joints.TryGetAuxJoint(id, out joint);
 	}
 
+	public bool TryGetPulleyJoint(JointId id, out PulleyJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetPulleyJoint(id, out joint);
+	}
+
+	public bool TryGetGearJoint(JointId id, out GearJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGearJoint(id, out joint);
+	}
+
 	// Relative joint angle of a revolute joint. World-anchored hinges report the
 	// body rotation relative to the captured reference angle.
 	public bool GetJointAngle(JointId id, out float angle)
@@ -1196,6 +1251,15 @@ public class PhysicsWorld
 				localAnchorA = joint.localAnchorA;
 				localAnchorB = .Zero;
 				worldAnchorB = joint.target;
+			}
+			else if (meta.type == .Pulley && meta.poolIndex < joints.pulleyJoints.Count)
+			{
+				// The pulley's two body anchors; the fixed ground anchors are
+				// available through TryGetPulleyJoint().
+				PulleyJoint joint = joints.pulleyJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = .Zero;
 			}
 			else
 				return false;
@@ -2246,6 +2310,8 @@ public class PhysicsWorld
 			ConstraintItem item = .();
 			item.indexA = indexA;
 			item.indexB = indexB;
+			item.indexC = -1;
+			item.indexD = -1;
 			item.payload = manifoldIndex;
 			item.kind = .Contact;
 			coloringItems.Add(item);
@@ -2256,17 +2322,21 @@ public class PhysicsWorld
 			if (jointSolver.GetRowCount(jointIndex) <= 0)
 				continue;
 
-			JointMeta meta = joints.metas[jointIndex];
+			// The joint's first row carries every body the block can write. For a
+			// Gear joint that is up to four slots (its row couples two referenced
+			// joints), so the whole geared set is colored as one unit.
 			int indexA;
-			int indexB = -1;
-			if (!storage.TryGetIndex(meta.bodyA, out indexA))
-				indexA = -1;
-			if (meta.bodyB.IsValid && !storage.TryGetIndex(meta.bodyB, out indexB))
-				indexB = -1;
+			int indexB;
+			int indexC;
+			int indexD;
+			if (!jointSolver.TryGetRowBodySlots(jointIndex, out indexA, out indexB, out indexC, out indexD))
+				continue;
 
 			ConstraintItem item = .();
 			item.indexA = indexA;
 			item.indexB = indexB;
+			item.indexC = indexC;
+			item.indexD = indexD;
 			item.payload = jointIndex;
 			item.kind = .Joint;
 			coloringItems.Add(item);
@@ -2493,6 +2563,10 @@ public class PhysicsWorld
 			joints.ApplyCreateFrictionJoint(command.joint, command.frictionDef);
 		case .CreateMotorJoint:
 			joints.ApplyCreateMotorJoint(command.joint, command.motorDef);
+		case .CreatePulleyJoint:
+			joints.ApplyCreatePulleyJoint(command.joint, command.pulleyDef);
+		case .CreateGearJoint:
+			joints.ApplyCreateGearJoint(command.joint, command.gearDef);
 		case .CreateMouseJoint:
 			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
 		case .CreateDampedRotarySpring:

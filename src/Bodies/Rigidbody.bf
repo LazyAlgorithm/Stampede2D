@@ -390,6 +390,17 @@ public struct Rigidbody
 		return JointId.Invalid;
 	}
 
+	// Pulley joint between this body and another. Each body anchor is pulled
+	// toward its own fixed ground anchor; ratio > 1 gives the other body the
+	// mechanical advantage.
+	public JointId AddPulleyJoint(Rigidbody other, nVector2 groundAnchorA, nVector2 groundAnchorB,
+		nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddPulleyJoint(id, other.id, groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio, collideConnected);
+		return JointId.Invalid;
+	}
+
 	// Soft angular spring between this body and another.
 	public JointId AddDampedRotarySpring(Rigidbody other, float restAngle, float frequency, float dampingRatio, bool collideConnected = false)
 	{

@@ -17,6 +17,8 @@ public struct ConstraintItem
 {
 	public int indexA;      // Body slot, -1 for a world anchor or invalid body
 	public int indexB;
+	public int indexC;      // Extra bodies of a multi-body joint row (Gear)
+	public int indexD;
 	public int payload;     // Manifold index (Contact) or joint slot (Joint)
 	public ConstraintItemKind kind;
 }
@@ -107,12 +109,18 @@ public class ConstraintGraph
 
 			bool mutableA = item.indexA >= 0 && IsMutable(storage, item.indexA);
 			bool mutableB = item.indexB >= 0 && IsMutable(storage, item.indexB);
+			bool mutableC = item.indexC >= 0 && IsMutable(storage, item.indexC);
+			bool mutableD = item.indexD >= 0 && IsMutable(storage, item.indexD);
 
 			uint64 forbidden = 0;
 			if (mutableA)
 				forbidden = forbidden | bodyColorMasks[item.indexA];
 			if (mutableB)
 				forbidden = forbidden | bodyColorMasks[item.indexB];
+			if (mutableC)
+				forbidden = forbidden | bodyColorMasks[item.indexC];
+			if (mutableD)
+				forbidden = forbidden | bodyColorMasks[item.indexD];
 
 			int color;
 			if (forbidden != ~(uint64)0)
@@ -123,9 +131,10 @@ public class ConstraintGraph
 			}
 			else
 			{
-				// Every color below 64 is taken by one of the two bodies; look in
-				// the overflow buckets instead.
-				color = FindOverflowColor(mutableA, item.indexA, mutableB, item.indexB);
+				// Every color below 64 is taken by one of the bodies; look in the
+				// overflow buckets instead.
+				color = FindOverflowColor(mutableA, item.indexA, mutableB, item.indexB,
+					mutableC, item.indexC, mutableD, item.indexD);
 			}
 
 			itemColors[itemIndex] = color;
@@ -136,6 +145,10 @@ public class ConstraintGraph
 				MarkBodyColor(item.indexA, color);
 			if (mutableB)
 				MarkBodyColor(item.indexB, color);
+			if (mutableC && item.indexC != item.indexA && item.indexC != item.indexB)
+				MarkBodyColor(item.indexC, color);
+			if (mutableD && item.indexD != item.indexA && item.indexD != item.indexB && item.indexD != item.indexC)
+				MarkBodyColor(item.indexD, color);
 		}
 
 		// Colors are assigned from the lowest free index up, so the used colors are
@@ -221,6 +234,20 @@ public class ConstraintGraph
 						return false;
 					validationBodyStamps[item.indexB] = bodyToken;
 				}
+
+				if (item.indexC >= 0 && IsMutable(storage, item.indexC))
+				{
+					if (validationBodyStamps[item.indexC] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexC] = bodyToken;
+				}
+
+				if (item.indexD >= 0 && IsMutable(storage, item.indexD))
+				{
+					if (validationBodyStamps[item.indexD] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexD] = bodyToken;
+				}
 			}
 		}
 
@@ -282,7 +309,8 @@ public class ConstraintGraph
 		overflowCounts[bucket] = overflowCounts[bucket] + 1;
 	}
 
-	private int FindOverflowColor(bool mutableA, int indexA, bool mutableB, int indexB)
+	private int FindOverflowColor(bool mutableA, int indexA, bool mutableB, int indexB,
+		bool mutableC, int indexC, bool mutableD, int indexD)
 	{
 		int bucket = 0;
 		while (bucket < overflowCounts.Count)
@@ -291,6 +319,10 @@ public class ConstraintGraph
 			if (mutableA && OverflowContains(bucket, indexA))
 				conflict = true;
 			if (!conflict && mutableB && OverflowContains(bucket, indexB))
+				conflict = true;
+			if (!conflict && mutableC && OverflowContains(bucket, indexC))
+				conflict = true;
+			if (!conflict && mutableD && OverflowContains(bucket, indexD))
 				conflict = true;
 
 			if (!conflict)

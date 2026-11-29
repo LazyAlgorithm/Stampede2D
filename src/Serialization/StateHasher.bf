@@ -206,6 +206,38 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
 		}
 
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.pulleyJoints.Count);
+		for (int i = 0; i < joints.pulleyJoints.Count; i++)
+		{
+			var joint = ref joints.pulleyJoints[i];
+			hash = HashVector(hash, joint.groundAnchorA);
+			hash = HashVector(hash, joint.groundAnchorB);
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lengthA);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lengthB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.ratio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.constant);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		// Gear references are part of the state: a peer must resolve the same two
+		// joints for the constraint to be replayed identically.
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.gearJoints.Count);
+		for (int i = 0; i < joints.gearJoints.Count; i++)
+		{
+			var joint = ref joints.gearJoints[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointA.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointA.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointB.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointB.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.ratio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.constant);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMetas.Count);
 		for (int i = 0; i < joints.freeMetas.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMetas[i]);
@@ -245,6 +277,14 @@ public static class StateHasher
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMotorJoints.Count);
 		for (int i = 0; i < joints.freeMotorJoints.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMotorJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freePulleyJoints.Count);
+		for (int i = 0; i < joints.freePulleyJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freePulleyJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGearJoints.Count);
+		for (int i = 0; i < joints.freeGearJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGearJoints[i]);
 	}
 
 	// The cached contact impulses decide next tick's trajectory, so a state hash

@@ -642,3 +642,108 @@ public struct MouseJointDef
 		return def;
 	}
 }
+
+// Authoring data for a Pulley joint. Each body has a body-local anchor pulled
+// towards its own fixed ground anchor; the rope lengths obey
+// lengthA + ratio * lengthB = constant. lengthA/lengthB may be supplied
+// explicitly (a negative value derives them from the current anchor distances)
+// and constant may be supplied explicitly (a negative value derives it from the
+// two lengths). The pulley always connects two live bodies. FromWorldAnchors()
+// converts the two world-space body anchor points into the local form.
+public struct PulleyJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 groundAnchorA;      // Fixed world point for body A's rope
+	public nVector2 groundAnchorB;      // Fixed world point for body B's rope
+	public nVector2 localAnchorA;       // Body-A-local anchor
+	public nVector2 localAnchorB;       // Body-B-local anchor
+
+	public float lengthA;               // Negative = derive from the anchors
+	public float lengthB;               // Negative = derive from the anchors
+	public float ratio;                 // lengthA + ratio * lengthB = constant
+	public float constant;              // Negative = derive as lengthA + ratio * lengthB
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static PulleyJointDef Default()
+	{
+		PulleyJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.lengthA = -1.0f;
+		def.lengthB = -1.0f;
+		def.ratio = 1.0f;
+		def.constant = -1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a pair of world-space body anchors into the body-local form. The
+	// ground anchors are already world points and are stored unchanged.
+	public static PulleyJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
+		nVector2 groundAnchorA, nVector2 groundAnchorB, nVector2 worldAnchorA, nVector2 worldAnchorB, float ratio = 1.0f)
+	{
+		PulleyJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.groundAnchorA = groundAnchorA;
+		def.groundAnchorB = groundAnchorB;
+		def.ratio = ratio;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchorA - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchorA;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchorB - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+			def.localAnchorB = worldAnchorB;
+
+		return def;
+	}
+}
+
+// Authoring data for a Gear joint. It names two existing Revolute or Prismatic
+// joints and couples their coordinates by ratio; the constant is captured from
+// the current transforms at creation. Creation fails (returns JointId.Invalid)
+// when either reference is missing, is not a Revolute/Prismatic joint, or names
+// the same moving body twice.
+public struct GearJointDef
+{
+	public JointId jointA;
+	public JointId jointB;
+	public float ratio;                 // coordinateA + ratio * coordinateB = constant
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GearJointDef Default()
+	{
+		GearJointDef def = .();
+		def.jointA = JointId.Invalid;
+		def.jointB = JointId.Invalid;
+		def.ratio = 1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}

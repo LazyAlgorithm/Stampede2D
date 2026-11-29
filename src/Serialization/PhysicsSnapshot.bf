@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 9;
+	public const uint32 FormatVersion = 10;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -167,9 +167,9 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
-		// Joint section (v9): metadata, the Distance/Revolute/Prismatic/Wheel/
-		// Mouse/Aux/Weld/Friction/Motor typed pools (including accumulated
-		// warm-start impulses) and every free list.
+		// Joint section (v10): metadata, the Distance/Revolute/Prismatic/Wheel/
+		// Mouse/Aux/Weld/Friction/Motor/Pulley/Gear typed pools (including
+		// accumulated warm-start impulses) and every free list.
 		writer.WriteI32(joints.metas.Count);
 		for (int i = 0; i < joints.metas.Count; i++)
 		{
@@ -348,6 +348,38 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.reactionTorqueImpulse);
 		}
 
+		writer.WriteI32(joints.pulleyJoints.Count);
+		for (int i = 0; i < joints.pulleyJoints.Count; i++)
+		{
+			var joint = ref joints.pulleyJoints[i];
+			writer.WriteVector(joint.groundAnchorA);
+			writer.WriteVector(joint.groundAnchorB);
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteFloat(joint.lengthA);
+			writer.WriteFloat(joint.lengthB);
+			writer.WriteFloat(joint.ratio);
+			writer.WriteFloat(joint.constant);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		// Gear references are serialized as full JointIds (index + generation), so
+		// a restored gear names exactly the same two joints.
+		writer.WriteI32(joints.gearJoints.Count);
+		for (int i = 0; i < joints.gearJoints.Count; i++)
+		{
+			var joint = ref joints.gearJoints[i];
+			writer.WriteU32(joint.jointA.index);
+			writer.WriteU32(joint.jointA.generation);
+			writer.WriteU32(joint.jointB.index);
+			writer.WriteU32(joint.jointB.generation);
+			writer.WriteFloat(joint.ratio);
+			writer.WriteFloat(joint.constant);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
 		writer.WriteI32List(joints.freeMetas);
 		writer.WriteI32List(joints.freeDistanceJoints);
 		writer.WriteI32List(joints.freeRevoluteJoints);
@@ -358,6 +390,8 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(joints.freeWeldJoints);
 		writer.WriteI32List(joints.freeFrictionJoints);
 		writer.WriteI32List(joints.freeMotorJoints);
+		writer.WriteI32List(joints.freePulleyJoints);
+		writer.WriteI32List(joints.freeGearJoints);
 
 		writer.WriteI32(warmStart.Count);
 		for (int i = 0; i < warmStart.Count; i++)
@@ -1362,6 +1396,100 @@ public static class PhysicsSnapshot
 			joints.motorJoints[i] = joint;
 		}
 
+		int pulleyCount;
+		if (!reader.ReadI32(out pulleyCount) || pulleyCount < 0)
+			return false;
+		joints.pulleyJoints.Resize(pulleyCount);
+		for (int i = 0; i < pulleyCount; i++)
+		{
+			nVector2 groundAnchorA;
+			nVector2 groundAnchorB;
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			float lengthA;
+			float lengthB;
+			float ratio;
+			float constant;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out groundAnchorA))
+				return false;
+			if (!reader.ReadVector(out groundAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadFloat(out lengthA))
+				return false;
+			if (!reader.ReadFloat(out lengthB))
+				return false;
+			if (!reader.ReadFloat(out ratio))
+				return false;
+			if (!reader.ReadFloat(out constant))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			PulleyJoint joint = default;
+			joint.groundAnchorA = groundAnchorA;
+			joint.groundAnchorB = groundAnchorB;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.lengthA = lengthA;
+			joint.lengthB = lengthB;
+			joint.ratio = ratio;
+			joint.constant = constant;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.pulleyJoints[i] = joint;
+		}
+
+		int gearCount;
+		if (!reader.ReadI32(out gearCount) || gearCount < 0)
+			return false;
+		joints.gearJoints.Resize(gearCount);
+		for (int i = 0; i < gearCount; i++)
+		{
+			uint32 jointAIndex;
+			uint32 jointAGeneration;
+			uint32 jointBIndex;
+			uint32 jointBGeneration;
+			float ratio;
+			float constant;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadU32(out jointAIndex))
+				return false;
+			if (!reader.ReadU32(out jointAGeneration))
+				return false;
+			if (!reader.ReadU32(out jointBIndex))
+				return false;
+			if (!reader.ReadU32(out jointBGeneration))
+				return false;
+			if (!reader.ReadFloat(out ratio))
+				return false;
+			if (!reader.ReadFloat(out constant))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			GearJoint joint = default;
+			joint.jointA = .(jointAIndex, jointAGeneration);
+			joint.jointB = .(jointBIndex, jointBGeneration);
+			joint.ratio = ratio;
+			joint.constant = constant;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.gearJoints[i] = joint;
+		}
+
 		if (!ReadI32List(ref reader, joints.freeMetas))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
@@ -1381,6 +1509,10 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, joints.freeFrictionJoints))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeMotorJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freePulleyJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGearJoints))
 			return false;
 
 		int warmStartCount;
