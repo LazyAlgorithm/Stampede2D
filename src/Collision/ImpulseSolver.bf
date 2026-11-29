@@ -11,6 +11,9 @@ public static class ImpulseSolver
 
 	public static void ResolveContact(BodyStorage storage, ContactManifold manifold)
 	{
+		if (manifold.pointCount <= 0)
+			return;
+
 		int indexA;
 		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
 			return;
@@ -19,28 +22,45 @@ public static class ImpulseSolver
 		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 			return;
 
+		float totalInvMass = storage.invMasses[indexA] + storage.invMasses[indexB];
+		if (totalInvMass <= Epsilon)
+			return;
+
+		// 1. Positional separation once per manifold using the deepest point.
+		float penetration = manifold.MaxPenetration;
+		if (penetration > 0.0f)
+		{
+			nVector2 correction = manifold.normal * (penetration / totalInvMass);
+			nVector2 positionA = storage.positions[indexA] + correction * storage.invMasses[indexA];
+			nVector2 positionB = storage.positions[indexB] - correction * storage.invMasses[indexB];
+			storage.positions[indexA] = positionA;
+			storage.positions[indexB] = positionB;
+		}
+
+		// 2. Velocity impulse at every contact point.
+		for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
+			ResolvePoint(storage, manifold, manifold.points[pointIndex], indexA, indexB, totalInvMass);
+	}
+
+	private static void ResolvePoint(
+		BodyStorage storage,
+		ContactManifold manifold,
+		ContactPoint point,
+		int indexA,
+		int indexB,
+		float totalInvMass)
+	{
 		float invMassA = storage.invMasses[indexA];
 		float invMassB = storage.invMasses[indexB];
 		float invInertiaA = storage.invInertias[indexA];
 		float invInertiaB = storage.invInertias[indexB];
 
-		float totalInvMass = invMassA + invMassB;
-		if (totalInvMass <= Epsilon)
-			return;
-
 		nVector2 positionA = storage.positions[indexA];
 		nVector2 positionB = storage.positions[indexB];
 
-		// 1. Positional separation
-		nVector2 correction = manifold.normal * (manifold.penetration / totalInvMass);
-		positionA += correction * invMassA;
-		positionB -= correction * invMassB;
-		storage.positions[indexA] = positionA;
-		storage.positions[indexB] = positionB;
-
-		// 2. Relative velocity at contact point
-		nVector2 rA = manifold.contactPoint - positionA;
-		nVector2 rB = manifold.contactPoint - positionB;
+		// Relative velocity at this contact point
+		nVector2 rA = point.position - positionA;
+		nVector2 rB = point.position - positionB;
 
 		nVector2 velocityA = storage.velocities[indexA];
 		nVector2 velocityB = storage.velocities[indexB];

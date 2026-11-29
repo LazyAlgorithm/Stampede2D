@@ -402,6 +402,15 @@ public class PhysicsWorld
 			return commands.Count;
 	}
 
+	// Narrowphase query for a single pair, used by debug overlays and the
+	// headless narrowphase checks. Callers must not retain the manifold across
+	// steps because contact points and impulses are rebuilt every tick.
+	public bool TryGetContact(BodyId bodyA, BodyId bodyB, out ContactManifold manifold)
+	{
+		using (syncMonitor.Enter())
+			return CollisionDetector.Detect(storage, bodyA, bodyB, out manifold);
+	}
+
 	// FNV-1a hash over the tick count and every active body in slot index order
 	// (plus the shape pools); two worlds with bit-identical state hash equally.
 	public uint64 ComputeStateHash()

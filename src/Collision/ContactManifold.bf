@@ -1,14 +1,97 @@
+using System;
 using _2DPhysics.Bodies;
+using _2DPhysics.Colliders;
 
 namespace _2DPhysics.Collision;
 
+// One contact within a manifold. featureId identifies the pair of shape
+// features (reference face, incident face, cap or endpoint) that produced the
+// point, so the warm-started solver can match cached impulses across ticks.
+// normalImpulse and tangentImpulse hold the accumulated solver impulses used by
+// warm starting; the P2b narrowphase leaves them zero and P3b fills them.
+public struct ContactPoint
+{
+	public nVector2 position;    // World-space contact position
+	public float penetration;    // Positive overlap depth along the manifold normal
+	public uint32 featureId;     // Deterministic feature pair / point identifier
+	public float normalImpulse;  // Accumulated normal impulse (warm start)
+	public float tangentImpulse; // Accumulated tangent impulse (warm start)
+}
+
+// A contact manifold holds up to two contact points for the pair. The normal
+// always points from bodyB toward bodyA, and points are ordered deterministically
+// by the narrowphase so the same pair produces the same manifold regardless of
+// which order the broadphase reports it in.
 public struct ContactManifold
 {
+	public const int MaxPoints = 2;
+
 	public BodyId bodyA;
 	public BodyId bodyB;
-	public nVector2 normal;       // Points from bodyB toward bodyA
-	public float penetration;
-	public nVector2 contactPoint;
+	public nVector2 normal;      // Points from bodyB toward bodyA
+	public uint64 pairKey;       // Canonical pair key, independent of argument order
+	public ColliderType typeA;
+	public ColliderType typeB;
+	public bool isSensor;        // Sensors generate events but no impulse response
+	public uint32 color;         // Deterministic debug color derived from pairKey
+	public int pointCount;
+	public ContactPoint[MaxPoints] points;
+
+	// Legacy single-point convenience: the deepest contact.
+	public nVector2 contactPoint => points[0].position;
+
+	public float MaxPenetration
+	{
+		get
+		{
+			float result = 0.0f;
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].penetration > result)
+					result = points[i].penetration;
+			}
+			return result;
+		}
+	}
+
+	public void AddPoint(nVector2 position, float penetration, uint32 featureId) mut
+	{
+		if (pointCount >= MaxPoints)
+			return;
+
+		ContactPoint point = .();
+		point.position = position;
+		point.penetration = penetration;
+		point.featureId = featureId;
+		points[pointCount] = point;
+		pointCount++;
+	}
+
+	// Canonical pair key packs the two body indices in ascending order so the key
+	// does not depend on canonical narrowphase ordering. Generations are not
+	// packed in; cache consumers must validate the stored body handles.
+	public static uint64 ComputePairKey(BodyId bodyA, BodyId bodyB)
+	{
+		uint32 lowIndex = bodyA.index <= bodyB.index ? bodyA.index : bodyB.index;
+		uint32 highIndex = bodyA.index <= bodyB.index ? bodyB.index : bodyA.index;
+		return ((uint64)lowIndex << 32) | (uint64)highIndex;
+	}
+
+	// Mirrors the manifold back to the caller's argument order after the
+	// canonical (typeA <= typeB) dispatch computed it. Contact points keep their
+	// order, so Detect(A, B) and Detect(B, A) share identical point arrays.
+	public void SwapBodies() mut
+	{
+		BodyId previousA = bodyA;
+		bodyA = bodyB;
+		bodyB = previousA;
+
+		ColliderType previousType = typeA;
+		typeA = typeB;
+		typeB = previousType;
+
+		normal = -normal;
+	}
 }
 
 // Cached solver impulses keyed by the canonical pair key. The P3b warm-started

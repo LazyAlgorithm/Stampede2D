@@ -19,6 +19,9 @@ class Program
 
 			if (args[argIndex] == "--test-shapes-geometry")
 				return ShapeGeometryTests.Run();
+
+			if (args[argIndex] == "--test-narrowphase-basic")
+				return NarrowphaseTests.Run();
 		}
 
 		const int32 screenWidth = 800;
