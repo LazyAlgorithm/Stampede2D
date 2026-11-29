@@ -7,6 +7,7 @@ using _2DPhysics.Bodies;
 using _2DPhysics.Colliders;
 using _2DPhysics.Collision;
 using _2DPhysics.Serialization;
+using _2DPhysics.Threading;
 
 namespace _2DPhysics;
 
@@ -23,20 +24,35 @@ public class PhysicsWorld
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
 	private BroadphaseSAP broadphase = new .() ~ delete _;
 
-	// Reused per-pair narrowphase output. Chain bodies can emit one manifold per
-	// segment; Clear() keeps the capacity so a steady-state Step() does not
-	// allocate here.
-	private List<ContactManifold> manifoldBuffer = new .() ~ delete _;
+	// Persistent worker pool. It is created in the constructor (or recreated by
+	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
+	// workerCount == 0 selects the deterministic inline parity mode.
+	private JobSystem jobs ~ delete _;
+
+	// One reusable manifold list per narrowphase slice. A slice is a contiguous
+	// range of broadphase candidate pairs; slices are merged in slice order, so
+	// the manifold order never depends on which worker ran which slice. Slicing
+	// also keeps every pair output in its own consecutive, disjoint region.
+	private List<List<ContactManifold>> workerManifolds = new .() ~ delete _;
+	private List<int> sliceStarts = new .() ~ delete _;
 
 	// Every solid manifold of the current tick, in broadphase pair order. The
-	// solver resolves them after the pair loop so all velocity iterations see the
+	// solver resolves them after narrowphase so all velocity iterations see the
 	// same constraint set.
 	private List<ContactManifold> stepManifolds = new .() ~ delete _;
+
+	// Deterministic greedy coloring of stepManifolds for the per-color parallel
+	// velocity and NGS solvers.
+	private ConstraintGraph constraintGraph = new .() ~ delete _;
+
+	// Solver block index range per color. Blocks are stored color-major, so one
+	// DispatchRange call covers exactly one color batch.
+	private List<int> colorBlockStarts = new .() ~ delete _;
 
 	private ImpulseSolver solver = new .() ~ delete _;
 
 	// Reusable per-tick contact/sensor event buffers, cleared at the start of each
-	// Step() and filled during narrowphase.
+	// Step() and filled during the serial manifold merge.
 	private PhysicsEventBuffer eventBuffer = new .() ~ delete _;
 
 	// Warm-start manifolds from the previous tick, keyed by
@@ -57,9 +73,78 @@ public class PhysicsWorld
 	public AABB worldBounds = .(.(0.0f, 0.0f), .(16.0f, 12.0f));
 	public bool useWorldBounds = true;
 
-	public this()
+	// Each worker receives this many narrowphase slices so the pool's chunked
+	// range claiming still spreads candidate pairs across threads.
+	private const int SlicesPerWorker = 8;
+
+	// Upper bound on reusable slice lists, which keeps the per-slice buffers
+	// bounded on machines with very many cores.
+	private const int MaxManifoldSlices = 512;
+
+	// Initial capacity of each slice list, so the zero-allocation steady state is
+	// reached immediately instead of growing every slice on its first contact.
+	private const int SliceListReserve = 8;
+
+	// workerCount -1 selects the automatic "logical CPUs - 1" pool; 0 selects the
+	// deterministic inline parity mode.
+	public this(int32 workerCount = -1)
 	{
 		storage = new .(shapes);
+		jobs = new .(ResolveWorkerCount(workerCount));
+		ResetSlices();
+	}
+
+	public int32 WorkerCount => jobs.WorkerCount;
+
+	// Replaces the worker pool, which is only safe between steps. Existing bodies
+	// and contacts are untouched; only how the parallel stages are spread changes.
+	public void SetWorkerCount(int32 workerCount)
+	{
+		using (syncMonitor.Enter())
+		{
+			int32 resolved = ResolveWorkerCount(workerCount);
+			if (jobs.WorkerCount == resolved)
+				return;
+
+			// Deleting the pool joins its workers. The monitor guarantees no Step()
+			// is in flight while it happens.
+			delete jobs;
+			jobs = new .(resolved);
+			ResetSlices();
+		}
+	}
+
+	private static int32 ResolveWorkerCount(int32 workerCount)
+	{
+		if (workerCount < 0)
+			return JobSystem.ComputeAutomaticWorkerCount();
+		return Math.Clamp(workerCount, 0, JobSystem.MaxWorkers);
+	}
+
+	private int ComputeMaxSlices()
+	{
+		if (jobs.WorkerCount == 0)
+			return 1;
+		return Math.Clamp(jobs.TotalThreadCount * SlicesPerWorker, 1, MaxManifoldSlices);
+	}
+
+	// Grows or shrinks the per-slice narrowphase buffers to the current pool size.
+	// Only called outside Step() (construction and SetWorkerCount).
+	private void ResetSlices()
+	{
+		int sliceCount = ComputeMaxSlices();
+		while (workerManifolds.Count < sliceCount)
+		{
+			List<ContactManifold> slice = new .();
+			slice.Reserve(SliceListReserve);
+			workerManifolds.Add(slice);
+		}
+		while (workerManifolds.Count > sliceCount)
+		{
+			delete workerManifolds.Back;
+			workerManifolds.PopBack();
+		}
+		sliceStarts.Reserve(sliceCount + 1);
 	}
 
 	public float Alpha
@@ -267,12 +352,16 @@ public class PhysicsWorld
 			int total = 0;
 			total += commands.GetBufferCapacity();
 			total += broadphase.GetBufferCapacity();
-			total += manifoldBuffer.Capacity;
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity();
 			total += eventBuffer.GetBufferCapacity();
 			total += warmStartImpulses.Capacity;
 			total += snapshotBuffer.Capacity;
+			total += constraintGraph.GetBufferCapacity();
+			total += sliceStarts.Capacity;
+			total += colorBlockStarts.Capacity;
+			for (int i = 0; i < workerManifolds.Count; i++)
+				total += workerManifolds[i].Capacity;
 			return total;
 		}
 	}
@@ -295,6 +384,22 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return solver.warmStartedCount;
+	}
+
+	// Number of color batches in the last Step()'s constraint graph.
+	public int GetConstraintColorCount()
+	{
+		using (syncMonitor.Enter())
+			return constraintGraph.ColorCount;
+	}
+
+	// Verifies the last Step()'s coloring invariant: every solid manifold appears
+	// exactly once and no mutable body appears twice within one color batch. Used
+	// by the multi-thread parity suite.
+	public bool ValidateConstraintColoring()
+	{
+		using (syncMonitor.Enter())
+			return constraintGraph.Validate(storage, stepManifolds);
 	}
 
 	public int GetShapeCount(BodyId id)
@@ -521,6 +626,24 @@ public class PhysicsWorld
 		}
 	}
 
+	// Number of body slots, including free slots. Diagnostics and tests walk
+	// slots with GetBodyIdAtSlot().
+	public int GetBodySlotCount()
+	{
+		using (syncMonitor.Enter())
+			return storage.generations.Count;
+	}
+
+	public BodyId GetBodyIdAtSlot(int index)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= storage.generations.Count || !storage.active[index])
+				return BodyId.Invalid;
+			return storage.GetId(index);
+		}
+	}
+
 	public bool TryGetBodyFilter(BodyId id, out CollisionFilter filter)
 	{
 		using (syncMonitor.Enter())
@@ -692,13 +815,34 @@ public class PhysicsWorld
 		}
 	}
 
+	// Stage context passed by pointer to the dispatch callbacks. Function pointers
+	// and a shared read-only context (never a delegate) keep every DispatchRange
+	// call allocation free.
+	private struct StepContext
+	{
+		public BodyStorage storage;
+		public ImpulseSolver solver;
+		public AABB worldBounds;
+		public bool useWorldBounds;
+		public float deltaTime;
+	}
+
+	private struct NarrowphaseContext
+	{
+		public BodyStorage storage;
+		public List<uint64> pairs;
+		public List<List<ContactManifold>> slices;
+		public List<int> sliceStarts;
+	}
+
 	// Advances the simulation by one fixed step:
-	//   1. integrate velocities (gravity/forces/damping),
-	//   2. detect contacts on the start-of-tick transforms,
-	//   3. warm start + VelocityIterations sequential impulse iterations,
-	//   4. integrate positions from the solved velocities,
-	//   5. PositionIterations NGS corrections with LinearSlop,
-	//   6. publish impulses, sleep state and render state.
+	//   1. parallel velocity integration (gravity/forces/damping),
+	//   2. parallel AABB refresh and serial sweep-and-prune broadphase,
+	//   3. parallel narrowphase slices merged in pair order,
+	//   4. serial wake propagation, events and greedy constraint-graph coloring,
+	//   5. color-major constraints, serial warm start, parallel per-color velocity
+	//      iterations, parallel position integration, parallel per-color NGS,
+	//   6. parallel sleep evaluation and the serial cache/render swap.
 	// Every buffer used here is owned and reused, so a steady-state step performs
 	// no heap allocation. Public so lockstep clients and deterministic test
 	// harnesses can drive the world manually; Simulate() wraps it in a wall-clock
@@ -711,62 +855,179 @@ public class PhysicsWorld
 
 			int count = storage.generations.Count;
 
-			// 1. Velocity integration. Positions move after the solver so contacts
-			// are detected on the transforms both bodies agreed on at tick start.
-			for (int i = 0; i < count; i++)
-			{
-				if (!storage.active[i])
-					continue;
+			StepContext context = .();
+			context.storage = storage;
+			context.solver = solver;
+			context.worldBounds = worldBounds;
+			context.useWorldBounds = useWorldBounds;
+			context.deltaTime = deltaTime;
 
-				if (storage.flags[i].HasFlag(.IsStatic))
-					continue;
+			// 1. Velocity integration on 1:1 body slots. Positions move after the
+			// solver, so contacts are detected on start-of-tick transforms.
+			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
 
-				if (storage.flags[i].HasFlag(.IsSleeping))
-					continue;
-
-				storage.prevPositions[i] = storage.positions[i];
-				storage.prevRotations[i] = storage.rotations[i];
-
-				bool freezeRotation = storage.flags[i].HasFlag(.FreezeRotation);
-
-				nVector2 velocity = storage.velocities[i];
-				velocity += (storage.forces[i] * storage.invMasses[i]
-					+ .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[i])) * deltaTime;
-
-				float angularVelocity = storage.angularVelocities[i];
-				if (!freezeRotation)
-					angularVelocity += storage.torques[i] * storage.invInertias[i] * deltaTime;
-
-				velocity *= 1.0f / (1.0f + storage.linearDampings[i] * deltaTime);
-				angularVelocity *= 1.0f / (1.0f + storage.angularDampings[i] * deltaTime);
-
-				storage.velocities[i] = velocity;
-				storage.angularVelocities[i] = angularVelocity;
-
-				storage.forces[i] = .Zero;
-				storage.torques[i] = 0.0f;
-			}
-
-			// 2. Broadphase on the start-of-tick transforms, then narrowphase.
-			storage.UpdateAABBs();
+			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
+			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
 			broadphase.Update(storage);
 
+			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
+			int pairCount = broadphase.pairs.Count;
+			int sliceCount = ComputeSliceCount(pairCount);
+			PrepareSlices(pairCount, sliceCount);
+
+			NarrowphaseContext narrowphaseContext = .();
+			narrowphaseContext.storage = storage;
+			narrowphaseContext.pairs = broadphase.pairs;
+			narrowphaseContext.slices = workerManifolds;
+			narrowphaseContext.sliceStarts = sliceStarts;
+			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);
+
+			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
+			// manifold list, all in candidate-pair order.
+			MergeSolidManifolds(sliceCount);
+
+			// 5. Deterministic greedy coloring for the per-color solver.
+			constraintGraph.AssignColors(storage, stepManifolds);
+
+			// 6. Build solver constraints color-major and record every color's block
+			// range. One block is one manifold, so its two points always run in the
+			// same worker callback.
 			solver.Begin();
-
-			for (int pairIndex = 0; pairIndex < broadphase.pairs.Count; pairIndex++)
+			colorBlockStarts.Clear();
+			colorBlockStarts.Add(0);
+			int colorCount = constraintGraph.ColorCount;
+			for (int color = 0; color < colorCount; color++)
 			{
-				uint64 pairKey = broadphase.pairs[pairIndex];
-				int indexA = BroadphaseSAP.PairLowIndex(pairKey);
-				int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+				int manifoldStart = constraintGraph.GetColorStart(color);
+				int manifoldEnd = constraintGraph.GetColorEnd(color);
+				for (int position = manifoldStart; position < manifoldEnd; position++)
+				{
+					int manifoldIndex = constraintGraph.GetManifoldIndex(position);
+					solver.AddManifold(storage, stepManifolds[manifoldIndex], manifoldIndex, manifoldCache);
+				}
+				colorBlockStarts.Add(solver.BlockCount);
+			}
 
-				manifoldBuffer.Clear();
-				CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifoldBuffer);
+			// 7. Serial warm start, then the per-color parallel velocity iterations.
+			// A color batch never contains two manifolds that share a mutable body,
+			// so every dispatch writes disjoint body state.
+			solver.WarmStart(storage);
+			for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+			{
+				for (int color = 0; color < colorCount; color++)
+				{
+					int start = colorBlockStarts[color];
+					int rangeCount = colorBlockStarts[color + 1] - start;
+					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolveVelocityBlockBody, &context);
+				}
+			}
+
+			// 8. Integrate positions (parallel), including world-bounds clamping.
+			jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+
+			// 9. Per-color parallel NGS position corrections.
+			for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
+			{
+				for (int color = 0; color < colorCount; color++)
+				{
+					int start = colorBlockStarts[color];
+					int rangeCount = colorBlockStarts[color + 1] - start;
+					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolvePositionBlockBody, &context);
+				}
+			}
+
+			// 10. Publish impulses and the warm-start cache, evaluate sleep in
+			// parallel, refresh AABBs and render buffers, advance the tick.
+			solver.PublishImpulses(stepManifolds);
+			PublishManifoldCache();
+
+			// Auto-sleep uses the post-solver velocity, so a body resting on a
+			// contact still counts down instead of being kept awake by gravity.
+			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
+			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
+
+			storage.PublishRenderState();
+			lastStepTime = stopwatch.Elapsed.TotalSeconds;
+			tickCount++;
+		}
+	}
+
+	// Spreads the candidate pairs over a bounded number of slices. More slices than
+	// pool threads keep the pool's 16-element chunked claiming balanced, while each
+	// slice still writes to its own list.
+	private int ComputeSliceCount(int pairCount)
+	{
+		if (pairCount <= 0)
+			return 0;
+		if (jobs.WorkerCount == 0)
+			return 1;
+		return Math.Clamp(Math.Min(jobs.TotalThreadCount * SlicesPerWorker, pairCount), 1, workerManifolds.Count);
+	}
+
+	// Contiguous slice ranges. Integer division of pairCount * slice / sliceCount
+	// is exact, deterministic and handles empty slices.
+	private void PrepareSlices(int pairCount, int sliceCount)
+	{
+		sliceStarts.Resize(sliceCount + 1);
+		if (sliceCount <= 0)
+		{
+			sliceStarts[0] = 0;
+			return;
+		}
+
+		for (int slice = 0; slice <= sliceCount; slice++)
+			sliceStarts[slice] = (int)((int64)pairCount * slice / sliceCount);
+	}
+
+	// One worker body per slice: clears the slice's reusable list and appends the
+	// manifolds of every pair in the slice, preserving pair order.
+	private static void DetectManifoldsSlice(void* rawContext, int32 sliceIndex)
+	{
+		NarrowphaseContext* context = (NarrowphaseContext*)rawContext;
+		List<ContactManifold> manifolds = context.slices[sliceIndex];
+		manifolds.Clear();
+
+		int start = context.sliceStarts[sliceIndex];
+		int end = context.sliceStarts[sliceIndex + 1];
+		BodyStorage storage = context.storage;
+		for (int pairIndex = start; pairIndex < end; pairIndex++)
+		{
+			uint64 pairKey = context.pairs[pairIndex];
+			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
+			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
+		}
+	}
+
+	// Serial merge in slice order, which is exactly broadphase pair order. Wake
+	// propagation, event emission and the solid manifold list are all built here so
+	// none of them depends on which worker produced a manifold.
+	private void MergeSolidManifolds(int sliceCount)
+	{
+		for (int slice = 0; slice < sliceCount; slice++)
+		{
+			List<ContactManifold> manifolds = workerManifolds[slice];
+			for (int manifoldIndex = 0; manifoldIndex < manifolds.Count; manifoldIndex++)
+			{
+				ContactManifold manifold = manifolds[manifoldIndex];
+				if (manifold.pointCount <= 0)
+					continue;
+
+				if (manifold.isSensor)
+				{
+					RecordSensorEvent(manifold);
+					continue;
+				}
 
 				// Wake-on-touch: an awake dynamic body that actually contacts a
 				// sleeping one propagates the wake. Sensors do not wake anything.
-				if (HasTouchingManifold(manifoldBuffer))
+				int indexA;
+				int indexB;
+				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
+				bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
+				if (validA && validB)
 				{
 					bool sleepingA = storage.IsSleeping(indexA);
 					bool sleepingB = storage.IsSleeping(indexB);
@@ -776,64 +1037,94 @@ public class PhysicsWorld
 						storage.WakeBody(indexB);
 				}
 
-				for (int manifoldIndex = 0; manifoldIndex < manifoldBuffer.Count; manifoldIndex++)
-				{
-					ContactManifold manifold = manifoldBuffer[manifoldIndex];
-					if (manifold.pointCount <= 0)
-						continue;
-
-					if (manifold.isSensor)
-					{
-						RecordSensorEvent(manifold);
-						continue;
-					}
-
-					eventBuffer.AddContact(manifold);
-
-					int stepIndex = stepManifolds.Count;
-					stepManifolds.Add(manifold);
-					solver.AddManifold(storage, manifold, stepIndex, manifoldCache);
-				}
+				eventBuffer.AddContact(manifold);
+				stepManifolds.Add(manifold);
 			}
-
-			// 3. Warm start from last tick's cached impulses, then the velocity
-			// iterations; the accumulated impulses are clamped inside the solver.
-			solver.WarmStart(storage);
-			solver.SolveVelocities(storage);
-
-			// 4. Integrate the solved velocities into the transforms.
-			solver.IntegratePositions(storage, deltaTime);
-
-			if (useWorldBounds)
-			{
-				for (int i = 0; i < count; i++)
-				{
-					if (!storage.active[i])
-						continue;
-					if (storage.flags[i].HasFlag(.IsSleeping))
-						continue;
-					ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(i), worldBounds);
-				}
-			}
-
-			// 5. NGS position correction removes penetration beyond LinearSlop.
-			solver.SolvePositions(storage);
-
-			// 6. Publish this tick's impulses as next tick's warm-start cache, then
-			// refresh sleep and render state.
-			solver.PublishImpulses(stepManifolds);
-			PublishManifoldCache();
-
-			// Auto-sleep uses the post-solver velocity, so a body resting on a
-			// contact still counts down instead of being kept awake by gravity.
-			for (int i = 0; i < count; i++)
-				storage.UpdateSleepState(i, deltaTime);
-
-			storage.UpdateAABBs();
-			storage.PublishRenderState();
-			lastStepTime = stopwatch.Elapsed.TotalSeconds;
-			tickCount++;
 		}
+	}
+
+	private static void IntegrateVelocityBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+
+		BodyFlags flags = storage.flags[index];
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+			return;
+
+		storage.prevPositions[index] = storage.positions[index];
+		storage.prevRotations[index] = storage.rotations[index];
+
+		bool freezeRotation = flags.HasFlag(.FreezeRotation);
+		float deltaTime = context.deltaTime;
+
+		nVector2 velocity = storage.velocities[index];
+		velocity += (storage.forces[index] * storage.invMasses[index]
+			+ .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[index])) * deltaTime;
+
+		float angularVelocity = storage.angularVelocities[index];
+		if (!freezeRotation)
+			angularVelocity += storage.torques[index] * storage.invInertias[index] * deltaTime;
+
+		velocity *= 1.0f / (1.0f + storage.linearDampings[index] * deltaTime);
+		angularVelocity *= 1.0f / (1.0f + storage.angularDampings[index] * deltaTime);
+
+		storage.velocities[index] = velocity;
+		storage.angularVelocities[index] = angularVelocity;
+
+		storage.forces[index] = .Zero;
+		storage.torques[index] = 0.0f;
+	}
+
+	private static void IntegratePositionBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+
+		BodyFlags flags = storage.flags[index];
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+			return;
+
+		storage.positions[index] += storage.velocities[index] * context.deltaTime;
+
+		if (!flags.HasFlag(.FreezeRotation))
+			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;
+
+		// Each body clamps itself, so the world-bounds pass needs no barrier of its
+		// own and stays deterministic per slot.
+		if (context.useWorldBounds)
+			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds);
+	}
+
+	private static void UpdateAABBBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+		storage.bodyAABBs[index] = storage.ComputeAABB(index);
+	}
+
+	private static void UpdateSleepBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.storage.UpdateSleepState(index, context.deltaTime);
+	}
+
+	private static void SolveVelocityBlockBody(void* rawContext, int32 blockIndex)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.solver.SolveVelocityBlockAt(context.storage, blockIndex);
+	}
+
+	private static void SolvePositionBlockBody(void* rawContext, int32 blockIndex)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.solver.SolvePositionBlockAt(context.storage, blockIndex);
 	}
 
 	private void RecordSensorEvent(ContactManifold manifold)
@@ -938,16 +1229,6 @@ public class PhysicsWorld
 			SetCacheEntry(currentKey, current);
 	}
 
-	private static bool HasTouchingManifold(List<ContactManifold> manifolds)
-	{
-		for (int i = 0; i < manifolds.Count; i++)
-		{
-			if (!manifolds[i].isSensor && manifolds[i].pointCount > 0)
-				return true;
-		}
-		return false;
-	}
-
 	// Local mutations keep the classic "set then read" behavior: the command is
 	// tagged with the current tick and applied immediately outside a step.
 	// Deterministic callers use QueueCommand with explicit (targetTick, sequenceId).
@@ -1017,5 +1298,11 @@ public class PhysicsWorld
 	public ~this()
 	{
 		Stop();
+
+		// The outer list only deletes its own storage; the per-slice lists are
+		// owned here.
+		for (int i = 0; i < workerManifolds.Count; i++)
+			delete workerManifolds[i];
+		workerManifolds.Clear();
 	}
 }

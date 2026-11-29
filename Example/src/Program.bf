@@ -34,6 +34,9 @@ class Program
 
 			if (args[argIndex] == "--test-jobsystem")
 				return JobSystemTests.Run();
+
+			if (args[argIndex] == "--test-mt-parity")
+				return MTParityTests.Run();
 		}
 
 		const int32 screenWidth = 800;

@@ -24,9 +24,11 @@ public typealias RangeBodyFunc = function void(void* context, int32 index);
 // exhausted. With `workerCount == 0` the pool spawns nothing and executes every
 // range inline on the calling thread, which is the single-thread parity mode.
 //
-// DispatchRange and Stop must be called from the thread that constructed the
-// pool, and DispatchRange blocks until every index has run. A range body must
-// not start another dispatch (there is one dispatch slot per pool).
+// DispatchRange may be called from any single thread: the caller becomes the
+// dispatcher for that call and executes range elements itself. Calls must not
+// overlap (the dispatch slot is shared), which callers such as PhysicsWorld
+// guarantee by serializing Step() behind one lock. Stop() likewise must not race
+// an in-flight dispatch.
 public class JobSystem
 {
 	// Safety cap for automatic pools so an implausible CPU count reported by the
@@ -42,7 +44,6 @@ public class JobSystem
 	private WaitEvent completionEvent;
 
 	private int32 workerCount;
-	private int ownerThreadId;
 	private bool started;
 
 	// Dispatch state, only valid while a DispatchRange call is in flight.
@@ -95,12 +96,13 @@ public class JobSystem
 
 	// Runs `body(context, start + i)` for every i in [0, count). Blocks until all
 	// indices have completed. Callback execution order is intentionally
-	// unspecified; every index runs exactly once on exactly one thread.
+	// unspecified; every index runs exactly once on exactly one thread. The
+	// calling thread participates as the dispatcher and may be any thread; only
+	// one dispatch may be in flight at a time.
 	public void DispatchRange(int32 start, int32 count, RangeBodyFunc body, void* context)
 	{
 		Debug.Assert(started);
 		Debug.Assert(body != null);
-		Debug.Assert(Thread.CurrentThreadId == ownerThreadId, "DispatchRange must be called from the owning thread");
 
 		if (count <= 0)
 			return;
@@ -171,7 +173,6 @@ public class JobSystem
 	{
 		Debug.Assert(requestedWorkerCount >= 0);
 
-		ownerThreadId = Thread.CurrentThreadId;
 		workerCount = Math.Clamp(requestedWorkerCount, 0, MaxWorkers);
 		started = true;
 

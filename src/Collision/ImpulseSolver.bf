@@ -33,6 +33,16 @@ public struct ContactConstraint
 	public float restitutionBias;    // Target separation velocity from restitution
 }
 
+// The constraints produced by one manifold. The two points of a manifold share
+// the same body pair, so they form the smallest unit the parallel solver may
+// hand to one worker: splitting them across threads would make the touch
+// ordering depend on scheduling.
+public struct ConstraintBlock
+{
+	public int start;
+	public int count;
+}
+
 // Warm-started sequential impulse solver. The world builds constraints once per
 // tick (effective masses + cached impulses), runs the velocity iterations, then
 // integrates positions and runs the NGS position iterations. Every buffer is
@@ -54,14 +64,20 @@ public class ImpulseSolver
 
 	private List<ContactConstraint> constraints = new .() ~ delete _;
 
+	// Constraint ranges produced by each manifold that added at least one
+	// constraint. Blocks are the unit of per-color parallel dispatch.
+	private List<ConstraintBlock> blocks = new .() ~ delete _;
+
 	// Diagnostics: constraints built this tick, and how many of them found their
 	// cached impulse from the previous tick.
 	public int ConstraintCount => constraints.Count;
+	public int BlockCount => blocks.Count;
 	public int warmStartedCount = 0;
 
 	public void Begin()
 	{
 		constraints.Clear();
+		blocks.Clear();
 		warmStartedCount = 0;
 	}
 
@@ -101,6 +117,7 @@ public class ImpulseSolver
 		ContactManifold cached;
 		bool hasCached = manifoldCache.TryGetValue(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), out cached);
 
+		int blockStart = constraints.Count;
 		for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
 		{
 			ContactPoint point = manifold.points[pointIndex];
@@ -152,6 +169,14 @@ public class ImpulseSolver
 
 			constraints.Add(constraint);
 		}
+
+		if (constraints.Count > blockStart)
+		{
+			ConstraintBlock block = .();
+			block.start = blockStart;
+			block.count = constraints.Count - blockStart;
+			blocks.Add(block);
+		}
 	}
 
 	// Matches a fresh contact point against the manifold cached last tick. Feature
@@ -201,6 +226,18 @@ public class ImpulseSolver
 		}
 	}
 
+	// Solves all constraints of one manifold block in point order. The world
+	// dispatches a color batch of blocks across workers; because a color never
+	// contains two manifolds that share a mutable body, blocks in one batch touch
+	// disjoint body state, and the two points of a block stay on one thread.
+	public void SolveVelocityBlockAt(BodyStorage storage, int blockIndex)
+	{
+		ConstraintBlock block = blocks[blockIndex];
+		int end = block.start + block.count;
+		for (int i = block.start; i < end; i++)
+			SolveVelocity(storage, ref constraints[i]);
+	}
+
 	// Integrates the post-solve velocities into the transforms. Sleeping and
 	// static bodies are frozen; wake-on-touch already cleared the sleep flag of a
 	// body that gained a contact this tick.
@@ -239,6 +276,16 @@ public class ImpulseSolver
 		}
 	}
 
+	// Position counterpart of SolveVelocityBlockAt(): one NGS pass over one
+	// manifold block, safe to run concurrently with the other blocks of the batch.
+	public void SolvePositionBlockAt(BodyStorage storage, int blockIndex)
+	{
+		ConstraintBlock block = blocks[blockIndex];
+		int end = block.start + block.count;
+		for (int i = block.start; i < end; i++)
+			SolvePosition(storage, ref constraints[i]);
+	}
+
 	private static void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
@@ -272,10 +319,17 @@ public class ImpulseSolver
 
 		float correction = Math.Min(PositionRecovery * penetration, MaxPositionCorrection) / normalK;
 
-		storage.positions[indexA] = positionA + constraint.normal * (correction * invMassA);
-		storage.rotations[indexA] = rotationA + rnA * correction * invInertiaA;
-		storage.positions[indexB] = positionB - constraint.normal * (correction * invMassB);
-		storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
+		// Static bodies carry invMass == invInertia == 0 and therefore receive no
+		// correction; skipping the store also keeps a static body shared by several
+		// manifolds of one color batch read-only during the parallel solve.
+		if (invMassA != 0.0f)
+			storage.positions[indexA] = positionA + constraint.normal * (correction * invMassA);
+		if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = rotationA + rnA * correction * invInertiaA;
+		if (invMassB != 0.0f)
+			storage.positions[indexB] = positionB - constraint.normal * (correction * invMassB);
+		if (invInertiaB != 0.0f)
+			storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
 	}
 
 	private static void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
@@ -319,10 +373,22 @@ public class ImpulseSolver
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
 
-		storage.velocities[indexA] += impulse * storage.invMasses[indexA];
-		storage.angularVelocities[indexA] += nVector2.Cross(constraint.anchorA, impulse) * storage.invInertias[indexA];
-		storage.velocities[indexB] -= impulse * storage.invMasses[indexB];
-		storage.angularVelocities[indexB] -= nVector2.Cross(constraint.anchorB, impulse) * storage.invInertias[indexB];
+		// A static body has zero inverse mass and inertia, so the impulse would be
+		// a no-op store. Skipping it keeps statics read-only when several contact
+		// manifolds of the same color batch share a floor or wall.
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		if (invMassA != 0.0f)
+			storage.velocities[indexA] += impulse * invMassA;
+		if (invInertiaA != 0.0f)
+			storage.angularVelocities[indexA] += nVector2.Cross(constraint.anchorA, impulse) * invInertiaA;
+
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaB = storage.invInertias[indexB];
+		if (invMassB != 0.0f)
+			storage.velocities[indexB] -= impulse * invMassB;
+		if (invInertiaB != 0.0f)
+			storage.angularVelocities[indexB] -= nVector2.Cross(constraint.anchorB, impulse) * invInertiaB;
 	}
 
 	// Copies the accumulated impulses back into the manifolds so the world can
@@ -346,7 +412,7 @@ public class ImpulseSolver
 
 	public int GetBufferCapacity()
 	{
-		return constraints.Capacity;
+		return constraints.Capacity + blocks.Capacity;
 	}
 
 	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds)
