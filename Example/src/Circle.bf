@@ -7,54 +7,35 @@ namespace Example;
 
 using static RaylibBeef.Raylib;
 
-class Circle
+public class Circle : Visualizer
 {
-	public const float PixelsPerMeter = 50.0f;
+	private float radiusPixels;
+	private nVector2 localOffset;
 
-	private int32 posX;
-	private int32 posY;
-	private float size;
-	private Color color;
-	private int32 screenHeight;
-
-	private PhysicsWorld world;
-	public Rigidbody rb;
-
-	public this(PhysicsWorld world, int32 x, int32 y, float size, Color color, bool isStatic = false, int32 screenHeight = 600)
+	public this(PhysicsWorld world, Rigidbody rb, float radiusMeters, Color color, int32 screenHeight = 600, nVector2 offset = .Zero, bool sensor = false, bool ownsBody = true)
+		: base(world, rb, color, screenHeight, sensor, ownsBody)
 	{
-		this.world = world;
-		this.posX = x;
-		this.posY = y;
-		this.size = size;
-		this.color = color;
-		this.screenHeight = screenHeight;
-
-		float worldX = x / PixelsPerMeter;
-		float worldY = (screenHeight - y) / PixelsPerMeter;
-		float worldRadius = size / PixelsPerMeter;
-
-		rb = world.AddBody(.(worldX, worldY), mass: 1.0f, isStatic: isStatic);
-		rb.SetCircleShape(worldRadius, restitution: 0.65f, friction: 0.5f);
+		this.radiusPixels = radiusMeters * PixelsPerMeter;
+		this.localOffset = offset;
 	}
 
-	public ~this()
+	public override void Draw(float alpha)
 	{
-		if (world != null)
-			world.DestroyBody(rb);
-	}
-
-	public void Draw(float alpha = 1.0f)
-	{
-		if (!rb.TryGetRenderTransform(alpha, var worldPos, var worldRotation))
+		nVector2 worldPosition;
+		float worldRotation;
+		if (!TryGetBodyTransform(alpha, out worldPosition, out worldRotation))
 			return;
 
-		posX = (int32)(worldPos.x * PixelsPerMeter);
-		posY = (int32)(screenHeight - (worldPos.y * PixelsPerMeter));
+		nVector2 shapeCenter = worldPosition + localOffset.Rotate(worldRotation);
+		Vector2 screenCenter = ToScreen(shapeCenter);
 
-		DrawCircle(posX, posY, size, color);
+		DrawCircleV(screenCenter, radiusPixels, GetFillColor());
+		DrawCircleLinesV(screenCenter, radiusPixels, GetOutlineColor());
 
-		int32 lineEndX = posX + (int32)(Math.Cos(worldRotation) * size);
-		int32 lineEndY = posY - (int32)(Math.Sin(worldRotation) * size);
-		DrawLine(posX, posY, lineEndX, lineEndY, RAYWHITE);
+		// Radial spoke makes rotation visible even on a featureless disc.
+		Vector2 rim = .(
+			screenCenter.x + Math.Cos(worldRotation) * radiusPixels,
+			screenCenter.y - Math.Sin(worldRotation) * radiusPixels);
+		DrawLineEx(screenCenter, rim, 2.0f, RAYWHITE);
 	}
 }

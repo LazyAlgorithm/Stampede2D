@@ -9,3 +9,9 @@ StartupObject = "Example.Program"
 corlib = "*"
 "2DPhysics" = "*"
 raylib-beef = "*"
+
+# Link the C++ runtime dynamically. Fedora hosts may ship the GCC C++ runtime
+# without its static archive, which makes Beef's default Release "-static-
+# libstdc++" link fail; the raylib dependency is a shared library anyway.
+[Configs.Release.Linux64]
+CLibType = "Dynamic"
