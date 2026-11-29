@@ -68,6 +68,9 @@ class Program
 
 			if (args[argIndex] == "--test-joint-groove-ratchet-breakable")
 				return JointGrooveRatchetBreakableTests.Run();
+
+			if (args[argIndex] == "--test-joint-stress")
+				return JointStressTests.Run();
 		}
 
 		const int32 screenWidth = 1500;
@@ -243,7 +246,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 17;
+		const int32 suiteCount = 18;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -312,6 +315,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-groove-ratchet-breakable ===");
 		if (JointGrooveRatchetBreakableTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-stress ===");
+		if (JointStressTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
