@@ -1,55 +1,249 @@
 using System;
+using System.Collections;
 using _2DPhysics.Bodies;
 using _2DPhysics.Colliders;
+using _2DPhysics.Globals;
 
 namespace _2DPhysics.Collision;
 
-public static class ImpulseSolver
+// One contact point prepared for the sequential impulse velocity solve and the
+// non-linear Gauss-Seidel position solve. Effective masses and the contact
+// anchors are precomputed once per tick; the iterations only read velocities and
+// positions from the storage.
+public struct ContactConstraint
+{
+	public int indexA;
+	public int indexB;
+	public int manifoldIndex;
+	public int pointIndex;
+	public nVector2 normal;          // From bodyB toward bodyA
+	public nVector2 tangent;         // Perpendicular to the normal, fixed per manifold
+	public nVector2 anchorA;         // contact point - bodyA position at tick start
+	public nVector2 anchorB;         // contact point - bodyB position at tick start
+	public nVector2 startPositionA;
+	public nVector2 startPositionB;
+	public float startRotationA;
+	public float startRotationB;
+	public float separation;         // Positive overlap depth at tick start
+	public float friction;
+	public float normalMass;
+	public float tangentMass;
+	public float normalImpulse;      // Total accumulated normal impulse
+	public float tangentImpulse;     // Total accumulated tangent impulse
+	public float restitutionBias;    // Target separation velocity from restitution
+}
+
+// Warm-started sequential impulse solver. The world builds constraints once per
+// tick (effective masses + cached impulses), runs the velocity iterations, then
+// integrates positions and runs the NGS position iterations. Every buffer is
+// owned by the solver and reused, so a steady-state Step() does not allocate.
+public class ImpulseSolver
 {
 	const float RestThreshold = 0.25f;
 	const float Epsilon = 0.00001f;
 
-	public static void ResolveContact(BodyStorage storage, ContactManifold manifold)
+	// NGS position recovery: each iteration removes a fraction of the remaining
+	// penetration beyond LinearSlop, capped so a deep overlap cannot shoot bodies
+	// apart in a single pass.
+	const float PositionRecovery = 0.2f;
+	const float MaxPositionCorrection = 0.2f;
+
+	// Warm-start point matching tolerance (squared meters). Feature ids identify
+	// the same contact across ticks; this is only the fallback when they change.
+	const float WarmStartMatchDistanceSq = 0.01f;
+
+	private List<ContactConstraint> constraints = new .() ~ delete _;
+
+	// Diagnostics: constraints built this tick, and how many of them found their
+	// cached impulse from the previous tick.
+	public int ConstraintCount => constraints.Count;
+	public int warmStartedCount = 0;
+
+	public void Begin()
 	{
-		if (manifold.pointCount <= 0)
+		constraints.Clear();
+		warmStartedCount = 0;
+	}
+
+	// Precomputes the effective masses for every point of the manifold and copies
+	// the impulses cached by the previous tick. Sensors, static-only pairs and
+	// invalid body handles add no constraints.
+	public void AddManifold(BodyStorage storage, ContactManifold manifold, int manifoldIndex, Dictionary<uint64, ContactManifold> manifoldCache)
+	{
+		if (manifold.isSensor || manifold.pointCount <= 0)
 			return;
 
 		int indexA;
+		int indexB;
 		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
 			return;
-
-		int indexB;
 		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 			return;
 
-		float totalInvMass = storage.invMasses[indexA] + storage.invMasses[indexB];
-		if (totalInvMass <= Epsilon)
+		float invMassA = storage.invMasses[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaA = storage.invInertias[indexA];
+		float invInertiaB = storage.invInertias[indexB];
+		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
 			return;
 
-		// 1. Positional separation once per manifold using the deepest point.
-		float penetration = manifold.MaxPenetration;
-		if (penetration > 0.0f)
-		{
-			nVector2 correction = manifold.normal * (penetration / totalInvMass);
-			nVector2 positionA = storage.positions[indexA] + correction * storage.invMasses[indexA];
-			nVector2 positionB = storage.positions[indexB] - correction * storage.invMasses[indexB];
-			storage.positions[indexA] = positionA;
-			storage.positions[indexB] = positionB;
-		}
+		nVector2 positionA = storage.positions[indexA];
+		nVector2 positionB = storage.positions[indexB];
+		float rotationA = storage.rotations[indexA];
+		float rotationB = storage.rotations[indexB];
 
-		// 2. Velocity impulse at every contact point.
+		nVector2 normal = manifold.normal;
+		nVector2 tangent = normal.Perp;
+
+		float friction = Math.Sqrt(storage.GetFriction(indexA) * storage.GetFriction(indexB));
+		float restitution = Math.Min(storage.GetRestitution(indexA), storage.GetRestitution(indexB));
+
+		ContactManifold cached;
+		bool hasCached = manifoldCache.TryGetValue(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), out cached);
+
 		for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
-			ResolvePoint(storage, manifold, manifold.points[pointIndex], indexA, indexB, totalInvMass);
+		{
+			ContactPoint point = manifold.points[pointIndex];
+
+			ContactConstraint constraint = .();
+			constraint.indexA = indexA;
+			constraint.indexB = indexB;
+			constraint.manifoldIndex = manifoldIndex;
+			constraint.pointIndex = pointIndex;
+			constraint.normal = normal;
+			constraint.tangent = tangent;
+			constraint.anchorA = point.position - positionA;
+			constraint.anchorB = point.position - positionB;
+			constraint.startPositionA = positionA;
+			constraint.startPositionB = positionB;
+			constraint.startRotationA = rotationA;
+			constraint.startRotationB = rotationB;
+			constraint.separation = Math.Max(0.0f, point.penetration);
+			constraint.friction = friction;
+
+			float rnA = nVector2.Cross(constraint.anchorA, normal);
+			float rnB = nVector2.Cross(constraint.anchorB, normal);
+			float normalK = invMassA + invMassB + invInertiaA * rnA * rnA + invInertiaB * rnB * rnB;
+			if (normalK <= Epsilon)
+				continue;
+			constraint.normalMass = 1.0f / normalK;
+
+			float rtA = nVector2.Cross(constraint.anchorA, tangent);
+			float rtB = nVector2.Cross(constraint.anchorB, tangent);
+			float tangentK = invMassA + invMassB + invInertiaA * rtA * rtA + invInertiaB * rtB * rtB;
+			constraint.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
+
+			// Restitution target: bounce a body that approached faster than the
+			// resting threshold, and keep resting contacts dead still.
+			nVector2 relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+			float approachSpeed = nVector2.Dot(relativeVelocity, normal);
+			constraint.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+
+			if (hasCached)
+			{
+				int cachedPoint = FindCachedPoint(cached, point);
+				if (cachedPoint >= 0)
+				{
+					constraint.normalImpulse = cached.points[cachedPoint].normalImpulse;
+					constraint.tangentImpulse = cached.points[cachedPoint].tangentImpulse;
+					warmStartedCount++;
+				}
+			}
+
+			constraints.Add(constraint);
+		}
 	}
 
-	private static void ResolvePoint(
-		BodyStorage storage,
-		ContactManifold manifold,
-		ContactPoint point,
-		int indexA,
-		int indexB,
-		float totalInvMass)
+	// Matches a fresh contact point against the manifold cached last tick. Feature
+	// ids are stable across ticks; the nearest-position fallback covers features
+	// that flip when the reference face changes.
+	private static int FindCachedPoint(ContactManifold cached, ContactPoint point)
 	{
+		for (int i = 0; i < cached.pointCount; i++)
+		{
+			if (cached.points[i].featureId == point.featureId)
+				return i;
+		}
+
+		int bestIndex = -1;
+		float bestDistanceSq = WarmStartMatchDistanceSq;
+		for (int i = 0; i < cached.pointCount; i++)
+		{
+			float distanceSq = (cached.points[i].position - point.position).LengthSquared;
+			if (distanceSq < bestDistanceSq)
+			{
+				bestDistanceSq = distanceSq;
+				bestIndex = i;
+			}
+		}
+		return bestIndex;
+	}
+
+	// Applies the cached impulses before the first velocity iteration. Warmer
+	// starting is what keeps a tall stack from sagging under its own weight.
+	public void WarmStart(BodyStorage storage)
+	{
+		for (int i = 0; i < constraints.Count; i++)
+		{
+			ContactConstraint constraint = constraints[i];
+			nVector2 impulse = constraint.normal * constraint.normalImpulse
+				+ constraint.tangent * constraint.tangentImpulse;
+			ApplyImpulse(storage, constraint, impulse);
+		}
+	}
+
+	public void SolveVelocities(BodyStorage storage)
+	{
+		for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+		{
+			for (int i = 0; i < constraints.Count; i++)
+				SolveVelocity(storage, ref constraints[i]);
+		}
+	}
+
+	// Integrates the post-solve velocities into the transforms. Sleeping and
+	// static bodies are frozen; wake-on-touch already cleared the sleep flag of a
+	// body that gained a contact this tick.
+	public void IntegratePositions(BodyStorage storage, float deltaTime)
+	{
+		int count = storage.generations.Count;
+		for (int i = 0; i < count; i++)
+		{
+			if (!storage.active[i])
+				continue;
+			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping))
+				continue;
+
+			nVector2 position = storage.positions[i];
+			position += storage.velocities[i] * deltaTime;
+			storage.positions[i] = position;
+
+			if (!storage.flags[i].HasFlag(.FreezeRotation))
+			{
+				float rotation = storage.rotations[i];
+				rotation += storage.angularVelocities[i] * deltaTime;
+				storage.rotations[i] = rotation;
+			}
+		}
+	}
+
+	// Non-linear Gauss-Seidel position solve. Each iteration removes a fraction of
+	// the penetration that exceeds the linear slop, recomputed from the current
+	// transforms so contacts in a stack converge together.
+	public void SolvePositions(BodyStorage storage)
+	{
+		for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
+		{
+			for (int i = 0; i < constraints.Count; i++)
+				SolvePosition(storage, ref constraints[i]);
+		}
+	}
+
+	private static void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
+
 		float invMassA = storage.invMasses[indexA];
 		float invMassB = storage.invMasses[indexB];
 		float invInertiaA = storage.invInertias[indexA];
@@ -57,86 +251,102 @@ public static class ImpulseSolver
 
 		nVector2 positionA = storage.positions[indexA];
 		nVector2 positionB = storage.positions[indexB];
+		float rotationA = storage.rotations[indexA];
+		float rotationB = storage.rotations[indexB];
 
-		// Relative velocity at this contact point
-		nVector2 rA = point.position - positionA;
-		nVector2 rB = point.position - positionB;
+		nVector2 anchorA = constraint.anchorA.Rotate(rotationA - constraint.startRotationA);
+		nVector2 anchorB = constraint.anchorB.Rotate(rotationB - constraint.startRotationB);
 
+		nVector2 displacement = (positionA - constraint.startPositionA) - (positionB - constraint.startPositionB)
+			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
+
+		float penetration = constraint.separation - nVector2.Dot(displacement, constraint.normal) - PhysicsSettings.LinearSlop;
+		if (penetration <= 0.0f)
+			return;
+
+		float rnA = nVector2.Cross(anchorA, constraint.normal);
+		float rnB = nVector2.Cross(anchorB, constraint.normal);
+		float normalK = invMassA + invMassB + invInertiaA * rnA * rnA + invInertiaB * rnB * rnB;
+		if (normalK <= Epsilon)
+			return;
+
+		float correction = Math.Min(PositionRecovery * penetration, MaxPositionCorrection) / normalK;
+
+		storage.positions[indexA] = positionA + constraint.normal * (correction * invMassA);
+		storage.rotations[indexA] = rotationA + rnA * correction * invInertiaA;
+		storage.positions[indexB] = positionB - constraint.normal * (correction * invMassB);
+		storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
+	}
+
+	private static void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
+
+		// Normal impulse, clamped over the total accumulated impulse so a contact
+		// can never pull the bodies together.
+		nVector2 relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+		float normalVelocity = nVector2.Dot(relativeVelocity, constraint.normal);
+		float normalDelta = constraint.normalMass * (constraint.restitutionBias - normalVelocity);
+		float oldNormalImpulse = constraint.normalImpulse;
+		float newNormalImpulse = Math.Max(oldNormalImpulse + normalDelta, 0.0f);
+		constraint.normalImpulse = newNormalImpulse;
+		ApplyImpulse(storage, constraint, constraint.normal * (newNormalImpulse - oldNormalImpulse));
+
+		// Coulomb friction, clamped by mu times the total accumulated normal
+		// impulse solved above.
+		relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+		float tangentVelocity = nVector2.Dot(relativeVelocity, constraint.tangent);
+		float tangentDelta = -constraint.tangentMass * tangentVelocity;
+		float maxFriction = constraint.friction * newNormalImpulse;
+		float oldTangentImpulse = constraint.tangentImpulse;
+		float newTangentImpulse = Math.Clamp(oldTangentImpulse + tangentDelta, -maxFriction, maxFriction);
+		constraint.tangentImpulse = newTangentImpulse;
+		ApplyImpulse(storage, constraint, constraint.tangent * (newTangentImpulse - oldTangentImpulse));
+	}
+
+	private static nVector2 RelativeVelocity(BodyStorage storage, int indexA, int indexB, nVector2 anchorA, nVector2 anchorB)
+	{
 		nVector2 velocityA = storage.velocities[indexA];
 		nVector2 velocityB = storage.velocities[indexB];
 		float angularA = storage.angularVelocities[indexA];
 		float angularB = storage.angularVelocities[indexB];
+		return (velocityA + nVector2.Cross(angularA, anchorA)) - (velocityB + nVector2.Cross(angularB, anchorB));
+	}
 
-		nVector2 contactVelocityA = velocityA + .(-angularA * rA.y, angularA * rA.x);
-		nVector2 contactVelocityB = velocityB + .(-angularB * rB.y, angularB * rB.x);
-		nVector2 relativeVelocity = contactVelocityA - contactVelocityB;
+	private static void ApplyImpulse(BodyStorage storage, ContactConstraint constraint, nVector2 impulse)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
 
-		float velocityAlongNormal = nVector2.Dot(relativeVelocity, manifold.normal);
-		if (velocityAlongNormal > 0.0f)
-			return;
+		storage.velocities[indexA] += impulse * storage.invMasses[indexA];
+		storage.angularVelocities[indexA] += nVector2.Cross(constraint.anchorA, impulse) * storage.invInertias[indexA];
+		storage.velocities[indexB] -= impulse * storage.invMasses[indexB];
+		storage.angularVelocities[indexB] -= nVector2.Cross(constraint.anchorB, impulse) * storage.invInertias[indexB];
+	}
 
-		float restitutionA = storage.GetRestitution(indexA);
-		float restitutionB = storage.GetRestitution(indexB);
-		float e = Math.Min(restitutionA, restitutionB);
-		float restitution = (-velocityAlongNormal < RestThreshold) ? 0.0f : e;
-
-		float rACrossN = rA.x * manifold.normal.y - rA.y * manifold.normal.x;
-		float rBCrossN = rB.x * manifold.normal.y - rB.y * manifold.normal.x;
-
-		float denominator = totalInvMass
-			+ (rACrossN * rACrossN) * invInertiaA
-			+ (rBCrossN * rBCrossN) * invInertiaB;
-
-		if (denominator <= Epsilon)
-			return;
-
-		// 3. Normal bounce impulse
-		float j = -(1.0f + restitution) * velocityAlongNormal / denominator;
-		nVector2 impulse = manifold.normal * j;
-
-		velocityA += impulse * invMassA;
-		angularA += rACrossN * j * invInertiaA;
-		velocityB -= impulse * invMassB;
-		angularB -= rBCrossN * j * invInertiaB;
-
-		// 4. Tangential friction impulse
-		contactVelocityA = velocityA + .(-angularA * rA.y, angularA * rA.x);
-		contactVelocityB = velocityB + .(-angularB * rB.y, angularB * rB.x);
-		relativeVelocity = contactVelocityA - contactVelocityB;
-
-		nVector2 tangent = relativeVelocity - manifold.normal * nVector2.Dot(relativeVelocity, manifold.normal);
-		float tangentLength = tangent.Length;
-
-		if (tangentLength > 0.0001f)
+	// Copies the accumulated impulses back into the manifolds so the world can
+	// publish them to next tick's cache.
+	public void PublishImpulses(List<ContactManifold> manifolds)
+	{
+		for (int i = 0; i < constraints.Count; i++)
 		{
-			tangent /= tangentLength;
-			float rACrossT = rA.x * tangent.y - rA.y * tangent.x;
-			float rBCrossT = rB.x * tangent.y - rB.y * tangent.x;
+			ContactConstraint constraint = constraints[i];
+			if (constraint.manifoldIndex < 0 || constraint.manifoldIndex >= manifolds.Count)
+				continue;
 
-			float tangentDenominator = totalInvMass
-				+ (rACrossT * rACrossT) * invInertiaA
-				+ (rBCrossT * rBCrossT) * invInertiaB;
+			var manifold = ref manifolds[constraint.manifoldIndex];
+			if (constraint.pointIndex < 0 || constraint.pointIndex >= manifold.pointCount)
+				continue;
 
-			if (tangentDenominator > Epsilon)
-			{
-				float jt = -nVector2.Dot(relativeVelocity, tangent) / tangentDenominator;
-				float frictionA = storage.GetFriction(indexA);
-				float frictionB = storage.GetFriction(indexB);
-				float mu = Math.Sqrt(frictionA * frictionB);
-				jt = Math.Clamp(jt, -j * mu, j * mu);
-
-				nVector2 frictionImpulse = tangent * jt;
-				velocityA += frictionImpulse * invMassA;
-				angularA += rACrossT * jt * invInertiaA;
-				velocityB -= frictionImpulse * invMassB;
-				angularB -= rBCrossT * jt * invInertiaB;
-			}
+			manifold.points[constraint.pointIndex].normalImpulse = constraint.normalImpulse;
+			manifold.points[constraint.pointIndex].tangentImpulse = constraint.tangentImpulse;
 		}
+	}
 
-		storage.velocities[indexA] = velocityA;
-		storage.velocities[indexB] = velocityB;
-		storage.angularVelocities[indexA] = angularA;
-		storage.angularVelocities[indexB] = angularB;
+	public int GetBufferCapacity()
+	{
+		return constraints.Capacity;
 	}
 
 	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds)
@@ -190,14 +400,14 @@ public static class ImpulseSolver
 		float invInertia = storage.invInertias[index];
 
 		nVector2 r = contactPoint - position;
-		nVector2 contactVelocity = velocity + .(-angularVelocity * r.y, angularVelocity * r.x);
+		nVector2 contactVelocity = velocity + nVector2.Cross(angularVelocity, r);
 
 		float velocityAlongNormal = nVector2.Dot(contactVelocity, normal);
 		if (velocityAlongNormal > 0.0f)
 			return;
 
 		float restitution = (-velocityAlongNormal < RestThreshold) ? 0.0f : storage.GetRestitution(index);
-		float rCrossN = r.x * normal.y - r.y * normal.x;
+		float rCrossN = nVector2.Cross(r, normal);
 		float denominator = invMass + (rCrossN * rCrossN) * invInertia;
 		if (denominator <= Epsilon)
 			return;
@@ -206,14 +416,14 @@ public static class ImpulseSolver
 		velocity += normal * (j * invMass);
 		angularVelocity += rCrossN * j * invInertia;
 
-		contactVelocity = velocity + .(-angularVelocity * r.y, angularVelocity * r.x);
+		contactVelocity = velocity + nVector2.Cross(angularVelocity, r);
 		nVector2 tangent = contactVelocity - normal * nVector2.Dot(contactVelocity, normal);
 		float tangentLength = tangent.Length;
 
 		if (tangentLength > 0.0001f)
 		{
 			tangent /= tangentLength;
-			float rCrossT = r.x * tangent.y - r.y * tangent.x;
+			float rCrossT = nVector2.Cross(r, tangent);
 			float tangentDenominator = invMass + (rCrossT * rCrossT) * invInertia;
 
 			if (tangentDenominator > Epsilon)

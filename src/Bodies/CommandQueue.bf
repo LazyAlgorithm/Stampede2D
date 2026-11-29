@@ -283,6 +283,12 @@ public class CommandQueue
 
 	public int Count => pending.Count;
 
+	// Sum of the reusable list capacities, used by the zero-allocation check.
+	public int GetBufferCapacity()
+	{
+		return pending.Capacity + due.Capacity;
+	}
+
 	public uint32 NextSequenceId()
 	{
 		uint32 result = nextSequenceId;

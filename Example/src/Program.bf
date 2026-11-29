@@ -28,6 +28,9 @@ class Program
 
 			if (args[argIndex] == "--test-broadphase-sleep")
 				return BroadphaseSleepTests.Run();
+
+			if (args[argIndex] == "--test-solver-stack")
+				return SolverStackTests.Run();
 		}
 
 		const int32 screenWidth = 800;

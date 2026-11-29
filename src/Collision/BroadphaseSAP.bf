@@ -182,6 +182,14 @@ public class BroadphaseSAP
 		InsertionSortPairs();
 	}
 
+	// Sum of the reusable list capacities, used by the zero-allocation check.
+	public int GetBufferCapacity()
+	{
+		return pairs.Capacity + order.Capacity + inOrder.Capacity
+			+ minXs.Capacity + maxXs.Capacity + minYs.Capacity + maxYs.Capacity
+			+ bodyStatic.Capacity + bodySleeping.Capacity + bodyFilters.Capacity;
+	}
+
 	// Clears the broadphase after a snapshot restore so the next Update rebuilds
 	// from the restored slots instead of trusting stale sorted entries.
 	public void Clear()

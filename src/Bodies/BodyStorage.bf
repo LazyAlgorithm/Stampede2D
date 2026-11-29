@@ -255,6 +255,22 @@ public class BodyStorage
 		return shapes.IsShapeValid(shapeId);
 	}
 
+	// Sensor shapes generate overlap events but are skipped by the solver.
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		return shapes.SetSensor(shapeId, isSensor);
+	}
+
+	public bool IsShapeSensor(ShapeId shapeId)
+	{
+		return shapes.IsSensor(shapeId);
+	}
+
+	public bool IsBodySensor(int index)
+	{
+		return shapes.IsFirstShapeSensor(index);
+	}
+
 	public int GetShapeCount(BodyId id)
 	{
 		int index;

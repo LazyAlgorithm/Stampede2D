@@ -18,7 +18,7 @@ namespace _2DPhysics.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 3;
+	public const uint32 FormatVersion = 4;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -147,6 +147,7 @@ public static class PhysicsSnapshot
 			writer.WriteI32(meta.poolIndex);
 			writer.WriteU32(meta.generation);
 			writer.WriteBool(meta.active);
+			writer.WriteBool(meta.isSensor);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -168,6 +169,9 @@ public static class PhysicsSnapshot
 		for (int i = 0; i < warmStart.Count; i++)
 		{
 			writer.WriteU64(warmStart[i].pairKey);
+			writer.WriteU64(warmStart[i].subKey);
+			writer.WriteU32(warmStart[i].featureId);
+			writer.WriteVector(warmStart[i].position);
 			writer.WriteFloat(warmStart[i].normalImpulse);
 			writer.WriteFloat(warmStart[i].tangentImpulse);
 		}
@@ -499,6 +503,7 @@ public static class PhysicsSnapshot
 			int poolIndex;
 			uint32 generation;
 			bool active;
+			bool isSensor;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -522,6 +527,8 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadBool(out active))
 				return false;
+			if (!reader.ReadBool(out isSensor))
+				return false;
 
 			var meta = ref shapes.metas[i];
 			meta.type = (ColliderType)type;
@@ -533,6 +540,7 @@ public static class PhysicsSnapshot
 			meta.poolIndex = poolIndex;
 			meta.generation = generation;
 			meta.active = active;
+			meta.isSensor = isSensor;
 		}
 
 		if (!ReadI32List(ref reader, shapes.firstShapeIndices))
@@ -576,15 +584,24 @@ public static class PhysicsSnapshot
 		for (int i = 0; i < warmStartCount; i++)
 		{
 			uint64 pairKey;
+			uint64 subKey;
+			uint32 featureId;
+			nVector2 position;
 			float normalImpulse;
 			float tangentImpulse;
 			if (!reader.ReadU64(out pairKey))
+				return false;
+			if (!reader.ReadU64(out subKey))
+				return false;
+			if (!reader.ReadU32(out featureId))
+				return false;
+			if (!reader.ReadVector(out position))
 				return false;
 			if (!reader.ReadFloat(out normalImpulse))
 				return false;
 			if (!reader.ReadFloat(out tangentImpulse))
 				return false;
-			warmStart[i] = .(pairKey, normalImpulse, tangentImpulse);
+			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
 		}
 
 		if (reader.failed || reader.position != buffer.Count)

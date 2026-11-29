@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using _2DPhysics.Bodies;
 using _2DPhysics.Colliders;
+using _2DPhysics.Collision;
 using _2DPhysics.Globals;
 
 namespace _2DPhysics.Serialization;
@@ -12,11 +14,30 @@ namespace _2DPhysics.Serialization;
 // +0.0f), which makes two bit-identical simulations hash identically.
 public static class StateHasher
 {
-	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, uint64 tickCount)
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart)
 	{
 		uint64 hash = ComputeBodies(storage, tickCount);
 		HashShapes(ref hash, shapes);
+		HashWarmStart(ref hash, warmStart);
 		return hash;
+	}
+
+	// The cached contact impulses decide next tick's trajectory, so a state hash
+	// that ignored them could call two divergent futures identical. The mirror
+	// list is emitted in deterministic manifold order.
+	private static void HashWarmStart(ref uint64 hash, List<WarmStartImpulse> warmStart)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)warmStart.Count);
+		for (int i = 0; i < warmStart.Count; i++)
+		{
+			var impulse = ref warmStart[i];
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.pairKey);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.subKey);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.featureId);
+			hash = HashVector(hash, impulse.position);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.normalImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.tangentImpulse);
+		}
 	}
 
 	public static uint64 ComputeBodies(BodyStorage storage, uint64 tickCount)
@@ -168,6 +189,7 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.isSensor ? (uint8)1 : (uint8)0);
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);

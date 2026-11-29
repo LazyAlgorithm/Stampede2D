@@ -176,7 +176,7 @@ public static class CollisionDetector
 		if (pair.typeA == .Chain || !DispatchSingle(storage, pair, out manifold))
 			return false;
 
-		FinalizeManifold(pair, ref manifold, 0);
+		FinalizeManifold(storage, pair, ref manifold, 0);
 		return true;
 	}
 
@@ -206,7 +206,7 @@ public static class CollisionDetector
 		if (!DispatchSingle(storage, pair, out manifold))
 			return 0;
 
-		FinalizeManifold(pair, ref manifold, 0);
+		FinalizeManifold(storage, pair, ref manifold, 0);
 		manifolds.Add(manifold);
 		return 1;
 	}
@@ -351,7 +351,7 @@ public static class CollisionDetector
 			if (!DispatchSegmentPair(storage, pair.indexA, pair.typeA, segment, out manifold))
 				continue;
 
-			FinalizeManifold(pair, ref manifold, ContactManifold.ComputeSubKey(chainShapeIndex, segmentIndex));
+			FinalizeManifold(storage, pair, ref manifold, ContactManifold.ComputeSubKey(chainShapeIndex, segmentIndex));
 
 			if (manifolds != null)
 				manifolds.Add(manifold);
@@ -386,7 +386,7 @@ public static class CollisionDetector
 		}
 	}
 
-	private static void FinalizeManifold(CanonicalPair pair, ref ContactManifold manifold, uint64 subKey)
+	private static void FinalizeManifold(BodyStorage storage, CanonicalPair pair, ref ContactManifold manifold, uint64 subKey)
 	{
 		manifold.bodyA = pair.canonicalA;
 		manifold.bodyB = pair.canonicalB;
@@ -394,8 +394,9 @@ public static class CollisionDetector
 		manifold.typeB = pair.typeB;
 		manifold.pairKey = pair.pairKey;
 		manifold.subKey = subKey;
-		// Sensor state is attached to shapes in P3b; until then every contact is solid.
-		manifold.isSensor = false;
+		// A pair is a sensor pair when either body's primary shape is a sensor;
+		// the solver and wake-on-touch both skip it, only the event buffer sees it.
+		manifold.isSensor = storage.shapes.IsFirstShapeSensor(pair.indexA) || storage.shapes.IsFirstShapeSensor(pair.indexB);
 		manifold.color = (uint32)(PhysicsMath.MixBits(pair.pairKey) >> 32);
 
 		if (pair.swapped)

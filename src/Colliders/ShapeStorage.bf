@@ -19,6 +19,7 @@ public struct ShapeMeta
 	public int poolIndex;
 	public uint32 generation;
 	public bool active;
+	public bool isSensor;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -255,6 +256,36 @@ public class ShapeStorage
 		for (int shapeIndex = GetFirstShapeIndex(bodyIndex); shapeIndex >= 0; shapeIndex = GetNextShapeIndex(shapeIndex))
 			count++;
 		return count;
+	}
+
+	// Sensor shapes produce overlap events but never an impulse response.
+	public bool SetSensor(ShapeId id, bool isSensor)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+
+		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	public bool IsSensor(ShapeId id)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		return metas[metaIndex].isSensor;
+	}
+
+	// Body-level sensor state used by the narrowphase: a pair is a sensor pair
+	// when either body's primary shape is a sensor, matching how body-level
+	// collision filters are derived.
+	public bool IsFirstShapeSensor(int bodyIndex)
+	{
+		int shapeIndex = GetFirstShapeIndex(bodyIndex);
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		return metas[shapeIndex].active && metas[shapeIndex].isSensor;
 	}
 
 	public bool TryGetCircleAt(int shapeIndex, out CircleShape shape)
@@ -572,6 +603,7 @@ public class ShapeStorage
 		meta.nextShapeIndex = -1;
 		meta.poolIndex = -1;
 		meta.active = true;
+		meta.isSensor = false;
 		meta.generation++;
 		if (meta.generation == 0)
 			meta.generation = 1;
@@ -646,6 +678,7 @@ public class ShapeStorage
 
 		meta.type = .None;
 		meta.active = false;
+		meta.isSensor = false;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;
 		meta.poolIndex = -1;

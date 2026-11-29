@@ -260,6 +260,11 @@ public struct Rigidbody
 		return world != null && world.RemoveShape(shapeId);
 	}
 
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		return world != null && world.SetShapeSensor(shapeId, isSensor);
+	}
+
 	public void ApplyForce(nVector2 force)
 	{
 		if (world != null)

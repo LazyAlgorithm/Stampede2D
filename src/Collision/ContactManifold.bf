@@ -1,6 +1,7 @@
 using System;
 using _2DPhysics.Bodies;
 using _2DPhysics.Colliders;
+using _2DPhysics.Globals;
 
 namespace _2DPhysics.Collision;
 
@@ -86,6 +87,17 @@ public struct ContactManifold
 		return ((uint64)(uint32)shapeIndex << 32) | (uint64)(uint32)segmentIndex;
 	}
 
+	// Key into PhysicsWorld.manifoldCache. A pair that produced a single manifold
+	// keys directly on its pairKey so the common case stays a plain pair lookup;
+	// decomposed sub-manifolds (chain segments) mix the sub-key in so every
+	// manifold of the tick gets its own cache slot.
+	public static uint64 ComputeCacheKey(uint64 pairKey, uint64 subKey)
+	{
+		if (subKey == 0)
+			return pairKey;
+		return pairKey ^ PhysicsMath.MixBits(subKey);
+	}
+
 	// Mirrors the manifold back to the caller's argument order after the
 	// canonical (typeA <= typeB) dispatch computed it. Contact points keep their
 	// order, so Detect(A, B) and Detect(B, A) share identical point arrays.
@@ -103,19 +115,26 @@ public struct ContactManifold
 	}
 }
 
-// Cached solver impulses keyed by the canonical pair key. The P3b warm-started
-// solver fills and consumes this cache; P1c only owns it so snapshot save and
-// restore already round-trip the rollback-relevant state it will hold. Entries
-// must be kept sorted by pairKey so snapshots and hashes stay deterministic.
+// Serialized form of one cached contact impulse. The warm-started solver stores
+// more than this in PhysicsWorld.manifoldCache (matched by feature id), but a
+// snapshot only needs the impulse values and the identity of the point that
+// owned them. Entries are emitted in manifold order, so pairKey is non-decreasing
+// and snapshots stay deterministic.
 public struct WarmStartImpulse
 {
 	public uint64 pairKey;
+	public uint64 subKey;
+	public uint32 featureId;
+	public nVector2 position;      // World contact position (nearest-point matching)
 	public float normalImpulse;
 	public float tangentImpulse;
 
-	public this(uint64 pairKey, float normalImpulse, float tangentImpulse)
+	public this(uint64 pairKey, uint64 subKey, uint32 featureId, nVector2 position, float normalImpulse, float tangentImpulse)
 	{
 		this.pairKey = pairKey;
+		this.subKey = subKey;
+		this.featureId = featureId;
+		this.position = position;
 		this.normalImpulse = normalImpulse;
 		this.tangentImpulse = tangentImpulse;
 	}

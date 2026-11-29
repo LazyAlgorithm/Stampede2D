@@ -28,9 +28,25 @@ public class PhysicsWorld
 	// allocate here.
 	private List<ContactManifold> manifoldBuffer = new .() ~ delete _;
 
-	// Canonical solver impulses carried between ticks. The warm-started solver in
-	// P3b fills and consumes this cache; it is rollback state already, so snapshot
-	// save/restore round-trips it (entries must stay sorted by pairKey).
+	// Every solid manifold of the current tick, in broadphase pair order. The
+	// solver resolves them after the pair loop so all velocity iterations see the
+	// same constraint set.
+	private List<ContactManifold> stepManifolds = new .() ~ delete _;
+
+	private ImpulseSolver solver = new .() ~ delete _;
+
+	// Reusable per-tick contact/sensor event buffers, cleared at the start of each
+	// Step() and filled during narrowphase.
+	private PhysicsEventBuffer eventBuffer = new .() ~ delete _;
+
+	// Warm-start manifolds from the previous tick, keyed by
+	// ContactManifold.ComputeCacheKey(pairKey, subKey). The solver only ever does
+	// point lookups here; iteration order never affects physics. Snapshot restore
+	// rebuilds it from warmStartImpulses.
+	public Dictionary<uint64, ContactManifold> manifoldCache = new .() ~ delete _;
+
+	// Flat, deterministic mirror of manifoldCache used by PhysicsSnapshot (and
+	// the state hash format's rollback story): one entry per contact point.
 	public List<WarmStartImpulse> warmStartImpulses = new .() ~ delete _;
 
 	private uint64 tickCount = 0;
@@ -180,6 +196,105 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return storage.IsShapeValid(shapeId);
+	}
+
+	// Marks a shape as a sensor: it still participates in broadphase/narrowphase
+	// and reports SensorEvents, but the solver ignores its manifolds, so sensor
+	// zones never deflect anything.
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeSensor(shapeId, isSensor);
+	}
+
+	public bool IsShapeSensor(ShapeId shapeId)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsShapeSensor(shapeId);
+	}
+
+	// Per-tick contact/sensor events, valid until the next Step(). The buffers are
+	// reused, so callers must copy anything they keep.
+	public int GetContactEventCount()
+	{
+		using (syncMonitor.Enter())
+			return eventBuffer.contactEvents.Count;
+	}
+
+	public bool TryGetContactEvent(int index, out ContactEvent contactEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= eventBuffer.contactEvents.Count)
+			{
+				contactEvent = .();
+				return false;
+			}
+
+			contactEvent = eventBuffer.contactEvents[index];
+			return true;
+		}
+	}
+
+	public int GetSensorEventCount()
+	{
+		using (syncMonitor.Enter())
+			return eventBuffer.sensorEvents.Count;
+	}
+
+	public bool TryGetSensorEvent(int index, out SensorEvent sensorEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= eventBuffer.sensorEvents.Count)
+			{
+				sensorEvent = .();
+				return false;
+			}
+
+			sensorEvent = eventBuffer.sensorEvents[index];
+			return true;
+		}
+	}
+
+	// Diagnostics for the zero-allocation check: the summed capacity of every
+	// reusable per-tick buffer. Once a scene reaches steady state this value must
+	// not change across Step() calls.
+	public int GetReusableBufferCapacity()
+	{
+		using (syncMonitor.Enter())
+		{
+			int total = 0;
+			total += commands.GetBufferCapacity();
+			total += broadphase.GetBufferCapacity();
+			total += manifoldBuffer.Capacity;
+			total += stepManifolds.Capacity;
+			total += solver.GetBufferCapacity();
+			total += eventBuffer.GetBufferCapacity();
+			total += warmStartImpulses.Capacity;
+			total += snapshotBuffer.Capacity;
+			return total;
+		}
+	}
+
+	public int GetManifoldCacheCount()
+	{
+		using (syncMonitor.Enter())
+			return manifoldCache.Count;
+	}
+
+	public int GetSolverConstraintCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.ConstraintCount;
+	}
+
+	// How many contact constraints of the last Step() found their cached impulse.
+	// Equals GetSolverConstraintCount() once a scene's contacts are steady.
+	public int GetWarmStartedConstraintCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.warmStartedCount;
 	}
 
 	public int GetShapeCount(BodyId id)
@@ -483,12 +598,13 @@ public class PhysicsWorld
 		}
 	}
 
-	// FNV-1a hash over the tick count and every active body in slot index order
-	// (plus the shape pools); two worlds with bit-identical state hash equally.
+	// FNV-1a hash over the tick count, every active body in slot index order, the
+	// shape pools and the warm-start impulse mirror; two worlds with bit-identical
+	// state (including the cached impulses that drive the next tick) hash equally.
 	public uint64 ComputeStateHash()
 	{
 		using (syncMonitor.Enter())
-			return StateHasher.Compute(storage, shapes, tickCount);
+			return StateHasher.Compute(storage, shapes, tickCount, warmStartImpulses);
 	}
 
 	public uint64 ComputeBodyStateHash()
@@ -520,6 +636,7 @@ public class PhysicsWorld
 				return false;
 
 			tickCount = restoredTick;
+			RebuildManifoldCache();
 			return true;
 		}
 	}
@@ -575,9 +692,17 @@ public class PhysicsWorld
 		}
 	}
 
-	// Advances the simulation by one fixed step. Public so lockstep clients and
-	// deterministic test harnesses can drive the world manually; Simulate() wraps
-	// it in a wall-clock fixed-timestep loop for interactive demos.
+	// Advances the simulation by one fixed step:
+	//   1. integrate velocities (gravity/forces/damping),
+	//   2. detect contacts on the start-of-tick transforms,
+	//   3. warm start + VelocityIterations sequential impulse iterations,
+	//   4. integrate positions from the solved velocities,
+	//   5. PositionIterations NGS corrections with LinearSlop,
+	//   6. publish impulses, sleep state and render state.
+	// Every buffer used here is owned and reused, so a steady-state step performs
+	// no heap allocation. Public so lockstep clients and deterministic test
+	// harnesses can drive the world manually; Simulate() wraps it in a wall-clock
+	// fixed-timestep loop for interactive demos.
 	public void Step(float deltaTime)
 	{
 		using (syncMonitor.Enter())
@@ -586,9 +711,8 @@ public class PhysicsWorld
 
 			int count = storage.generations.Count;
 
-			// Semi-implicit Euler integration (linear + angular) with accumulated
-			// forces/torques and per-body damping. Sleeping bodies hold their
-			// transform and velocity; every external mutation wakes them first.
+			// 1. Velocity integration. Positions move after the solver so contacts
+			// are detected on the transforms both bodies agreed on at tick start.
 			for (int i = 0; i < count; i++)
 			{
 				if (!storage.active[i])
@@ -611,9 +735,7 @@ public class PhysicsWorld
 
 				float angularVelocity = storage.angularVelocities[i];
 				if (!freezeRotation)
-				{
 					angularVelocity += storage.torques[i] * storage.invInertias[i] * deltaTime;
-				}
 
 				velocity *= 1.0f / (1.0f + storage.linearDampings[i] * deltaTime);
 				angularVelocity *= 1.0f / (1.0f + storage.angularDampings[i] * deltaTime);
@@ -621,37 +743,17 @@ public class PhysicsWorld
 				storage.velocities[i] = velocity;
 				storage.angularVelocities[i] = angularVelocity;
 
-				nVector2 position = storage.positions[i];
-				position += velocity * deltaTime;
-				storage.positions[i] = position;
-
-				if (!freezeRotation)
-				{
-					float rotation = storage.rotations[i];
-					rotation += angularVelocity * deltaTime;
-					storage.rotations[i] = rotation;
-				}
-
 				storage.forces[i] = .Zero;
 				storage.torques[i] = 0.0f;
 			}
 
-			if (useWorldBounds)
-			{
-				for (int i = 0; i < count; i++)
-				{
-					if (!storage.active[i])
-						continue;
-					if (storage.flags[i].HasFlag(.IsSleeping))
-						continue;
-					ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(i), worldBounds);
-				}
-			}
-
-			// Broadphase runs on the integrated transforms: refresh the world
-			// AABBs first, then let SAP emit the sorted candidate pairs.
+			// 2. Broadphase on the start-of-tick transforms, then narrowphase.
 			storage.UpdateAABBs();
 			broadphase.Update(storage);
+
+			eventBuffer.Clear();
+			stepManifolds.Clear();
+			solver.Begin();
 
 			for (int pairIndex = 0; pairIndex < broadphase.pairs.Count; pairIndex++)
 			{
@@ -675,18 +777,165 @@ public class PhysicsWorld
 				}
 
 				for (int manifoldIndex = 0; manifoldIndex < manifoldBuffer.Count; manifoldIndex++)
-					ImpulseSolver.ResolveContact(storage, manifoldBuffer[manifoldIndex]);
+				{
+					ContactManifold manifold = manifoldBuffer[manifoldIndex];
+					if (manifold.pointCount <= 0)
+						continue;
+
+					if (manifold.isSensor)
+					{
+						RecordSensorEvent(manifold);
+						continue;
+					}
+
+					eventBuffer.AddContact(manifold);
+
+					int stepIndex = stepManifolds.Count;
+					stepManifolds.Add(manifold);
+					solver.AddManifold(storage, manifold, stepIndex, manifoldCache);
+				}
 			}
+
+			// 3. Warm start from last tick's cached impulses, then the velocity
+			// iterations; the accumulated impulses are clamped inside the solver.
+			solver.WarmStart(storage);
+			solver.SolveVelocities(storage);
+
+			// 4. Integrate the solved velocities into the transforms.
+			solver.IntegratePositions(storage, deltaTime);
+
+			if (useWorldBounds)
+			{
+				for (int i = 0; i < count; i++)
+				{
+					if (!storage.active[i])
+						continue;
+					if (storage.flags[i].HasFlag(.IsSleeping))
+						continue;
+					ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(i), worldBounds);
+				}
+			}
+
+			// 5. NGS position correction removes penetration beyond LinearSlop.
+			solver.SolvePositions(storage);
+
+			// 6. Publish this tick's impulses as next tick's warm-start cache, then
+			// refresh sleep and render state.
+			solver.PublishImpulses(stepManifolds);
+			PublishManifoldCache();
 
 			// Auto-sleep uses the post-solver velocity, so a body resting on a
 			// contact still counts down instead of being kept awake by gravity.
 			for (int i = 0; i < count; i++)
 				storage.UpdateSleepState(i, deltaTime);
 
+			storage.UpdateAABBs();
 			storage.PublishRenderState();
 			lastStepTime = stopwatch.Elapsed.TotalSeconds;
 			tickCount++;
 		}
+	}
+
+	private void RecordSensorEvent(ContactManifold manifold)
+	{
+		int indexA;
+		int indexB;
+		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && storage.IsBodySensor(indexA);
+		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && storage.IsBodySensor(indexB);
+
+		BodyId sensorBody = manifold.bodyA;
+		BodyId otherBody = manifold.bodyB;
+		if (!sensorA && sensorB)
+		{
+			sensorBody = manifold.bodyB;
+			otherBody = manifold.bodyA;
+		}
+
+		eventBuffer.AddSensor(manifold, sensorBody, otherBody);
+	}
+
+	// Replaces the warm-start cache with this tick's solved manifolds and fills the
+	// flat snapshot mirror. Both structures are cleared and refilled without
+	// allocating once their capacity has grown to the scene's contact count.
+	private void PublishManifoldCache()
+	{
+		manifoldCache.Clear();
+		warmStartImpulses.Clear();
+
+		for (int i = 0; i < stepManifolds.Count; i++)
+		{
+			var manifold = ref stepManifolds[i];
+			SetCacheEntry(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), manifold);
+
+			for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
+			{
+				var point = ref manifold.points[pointIndex];
+				warmStartImpulses.Add(.(
+					manifold.pairKey,
+					manifold.subKey,
+					point.featureId,
+					point.position,
+					point.normalImpulse,
+					point.tangentImpulse));
+			}
+		}
+	}
+
+	private void SetCacheEntry(uint64 key, ContactManifold manifold)
+	{
+		uint64* existingKey;
+		ContactManifold* existingValue;
+		if (manifoldCache.TryGetRef(key, out existingKey, out existingValue))
+		{
+			*existingValue = manifold;
+			return;
+		}
+
+		manifoldCache.Add(key, manifold);
+	}
+
+	// Snapshot restore path: rebuilds manifoldCache from the restored flat impulse
+	// list. Points of one manifold arrive consecutively because PublishManifoldCache
+	// emits them in manifold order.
+	private void RebuildManifoldCache()
+	{
+		manifoldCache.Clear();
+
+		bool hasCurrent = false;
+		uint64 currentKey = 0;
+		ContactManifold current = .();
+
+		for (int i = 0; i < warmStartImpulses.Count; i++)
+		{
+			var impulse = warmStartImpulses[i];
+			uint64 key = ContactManifold.ComputeCacheKey(impulse.pairKey, impulse.subKey);
+
+			if (!hasCurrent || key != currentKey)
+			{
+				if (hasCurrent)
+					SetCacheEntry(currentKey, current);
+
+				current = .();
+				current.pairKey = impulse.pairKey;
+				current.subKey = impulse.subKey;
+				currentKey = key;
+				hasCurrent = true;
+			}
+
+			if (current.pointCount >= ContactManifold.MaxPoints)
+				continue;
+
+			ContactPoint point = .();
+			point.featureId = impulse.featureId;
+			point.position = impulse.position;
+			point.normalImpulse = impulse.normalImpulse;
+			point.tangentImpulse = impulse.tangentImpulse;
+			current.points[current.pointCount] = point;
+			current.pointCount++;
+		}
+
+		if (hasCurrent)
+			SetCacheEntry(currentKey, current);
 	}
 
 	private static bool HasTouchingManifold(List<ContactManifold> manifolds)
