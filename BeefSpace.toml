@@ -1,0 +1,12 @@
+FileVersion = 1
+
+[Workspace]
+StartupProject = "Example"
+
+[Projects]
+"2DPhysics" = {Path = "."}
+raylib-beef = {Path = "../../raylib-beef/raylib-beef"}
+Example = {Path = "Example"}
+
+[Configs.Debug.Linux64]
+ConfigSelections = {raylib-beef = {Config = "StaticDebug"}}

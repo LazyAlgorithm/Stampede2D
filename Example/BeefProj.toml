@@ -1,0 +1,11 @@
+FileVersion = 1
+
+[Project]
+Name = "Example"
+TargetType = "BeefGUIApplication"
+StartupObject = "Example.Program"
+
+[Dependencies]
+corlib = "*"
+"2DPhysics" = "*"
+raylib-beef = "*"

@@ -1,0 +1,6 @@
+FileVersion = 1
+
+[Project]
+Name = "2DPhysics"
+TargetType = "BeefLib"
+StartupObject = "_2DPhysics.Program"
