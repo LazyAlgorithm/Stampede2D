@@ -1,1 +1,415 @@
 # Stampede2D
+
+A deterministic, multi-threaded **2D rigid-body physics engine for [Beef](https://www.beeflang.org/)**.
+
+Stampede2D combines struct-of-arrays body storage, a sweep-and-prune broadphase, a
+warm-started sequential-impulse solver and a job-system-driven step pipeline. The core library
+has no rendering or platform dependencies, so the same world can drive a game client, a headless
+server, a lockstep netcode session or a test harness. The included `Example` project uses
+[raylib-beef](https://github.com/Starpelly/raylib-beef) for the interactive demo.
+
+> **Status: pre-1.0.** The API is used by the demo and the 19 test suites in this repository,
+> but it may still change between releases.
+
+---
+
+## Highlights
+
+- **Deterministic by design** — identical state hashes regardless of how many worker threads run
+  the step. A single-thread inline mode (`workerCount: 0`) is available for parity checks and
+  debugging.
+- **Parallel 11-stage `Step()`** — velocity integration, AABB refresh, broadphase, narrowphase,
+  warm start, velocity iterations, position integration, NGS position correction, sleep update and
+  bookkeeping all run through a persistent worker pool.
+- **Zero steady-state allocation** — every contact, manifold, constraint and solver buffer is owned
+  and reused; the allocation test runs thousands of ticks without allocating.
+- **Shapes** — circle, box (OBB), capsule, convex polygon, segment and chain, plus **compound
+  bodies** made from any mix of them.
+- **Contact pipeline** — sweep-and-prune broadphase, manifold caching, warm starting, NGS position
+  correction, sensor shapes, contact events and collision layers/groups.
+- **Sleeping** — union-find sleep islands with wake-on-touch, so settled piles stay asleep and a
+  single moving body does not keep waking its neighbours.
+- **16 joint types** — distance/rope/spring, revolute, prismatic, wheel, weld, friction, motor,
+  mouse, pulley, gear, groove, ratchet, damped rotary spring, rotary limit, simple motor and generic
+  joints; joints can be breakable and report reaction forces/torques.
+- **Rope builder** — `Rope.Build(...)` assembles a colliding, self-avoiding rope from capsule links
+  pinned end-to-end.
+- **Rollback support** — `SaveSnapshot()` / `RestoreSnapshot()` capture the whole world (including
+  warm-start impulses), and `ComputeStateHash()` produces a compact desync check.
+- **Deterministic command queue** — `PhysicsCommand` mutations carry `(targetTick, sequenceId)` so
+  networked peers apply the same input in the same tick order.
+
+## Requirements
+
+- A recent [Beef](https://www.beeflang.org/) toolchain (`BeefIDE` / `BeefBuild`).
+- For the interactive `Example` only: [raylib-beef](https://github.com/Starpelly/raylib-beef) and its
+  prebuilt raylib libraries. The `Stampede2D` library itself has **no external dependencies**.
+
+## Getting started
+
+### 1. Clone the repositories
+
+`BeefSpace.toml` expects raylib-beef as a sibling of the `BeefProjects` directory. The simplest
+layout is:
+
+```sh
+mkdir -p ~/BeefProjects
+git clone https://github.com/LazyAlgorithm/Stampede2D.git ~/BeefProjects/Stampede2D
+git clone https://github.com/Starpelly/raylib-beef.git ~/raylib-beef
+```
+
+If you keep `Stampede2D` somewhere else, edit the `raylib-beef` path in `BeefSpace.toml`:
+
+```toml
+[Projects]
+"Stampede2D" = {Path = "."}
+raylib-beef = {Path = "../../raylib-beef/raylib-beef"}
+Example = {Path = "Example"}
+```
+
+### 2. Build
+
+Open `BeefSpace.toml` in the Beef IDE and build the `Example` project, or use `BeefBuild`:
+
+```sh
+cd ~/BeefProjects/Stampede2D
+BeefBuild -config=Release
+```
+
+The library alone can be built with:
+
+```sh
+BeefBuild -config=Release -project=Stampede2D
+```
+
+### 3. Run the demo
+
+```sh
+BeefBuild -config=Release -run
+```
+
+Or launch the compiled binary directly (path depends on platform and config):
+
+```sh
+./build/Release_Linux64/Example/Example
+# Windows: build\Release_Windows64\Example\Example.exe
+```
+
+### 4. Run the tests
+
+The example executable contains 19 headless test suites:
+
+```sh
+BeefBuild -config=Release -run -args --test-all
+# or
+./build/Release_Linux64/Example/Example --test-all
+```
+
+Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
+`--test-mt-parity`, `--test-joint-stress` or `--test-sleep-pile`. Run the binary with no arguments
+to start the interactive demo.
+
+### Demo controls
+
+| Input | Action |
+| --- | --- |
+| `1` / `2` / `3` / `4` | Spawn a circle / box / capsule / polygon at the mouse |
+| Right click | Spawn a random body |
+| Left drag a body | Grab it with a mouse joint |
+| Left click empty space | Radial impulse blast |
+| `B` / `C` / `H` | Toggle AABBs / contact points / HUD |
+| `J` | Toggle joint debug rendering |
+| `T` | Toggle between automatic workers and single-thread mode |
+| `X` | Clear spawned bodies |
+
+## Using it in your own project
+
+Add the repository to your `BeefSpace.toml`:
+
+```toml
+[Projects]
+"Stampede2D" = {Path = "../Stampede2D"}
+```
+
+Then depend on it from your project's `BeefProj.toml`:
+
+```toml
+[Dependencies]
+corlib = "*"
+"Stampede2D" = "*"
+```
+
+```beef
+using Stampede2D;
+using Stampede2D.Bodies;
+```
+
+## Quick start: a headless world
+
+```beef
+using System;
+using Stampede2D;
+using Stampede2D.Bodies;
+
+class Program
+{
+	public static int Main(String[] args)
+	{
+		PhysicsWorld world = scope .();
+
+		// The world defaults to a solid 16 x 12 m boundary. Disable it or call
+		// SetWorldBounds(width, height) if your play area is larger.
+		world.useWorldBounds = false;
+
+		// Static ground box, centered on the origin: 20 m wide, 1 m tall.
+		Rigidbody ground = world.AddBody(.Zero, isStatic: true);
+		ground.AddBoxShape(20.0f, 1.0f);
+
+		// Dynamic ball that falls onto it.
+		Rigidbody ball = world.AddBody(.(0.0f, 10.0f), 1.0f);
+		ball.SetCircleShape(0.5f, restitution: 0.6f, friction: 0.4f);
+
+		for (int i = 0; i < 300; i++)
+			world.Step(1.0f / 60.0f);
+
+		Console.WriteLine(scope $"ball: {ball.position.x}, {ball.position.y}");
+		return 0;
+	}
+}
+```
+
+`Step(dt)` advances the world exactly once with the delta you pass, which is what a lockstep or
+rollback client should use. For interactive apps, `world.Simulate()` starts a fixed 60 Hz loop on a
+background thread; call `world.Stop()` before disposing the world.
+
+Positions and rotations are interpolated between the last two physics ticks for smooth rendering:
+
+```beef
+float alpha = world.Alpha; // 0..1 between ticks; meaningful while Simulate() is running
+
+Vector2D position;
+float rotation;
+if (ball.TryGetRenderTransform(alpha, out position, out rotation))
+{
+	// Draw the body at `position` with `rotation` radians.
+}
+```
+
+Beef requires `out` variables to be declared before the call, as shown above.
+
+## Joints
+
+All joints are created through `PhysicsWorld` (or the matching `Rigidbody` convenience method) and
+return a `JointId` handle.
+
+```beef
+using Stampede2D.Joints;
+
+Rigidbody anchor = world.AddBody(.(0.0f, 6.0f), isStatic: true);
+anchor.AddBoxShape(0.4f, 0.4f);
+
+Rigidbody plank = world.AddBody(.(2.0f, 6.0f), 1.0f);
+plank.AddBoxShape(1.0f, 0.2f, restitution: 0.1f, friction: 0.6f);
+
+// Hinge at the plank's left edge.
+JointId hinge = world.AddRevoluteJoint(anchor.id, plank.id, .(1.5f, 6.0f));
+
+// Optional motor and angular limits (radians).
+world.SetJointMotor(hinge, true, speed: 2.0f, maxMagnitude: 40.0f);
+world.SetJointLimits(hinge, true, lower: -1.0f, upper: 1.0f);
+
+// A soft spring between two bodies, anchored at world points.
+world.AddSpringJoint(anchor.id, plank.id, .(0.0f, 6.0f), .(2.0f, 6.0f),
+	restLength: 1.5f, frequency: 4.0f, dampingRatio: 0.7f);
+
+// Breakable weld: it snaps once the reaction force or torque exceeds a threshold.
+JointId weld = world.AddWeldJoint(anchor.id, plank.id, .(1.5f, 6.0f));
+world.SetJointBreakThresholds(weld, force: 500.0f, torque: 200.0f);
+
+float force;
+float torque;
+if (world.TryGetJointReaction(weld, out force, out torque))
+{
+	// Inspect the current constraint load.
+}
+
+JointBreakEvent breakEvent;
+for (int i = 0; i < world.GetJointBreakEventCount(); i++)
+{
+	if (world.TryGetJointBreakEvent(i, out breakEvent))
+	{
+		// React to the joint that just broke this tick.
+	}
+}
+```
+
+Available creation APIs include `AddDistanceJoint`, `AddSpringJoint`, `AddRevoluteJoint`,
+`AddPrismaticJoint`, `AddWheelJoint`, `AddWeldJoint`, `AddFrictionJoint`, `AddMotorJoint`,
+`AddMouseJoint`, `AddPulleyJoint`, `AddGearJoint`, `AddGrooveJoint`, `AddRatchetJoint`,
+`AddDampedRotarySpring`, `AddRotaryLimit`, `AddSimpleMotor` and `AddGenericJoint`. The `*JointDef`
+structs expose every parameter (anchors, limits, motors, springs, breakability, `collideConnected`)
+for callers that need full control or deterministic joint creation.
+
+## Ropes
+
+`Rope.Build` creates a chain of capsule links pinned together with revolute joints. The first link is
+pinned to a fixed world point, and all links share a negative collision group, so they collide with
+the world but not with each other.
+
+```beef
+using System.Collections;
+using Stampede2D.Ropes;
+
+List<Rigidbody> links = scope .();
+List<JointId> pins = scope .();
+
+Rope.Build(world, .(-3.0f, 9.0f), .(3.0f, 9.0f), linkCount: 16,
+	radius: 0.08f, links: links, joints: pins);
+```
+
+## Sensors, events and collision filtering
+
+Mark any shape as a sensor to detect overlap without deflecting anything:
+
+```beef
+using Stampede2D.Colliders;
+using Stampede2D.Collision;
+
+Rigidbody trigger = world.AddBody(.(0.0f, 5.0f), isStatic: true);
+ShapeId triggerShape = trigger.AddBoxShape(4.0f, 2.0f);
+world.SetShapeSensor(triggerShape, true);
+
+// After a Step():
+SensorEvent sensorEvent;
+for (int i = 0; i < world.GetSensorEventCount(); i++)
+{
+	if (world.TryGetSensorEvent(i, out sensorEvent))
+		HandleOverlap(sensorEvent.sensorBody, sensorEvent.otherBody);
+}
+
+ContactEvent contactEvent;
+for (int i = 0; i < world.GetContactEventCount(); i++)
+{
+	if (world.TryGetContactEvent(i, out contactEvent))
+		HandleContact(contactEvent);
+}
+```
+
+Event buffers are reused and valid only until the next `Step()`; copy anything you keep.
+
+Collision filtering is Box2D-style: a pair collides when each side's category bit appears in the
+other side's mask, and a non-zero group index overrides the mask test.
+
+```beef
+CollisionFilter playerLayer = CollisionFilter.Default;
+playerLayer.categoryBits = 0x0001;
+playerLayer.maskBits = 0x0002;
+
+CollisionFilter ghostLayer = CollisionFilter.Default;
+ghostLayer.categoryBits = 0x0002;
+ghostLayer.maskBits = 0x0001;
+
+ShapeId ghostShape = ghost.AddCircleShape(0.5f, filter: ghostLayer);
+```
+
+Filters are passed to the `Add*Shape` methods; the single-shape `Set*Shape` helpers use the default
+filter.
+
+## Determinism, snapshots and rollback
+
+Physics is stepped with the delta you provide, so a tick is a pure function of the current state and
+the commands applied at that tick. Trigonometry is implemented in pure Beef (Cody-Waite range
+reduction and float polynomials) instead of calling the host `libm`, so results do not depend on
+glibc/ucrt/libSystem. The multi-threaded pipeline merges every parallel stage back in a fixed order,
+and constrains contacts and joints with a deterministic greedy colouring pass.
+
+```beef
+// workerCount: -1 or omitted = automatic (logical CPUs - 1).
+// workerCount:  0            = deterministic single-thread inline mode.
+PhysicsWorld world = scope .(workerCount: 0);
+
+world.SaveSnapshot();
+for (int i = 0; i < 120; i++)
+	world.Step(1.0f / 60.0f);
+uint64 hash = world.ComputeStateHash();
+
+// Rewind to the saved tick (used by rollback netcode).
+world.RestoreSnapshot();
+```
+
+Every mutation that needs to be replayed should go through the command queue with an explicit
+target tick and sequence id:
+
+```beef
+world.QueueCommand(PhysicsCommand.SetVelocity(ball.id, .(5.0f, 0.0f),
+	targetTick: world.TickCount + 1, sequenceId: 42));
+```
+
+Commands are applied at the start of the step whose tick number matches `targetTick`, sorted by
+`(targetTick, sequenceId)`, which keeps independent peers in lockstep.
+
+The test suite verifies parity by running the same 512-body scene with different worker counts and
+comparing hashes, and exercises snapshot/restore in the joint stress suite.
+
+## Performance notes
+
+Indicative numbers from `--test-all` on a 24-logical-CPU Linux machine, Release build:
+
+- 512 mixed bodies with chain terrain, 1800 ticks: ~436 ticks/s (23 workers).
+- 300-joint, 150-plank bridge, 1800 ticks: ~11,500 ticks/s.
+- Single-thread parity run: identical final hash to the multi-threaded run.
+- Steady-state step allocation: zero; the allocation suite verifies the reusable buffer capacity
+  does not grow.
+
+Run the same suite in Debug and Release to compare.
+
+## How it works
+
+The step pipeline is laid out for cache locality and deterministic parallelism:
+
+1. Velocity integration over struct-of-arrays body slots.
+2. Parallel AABB refresh, then a serial sweep-and-prune broadphase.
+3. Narrowphase over disjoint candidate-pair slices, merged back in pair order.
+4. Serial wake propagation, contact/sensor event collection and greedy constraint-graph colouring.
+5. Colour-major constraints: serial warm start, parallel per-colour velocity iterations, parallel
+   position integration and parallel NGS position correction.
+6. Parallel rest-timer updates, serial island sleep and the cache/render swap.
+
+Supporting pieces:
+
+- `BodyStorage` / `ShapeStorage` / `JointStorage` — generation-checked handles (`BodyId`,
+  `ShapeId`, `JointId`) over flat arrays.
+- `ImpulseSolver` — warm-started sequential impulses with friction and rolling resistance.
+- `ConstraintGraph` — deterministic greedy colouring across contacts *and* joints.
+- `JobSystem` — persistent worker pool with chunked range claiming and an inline fallback.
+- `PhysicsSnapshot` / `StateHasher` — flat serialization and FNV-based state hashes.
+- `PhysicsSettings` — gravity, fixed delta, iteration counts, slop and sleep tolerances. These are
+  compile-time constants in `src/Globals/PhysicsSettings.bf`.
+
+## Project layout
+
+```
+src/                 Core library (no external dependencies)
+  Bodies/            SoA body storage, Rigidbody handle, command queue
+  Colliders/         Shapes, AABB, collision filters
+  Collision/         Broadphase, narrowphase, manifolds, solver, events, colouring
+  DataTypes/         Vector2D, Rotation2D
+  Globals/           PhysicsMath (deterministic trig), PhysicsSettings
+  Joints/            Joint definitions, storage, solver and all joint types
+  Ropes/             Rope builder
+  Serialization/     Snapshot format and state hasher
+  Threading/         JobSystem
+Example/src/         raylib demo, visualizers and 19 headless test suites
+```
+
+## Status and limitations
+
+- 2D only.
+- No raycasting or continuous collision detection (CCD) yet.
+- The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
+  `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.
+- The API is pre-1.0 and may change.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
