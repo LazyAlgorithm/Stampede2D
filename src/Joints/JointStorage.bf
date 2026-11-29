@@ -37,9 +37,13 @@ public class JointStorage
 
 	public List<JointMeta> metas = new .() ~ delete _;
 	public List<DistanceJoint> distanceJoints = new .() ~ delete _;
+	public List<RevoluteJoint> revoluteJoints = new .() ~ delete _;
+	public List<MouseJoint> mouseJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
+	public List<int> freeRevoluteJoints = new .() ~ delete _;
+	public List<int> freeMouseJoints = new .() ~ delete _;
 
 	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
 	// not allocate in steady state.
@@ -208,6 +212,167 @@ public class JointStorage
 			AttachToChain(index, bodyIndexB);
 	}
 
+	public JointId CreateRevoluteJoint(RevoluteJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateRevoluteJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Revolute joint. The reference angle is captured
+	// from the current body rotations unless the def supplies one explicitly.
+	public void ApplyCreateRevoluteJoint(JointId id, RevoluteJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerAngle = def.lowerAngle;
+		float upperAngle = def.upperAngle;
+		if (upperAngle < lowerAngle)
+		{
+			float swap = lowerAngle;
+			lowerAngle = upperAngle;
+			upperAngle = swap;
+		}
+
+		int poolIndex = AllocateRevoluteSlot();
+		RevoluteJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.lowerAngle = lowerAngle;
+		joint.upperAngle = upperAngle;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.dampingRatio;
+		revoluteJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.enableLimit)
+			flags = flags | .EnableLimit;
+		if (def.enableMotor)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Revolute;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateMouseJoint(MouseJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateMouseJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Mouse joint. The body is bodyA; bodyB is the
+	// fixed world target, so the joint has no second body to wake.
+	public void ApplyCreateMouseJoint(JointId id, MouseJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.body, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateMouseSlot();
+		MouseJoint joint = default;
+		joint.localAnchorA = def.localAnchor;
+		joint.target = def.target;
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 5.0f;
+		joint.dampingRatio = def.dampingRatio;
+		mouseJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled | .UseSpring | .IsWorldAnchor;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Mouse;
+		meta.bodyA = def.body;
+		meta.bodyB = BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+	}
+
 	public bool Destroy(JointId id)
 	{
 		int index;
@@ -220,9 +385,19 @@ public class JointStorage
 		if (meta.bodyB.IsValid)
 			DetachFromChain(index, (int)meta.bodyB.index);
 
-		if (meta.type == .Distance && meta.poolIndex >= 0)
+		if (meta.poolIndex >= 0)
 		{
-			freeDistanceJoints.Add(meta.poolIndex);
+			switch (meta.type)
+			{
+			case .Distance:
+				freeDistanceJoints.Add(meta.poolIndex);
+			case .Revolute:
+				freeRevoluteJoints.Add(meta.poolIndex);
+			case .Mouse:
+				freeMouseJoints.Add(meta.poolIndex);
+			default:
+				break;
+			}
 			meta.poolIndex = -1;
 		}
 
@@ -283,6 +458,115 @@ public class JointStorage
 		metas[index].breakTorque = torque;
 		if (force < float.MaxValue || torque < float.MaxValue)
 			metas[index].flags = metas[index].flags | .Breakable;
+		return true;
+	}
+
+	// Queued motor setter: updates the flag and, for revolute joints, the target
+	// speed and torque cap. Disabling also clears the accumulated motor impulse so
+	// re-enabling never warm-starts from stale torque.
+	public bool SetMotor(JointId id, bool enabled, float speed, float maxMagnitude)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		// Only motor-capable types consume the flag; a Distance joint must not
+		// become pinned awake by an unrelated command.
+		if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+			return false;
+
+		if (enabled)
+			meta.flags = meta.flags | .EnableMotor;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+		var joint = ref revoluteJoints[meta.poolIndex];
+		joint.motorSpeed = speed;
+		joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+		if (!enabled)
+			joint.motorImpulse = 0.0f;
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued limit setter. Only revolute-style joints currently consume it; the
+	// bodies are still woken by the command application.
+	public bool SetLimits(JointId id, bool enabled, float lower, float upper)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+			return false;
+
+		if (enabled)
+			meta.flags = meta.flags | .EnableLimit;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+		var joint = ref revoluteJoints[meta.poolIndex];
+		float newLower = lower;
+		float newUpper = upper;
+		if (newUpper < newLower)
+		{
+			float swap = newLower;
+			newLower = newUpper;
+			newUpper = swap;
+		}
+		joint.lowerAngle = newLower;
+		joint.upperAngle = newUpper;
+		joint.lowerImpulse = 0.0f;
+		joint.upperImpulse = 0.0f;
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued mouse-target setter. Moving the target also resets the accumulated
+	// soft impulse so the drag follows the new point without a stale kick.
+	public bool SetTarget(JointId id, nVector2 target)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Mouse || meta.poolIndex < 0 || meta.poolIndex >= mouseJoints.Count)
+			return false;
+
+		var joint = ref mouseJoints[meta.poolIndex];
+		joint.target = target;
+		joint.pointImpulse = .Zero;
+		return true;
+	}
+
+	public bool TryGetRevoluteJoint(JointId id, out RevoluteJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Revolute || metas[index].poolIndex < 0)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = revoluteJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Mouse || metas[index].poolIndex < 0)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = mouseJoints[metas[index].poolIndex];
 		return true;
 	}
 
@@ -349,8 +633,10 @@ public class JointStorage
 
 	public int GetBufferCapacity()
 	{
-		return metas.Capacity + distanceJoints.Capacity + freeMetas.Capacity
-			+ freeDistanceJoints.Capacity + destroyScratch.Capacity;
+		return metas.Capacity + distanceJoints.Capacity + revoluteJoints.Capacity
+			+ mouseJoints.Capacity + freeMetas.Capacity + freeDistanceJoints.Capacity
+			+ freeRevoluteJoints.Capacity + freeMouseJoints.Capacity
+			+ destroyScratch.Capacity;
 	}
 
 	private int AllocateDistanceSlot()
@@ -367,6 +653,40 @@ public class JointStorage
 
 		DistanceJoint joint = default;
 		distanceJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateRevoluteSlot()
+	{
+		int poolIndex;
+		if (freeRevoluteJoints.Count > 0)
+			poolIndex = freeRevoluteJoints.PopBack();
+		else
+		{
+			poolIndex = revoluteJoints.Count;
+			RevoluteJoint fresh = default;
+			revoluteJoints.Add(fresh);
+		}
+
+		RevoluteJoint joint = default;
+		revoluteJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateMouseSlot()
+	{
+		int poolIndex;
+		if (freeMouseJoints.Count > 0)
+			poolIndex = freeMouseJoints.PopBack();
+		else
+		{
+			poolIndex = mouseJoints.Count;
+			MouseJoint fresh = default;
+			mouseJoints.Add(fresh);
+		}
+
+		MouseJoint joint = default;
+		mouseJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

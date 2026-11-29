@@ -1,9 +1,9 @@
 namespace Stampede2D.Joints;
 
-// Every joint kind the engine exposes. Only Distance is implemented in P6a;
-// the remaining values reserve the deterministic enum ordering used to sort
-// joint constraint blocks by (type, jointIndex) during assembly, so adding a
-// type later never reorders existing ones.
+// Every joint kind the engine exposes. Distance (P6a), Revolute and Mouse (P6b)
+// are implemented; the remaining values reserve the deterministic enum ordering
+// used to sort joint constraint blocks by (type, jointIndex) during assembly, so
+// adding a type later never reorders existing ones.
 public enum JointType : uint8
 {
 	None = 0,
@@ -27,7 +27,7 @@ public enum JointType : uint8
 
 // Per-joint configuration flags. Enabled and CollideConnected describe the
 // pair-level behavior; EnableLimit/EnableMotor/UseSpring keep the connected
-// bodies awake and drive the extra rows a future type will assemble.
+// bodies awake and drive the extra limit/motor/soft rows during assembly.
 public enum JointFlags : uint16
 {
 	None = 0,

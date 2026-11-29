@@ -291,6 +291,30 @@ public struct Rigidbody
 		return JointId.Invalid;
 	}
 
+	// Revolute hinge from this body to another, sharing one world anchor.
+	public JointId AddRevoluteJoint(Rigidbody other, nVector2 worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRevoluteJoint(id, other.id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Revolute hinge pinned to a fixed world point.
+	public JointId AddRevoluteJointToWorld(nVector2 worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRevoluteJoint(id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Drag joint pulling this body towards a world target.
+	public JointId AddMouseJoint(nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	{
+		if (world != null)
+			return world.AddMouseJoint(id, target, maxForce, frequency, dampingRatio);
+		return JointId.Invalid;
+	}
+
 	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
 	{
 		return world != null && world.SetShapeSensor(shapeId, isSensor);

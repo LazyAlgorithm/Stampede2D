@@ -448,6 +448,64 @@ public class PhysicsWorld
 		}
 	}
 
+	// Revolute (hinge/pin) joint from a fully authored definition.
+	public JointId AddRevoluteJoint(RevoluteJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateRevoluteJoint(def);
+	}
+
+	// Revolute joint whose two body-local anchors share one world anchor.
+	public JointId AddRevoluteJoint(BodyId bodyA, BodyId bodyB, nVector2 worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateRevoluteJoint(def);
+		}
+	}
+
+	// Revolute hinge pinned to a fixed world point.
+	public JointId AddRevoluteJoint(BodyId bodyA, nVector2 worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateRevoluteJoint(def);
+		}
+	}
+
+	// Mouse (drag) joint from a fully authored definition.
+	public JointId AddMouseJoint(MouseJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateMouseJoint(def);
+	}
+
+	// Drag joint pulling the body center towards a world target.
+	public JointId AddMouseJoint(BodyId body, nVector2 target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	{
+		using (syncMonitor.Enter())
+		{
+			MouseJointDef def = MouseJointDef.Default();
+			def.body = body;
+			def.target = target;
+			def.maxForce = maxForce;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			return joints.CreateMouseJoint(def);
+		}
+	}
+
+	// Queued mouse-target update; wakes the dragged body.
+	public void SetJointTarget(JointId id, nVector2 target)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointTarget(id, target));
+	}
+
 	// Pre-assigns a joint slot for a queued CreateJoint command. The handle is
 	// deterministic and remains invalid until the command is applied.
 	public JointId ReserveJointSlot()
@@ -556,7 +614,73 @@ public class PhysicsWorld
 		}
 	}
 
-	// Current world-space anchors of a distance joint (for debug drawing/tests).
+	public bool TryGetRevoluteJoint(JointId id, out RevoluteJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetRevoluteJoint(id, out joint);
+	}
+
+	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetMouseJoint(id, out joint);
+	}
+
+	// Relative joint angle of a revolute joint. World-anchored hinges report the
+	// body rotation relative to the captured reference angle.
+	public bool GetJointAngle(JointId id, out float angle)
+	{
+		angle = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+			JointMeta meta = joints.metas[index];
+			if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= joints.revoluteJoints.Count)
+				return false;
+
+			int indexA;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				return false;
+
+			RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
+			int indexB;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
+				angle = storage.rotations[indexB] - storage.rotations[indexA] - joint.referenceAngle;
+			else
+				angle = storage.rotations[indexA] - joint.referenceAngle;
+			return true;
+		}
+	}
+
+	// Relative angular velocity of a revolute joint (radians/second).
+	public bool GetJointSpeed(JointId id, out float speed)
+	{
+		speed = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+			JointMeta meta = joints.metas[index];
+			if (meta.type != .Revolute)
+				return false;
+
+			int indexA;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				return false;
+
+			int indexB;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
+				speed = storage.angularVelocities[indexB] - storage.angularVelocities[indexA];
+			else
+				speed = storage.angularVelocities[indexA];
+			return true;
+		}
+	}
+
+	// Current world-space anchors of a joint (for debug drawing/tests).
 	public bool TryGetJointWorldAnchors(JointId id, out nVector2 anchorA, out nVector2 anchorB)
 	{
 		anchorA = .Zero;
@@ -569,20 +693,46 @@ public class PhysicsWorld
 				return false;
 
 			JointMeta meta = joints.metas[index];
-			if (meta.type != .Distance || meta.poolIndex < 0 || meta.poolIndex >= joints.distanceJoints.Count)
+			if (meta.poolIndex < 0)
 				return false;
 
-			DistanceJoint joint = joints.distanceJoints[meta.poolIndex];
+			nVector2 localAnchorA;
+			nVector2 localAnchorB;
+			nVector2 worldAnchorB;
+			if (meta.type == .Distance && meta.poolIndex < joints.distanceJoints.Count)
+			{
+				DistanceJoint joint = joints.distanceJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Revolute && meta.poolIndex < joints.revoluteJoints.Count)
+			{
+				RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Mouse && meta.poolIndex < joints.mouseJoints.Count)
+			{
+				MouseJoint joint = joints.mouseJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = .Zero;
+				worldAnchorB = joint.target;
+			}
+			else
+				return false;
+
 			int bodyIndexA;
 			int bodyIndexB = -1;
 			if (!storage.TryGetIndex(meta.bodyA, out bodyIndexA))
 				return false;
 
-			anchorA = storage.positions[bodyIndexA] + joint.localAnchorA.Rotate(storage.rotations[bodyIndexA]);
+			anchorA = storage.positions[bodyIndexA] + localAnchorA.Rotate(storage.rotations[bodyIndexA]);
 			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndexB))
-				anchorB = storage.positions[bodyIndexB] + joint.localAnchorB.Rotate(storage.rotations[bodyIndexB]);
+				anchorB = storage.positions[bodyIndexB] + localAnchorB.Rotate(storage.rotations[bodyIndexB]);
 			else
-				anchorB = joint.worldAnchorB;
+				anchorB = worldAnchorB;
 			return true;
 		}
 	}
@@ -1854,6 +2004,10 @@ public class PhysicsWorld
 			storage.RemoveShape(command.shape);
 		case .CreateJoint:
 			joints.ApplyCreateJoint(command.joint, command.jointDef);
+		case .CreateRevoluteJoint:
+			joints.ApplyCreateRevoluteJoint(command.joint, command.revoluteDef);
+		case .CreateMouseJoint:
+			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
 		case .DestroyJoint:
 			WakeJointBodies(command.joint);
 			joints.Destroy(command.joint);
@@ -1865,8 +2019,13 @@ public class PhysicsWorld
 			joints.SetBreakThresholds(command.joint, command.scalar, command.scalar2);
 		case .SetJointMotor:
 			WakeJointBodies(command.joint);
+			joints.SetMotor(command.joint, command.boolValue, command.scalar, command.scalar2);
 		case .SetJointLimits:
 			WakeJointBodies(command.joint);
+			joints.SetLimits(command.joint, command.boolValue, command.scalar, command.scalar2);
+		case .SetJointTarget:
+			WakeJointBodies(command.joint);
+			joints.SetTarget(command.joint, command.vector);
 		case .WakeJoint:
 			WakeJointBodies(command.joint);
 		default:

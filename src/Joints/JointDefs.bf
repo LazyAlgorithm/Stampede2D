@@ -123,3 +123,115 @@ public struct DistanceJointDef
 		return def;
 	}
 }
+
+// Authoring data for a Revolute (hinge/pin) joint. The two body-local anchors
+// become coincident; the relative angle may be limited and/or driven by a motor.
+// bodyB == Invalid anchors the joint to worldAnchorB, in which case the joint
+// angle follows body A's rotation relative to the captured reference angle.
+public struct RevoluteJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public nVector2 localAnchorA;
+	public nVector2 localAnchorB;
+	public nVector2 worldAnchorB;
+
+	public float referenceAngle;    // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle; // true = derive from the body rotations
+
+	public bool enableLimit;
+	public float lowerAngle;
+	public float upperAngle;
+
+	public bool enableMotor;
+	public float motorSpeed;
+	public float maxMotorTorque;
+
+	public float frequency;         // Soft-limit frequency (0 = hard limit)
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RevoluteJointDef Default()
+	{
+		RevoluteJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.lowerAngle = -PhysicsMath.Pi;
+		def.upperAngle = PhysicsMath.Pi;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a world-anchored hinge whose
+	// fixed point is worldAnchorB.
+	public static RevoluteJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, nVector2 worldAnchor)
+	{
+		RevoluteJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
+// towards the world-space target by two soft rows; maxForce caps the impulse.
+public struct MouseJointDef
+{
+	public BodyId body;
+
+	public nVector2 localAnchor;    // Body-local grabbed point (Zero = center)
+	public nVector2 target;         // World-space target
+
+	public float maxForce;
+	public float frequency;
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static MouseJointDef Default()
+	{
+		MouseJointDef def = .();
+		def.body = BodyId.Invalid;
+		def.maxForce = 1000.0f;
+		def.frequency = 5.0f;
+		def.dampingRatio = 0.7f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}

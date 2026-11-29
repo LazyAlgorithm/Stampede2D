@@ -38,7 +38,10 @@ public enum PhysicsCommandType : uint8
 	SetJointBreakThresholds,
 	SetJointMotor,
 	SetJointLimits,
-	WakeJoint
+	SetJointTarget,
+	WakeJoint,
+	CreateRevoluteJoint,
+	CreateMouseJoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -62,8 +65,11 @@ public struct PhysicsCommand
 
 	// CreateJoint carries the pre-assigned id plus the full typed definition, so
 	// a lockstep peer can reproduce the joint deterministically without relying
-	// on local allocation order.
+	// on local allocation order. Revolute/Mouse use their own typed defs so every
+	// command stays a fixed-size value that can be queued and replayed.
 	public DistanceJointDef jointDef;
+	public RevoluteJointDef revoluteDef;
+	public MouseJointDef mouseDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -295,6 +301,28 @@ public struct PhysicsCommand
 		return command;
 	}
 
+	public static PhysicsCommand CreateRevoluteJoint(RevoluteJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRevoluteJoint;
+		command.joint = id;
+		command.revoluteDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateMouseJoint(MouseJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateMouseJoint;
+		command.joint = id;
+		command.mouseDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
 	public static PhysicsCommand DestroyJoint(JointId joint, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
@@ -352,6 +380,17 @@ public struct PhysicsCommand
 		command.boolValue = enabled;
 		command.scalar = lower;
 		command.scalar2 = upper;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointTarget(JointId joint, nVector2 target, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointTarget;
+		command.joint = joint;
+		command.vector = target;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;
