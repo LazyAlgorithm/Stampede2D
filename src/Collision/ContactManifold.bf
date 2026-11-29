@@ -30,6 +30,7 @@ public struct ContactManifold
 	public BodyId bodyB;
 	public nVector2 normal;      // Points from bodyB toward bodyA
 	public uint64 pairKey;       // Canonical pair key, independent of argument order
+	public uint64 subKey;        // Decomposed shape sub-key (chain shape index + segment), 0 otherwise
 	public ColliderType typeA;
 	public ColliderType typeB;
 	public bool isSensor;        // Sensors generate events but no impulse response
@@ -75,6 +76,14 @@ public struct ContactManifold
 		uint32 lowIndex = bodyA.index <= bodyB.index ? bodyA.index : bodyB.index;
 		uint32 highIndex = bodyA.index <= bodyB.index ? bodyB.index : bodyA.index;
 		return ((uint64)lowIndex << 32) | (uint64)highIndex;
+	}
+
+	// Sub-key for a decomposed shape (currently chain segments): the owning shape
+	// index in the high half and the segment index in the low half. A zero value
+	// means the pair produced a single manifold from whole shapes.
+	public static uint64 ComputeSubKey(int shapeIndex, int segmentIndex)
+	{
+		return ((uint64)(uint32)shapeIndex << 32) | (uint64)(uint32)segmentIndex;
 	}
 
 	// Mirrors the manifold back to the caller's argument order after the

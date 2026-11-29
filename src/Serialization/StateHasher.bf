@@ -134,6 +134,10 @@ public static class StateHasher
 			var shape = ref shapes.segments[i];
 			hash = HashVector(hash, shape.p1);
 			hash = HashVector(hash, shape.p2);
+			hash = HashVector(hash, shape.ghostPrev);
+			hash = HashVector(hash, shape.ghostNext);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.hasGhostVertices ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.isOneSided ? (uint8)1 : (uint8)0);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
 		}

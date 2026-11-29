@@ -6,10 +6,20 @@ namespace _2DPhysics.Colliders;
 // A one-sided line segment between two body-local points. Segments carry no
 // thickness and no mass, so they behave as massless terrain edges; a body made
 // only of segments stays at zero inertia and is normally static.
+//
+// The one-sided surface faces the left of p1 -> p2 (the counter-clockwise
+// perpendicular), so a floor authored left-to-right at y = 0 faces up. The
+// optional ghost vertices are the neighbouring polyline vertices; the
+// narrowphase uses them to clamp contact normals at seams so a capsule or shape
+// sliding along tiled chain terrain never snags on an internal edge.
 public struct SegmentShape
 {
 	public nVector2 p1;
 	public nVector2 p2;
+	public nVector2 ghostPrev;
+	public nVector2 ghostNext;
+	public bool hasGhostVertices;
+	public bool isOneSided;
 	public float restitution;
 	public float friction;
 
@@ -17,14 +27,25 @@ public struct SegmentShape
 	{
 		p1 = .Zero;
 		p2 = .Zero;
+		ghostPrev = .Zero;
+		ghostNext = .Zero;
+		hasGhostVertices = false;
+		isOneSided = true;
 		restitution = 0.0f;
 		friction = 0.0f;
 	}
 
-	public this(nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f)
+	public this(
+		nVector2 p1, nVector2 p2, float restitution = 0.5f, float friction = 0.4f,
+		bool isOneSided = true, bool hasGhostVertices = false,
+		nVector2 ghostPrev = .Zero, nVector2 ghostNext = .Zero)
 	{
 		this.p1 = p1;
 		this.p2 = p2;
+		this.ghostPrev = ghostPrev;
+		this.ghostNext = ghostNext;
+		this.hasGhostVertices = hasGhostVertices;
+		this.isOneSided = isOneSided;
 		this.restitution = restitution;
 		this.friction = friction;
 	}

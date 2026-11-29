@@ -22,6 +22,11 @@ public class PhysicsWorld
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
 
+	// Reused per-pair narrowphase output. Chain bodies can emit one manifold per
+	// segment; Clear() keeps the capacity so a steady-state Step() does not
+	// allocate here.
+	private List<ContactManifold> manifoldBuffer = new .() ~ delete _;
+
 	// Canonical solver impulses carried between ticks. The warm-started solver in
 	// P3b fills and consumes this cache; it is rollback state already, so snapshot
 	// save/restore round-trips it (entries must stay sorted by pairKey).
@@ -411,6 +416,18 @@ public class PhysicsWorld
 			return CollisionDetector.Detect(storage, bodyA, bodyB, out manifold);
 	}
 
+	// Appends every contact manifold for the pair; chain bodies produce one per
+	// overlapping segment (each carrying its (shapeIndex, segmentIndex) subKey).
+	// The caller's list is cleared first and reused across calls.
+	public int TryGetContacts(BodyId bodyA, BodyId bodyB, List<ContactManifold> manifolds)
+	{
+		using (syncMonitor.Enter())
+		{
+			manifolds.Clear();
+			return CollisionDetector.DetectAll(storage, bodyA, bodyB, manifolds);
+		}
+	}
+
 	// FNV-1a hash over the tick count and every active body in slot index order
 	// (plus the shape pools); two worlds with bit-identical state hash equally.
 	public uint64 ComputeStateHash()
@@ -595,8 +612,10 @@ public class PhysicsWorld
 					if (storage.colliderTypes[i] == .None || storage.colliderTypes[j] == .None)
 						continue;
 
-					if (CollisionDetector.Detect(storage, storage.GetId(i), storage.GetId(j), var manifold))
-						ImpulseSolver.ResolveContact(storage, manifold);
+					manifoldBuffer.Clear();
+					CollisionDetector.DetectAll(storage, storage.GetId(i), storage.GetId(j), manifoldBuffer);
+					for (int manifoldIndex = 0; manifoldIndex < manifoldBuffer.Count; manifoldIndex++)
+						ImpulseSolver.ResolveContact(storage, manifoldBuffer[manifoldIndex]);
 				}
 			}
 

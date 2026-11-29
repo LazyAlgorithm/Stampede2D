@@ -281,6 +281,21 @@ public class BodyStorage
 		return shapes.TryGetCapsuleAt(shapes.GetFirstShapeIndex(index), out shape);
 	}
 
+	public bool TryGetPrimaryPolygon(int index, out PolygonShape shape)
+	{
+		return shapes.TryGetPolygonAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimarySegment(int index, out SegmentShape shape)
+	{
+		return shapes.TryGetSegmentAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryChain(int index, out ChainShape shape)
+	{
+		return shapes.TryGetChainAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
 	public void SetRotation(BodyId id, float rotation)
 	{
 		int index;

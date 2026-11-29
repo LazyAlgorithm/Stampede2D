@@ -18,7 +18,7 @@ namespace _2DPhysics.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 2;
+	public const uint32 FormatVersion = 3;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -113,6 +113,10 @@ public static class PhysicsSnapshot
 			var segment = ref shapes.segments[i];
 			writer.WriteVector(segment.p1);
 			writer.WriteVector(segment.p2);
+			writer.WriteVector(segment.ghostPrev);
+			writer.WriteVector(segment.ghostNext);
+			writer.WriteBool(segment.hasGhostVertices);
+			writer.WriteBool(segment.isOneSided);
 			writer.WriteFloat(segment.restitution);
 			writer.WriteFloat(segment.friction);
 		}
@@ -419,18 +423,30 @@ public static class PhysicsSnapshot
 		{
 			nVector2 p1;
 			nVector2 p2;
+			nVector2 ghostPrev;
+			nVector2 ghostNext;
+			bool hasGhostVertices;
+			bool isOneSided;
 			float restitution;
 			float friction;
 			if (!reader.ReadVector(out p1))
 				return false;
 			if (!reader.ReadVector(out p2))
 				return false;
+			if (!reader.ReadVector(out ghostPrev))
+				return false;
+			if (!reader.ReadVector(out ghostNext))
+				return false;
+			if (!reader.ReadBool(out hasGhostVertices))
+				return false;
+			if (!reader.ReadBool(out isOneSided))
+				return false;
 			if (!reader.ReadFloat(out restitution))
 				return false;
 			if (!reader.ReadFloat(out friction))
 				return false;
 
-			SegmentShape segment = .(p1, p2, restitution, friction);
+			SegmentShape segment = .(p1, p2, restitution, friction, isOneSided, hasGhostVertices, ghostPrev, ghostNext);
 			shapes.segments[i] = segment;
 		}
 

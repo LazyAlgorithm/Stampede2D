@@ -22,6 +22,9 @@ class Program
 
 			if (args[argIndex] == "--test-narrowphase-basic")
 				return NarrowphaseTests.Run();
+
+			if (args[argIndex] == "--test-narrowphase-poly-chain")
+				return PolyChainTests.Run();
 		}
 
 		const int32 screenWidth = 800;
