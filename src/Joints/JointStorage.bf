@@ -39,11 +39,13 @@ public class JointStorage
 	public List<DistanceJoint> distanceJoints = new .() ~ delete _;
 	public List<RevoluteJoint> revoluteJoints = new .() ~ delete _;
 	public List<MouseJoint> mouseJoints = new .() ~ delete _;
+	public List<AuxJoint> auxJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
 	public List<int> freeRevoluteJoints = new .() ~ delete _;
 	public List<int> freeMouseJoints = new .() ~ delete _;
+	public List<int> freeAuxJoints = new .() ~ delete _;
 
 	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
 	// not allocate in steady state.
@@ -373,6 +375,116 @@ public class JointStorage
 		AttachToChain(index, bodyIndexA);
 	}
 
+	public JointId CreateAuxJoint(AuxJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateAuxJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a DampedRotarySpring, RotaryLimit or SimpleMotor.
+	// All three share one typed pool; the relative angle is captured from the
+	// current body rotations unless the def supplies one explicitly. The pool
+	// fields that do not belong to the joint's type stay zero, which keeps the
+	// state hash deterministic because creation always starts from default.
+	public void ApplyCreateAuxJoint(JointId id, AuxJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		if (def.type != .DampedRotarySpring && def.type != .RotaryLimit && def.type != .SimpleMotor)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerAngle = def.lowerAngle;
+		float upperAngle = def.upperAngle;
+		if (upperAngle < lowerAngle)
+		{
+			float swap = lowerAngle;
+			lowerAngle = upperAngle;
+			upperAngle = swap;
+		}
+
+		int poolIndex = AllocateAuxSlot();
+		AuxJoint joint = default;
+		joint.referenceAngle = referenceAngle;
+		joint.restAngle = def.type == .DampedRotarySpring ? def.restAngle : 0.0f;
+		joint.lowerAngle = def.type == .RotaryLimit ? lowerAngle : 0.0f;
+		joint.upperAngle = def.type == .RotaryLimit ? upperAngle : 0.0f;
+		joint.motorSpeed = def.type == .SimpleMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.type == .SimpleMotor && def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		joint.frequency = def.type == .DampedRotarySpring && def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.type == .DampedRotarySpring ? def.dampingRatio : 0.0f;
+		auxJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.type == .DampedRotarySpring && joint.frequency > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.type == .RotaryLimit)
+			flags = flags | .EnableLimit;
+		if (def.type == .SimpleMotor && joint.maxMotorTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = def.type;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
 	public bool Destroy(JointId id)
 	{
 		int index;
@@ -395,6 +507,12 @@ public class JointStorage
 				freeRevoluteJoints.Add(meta.poolIndex);
 			case .Mouse:
 				freeMouseJoints.Add(meta.poolIndex);
+			case .DampedRotarySpring:
+				freeAuxJoints.Add(meta.poolIndex);
+			case .RotaryLimit:
+				freeAuxJoints.Add(meta.poolIndex);
+			case .SimpleMotor:
+				freeAuxJoints.Add(meta.poolIndex);
 			default:
 				break;
 			}
@@ -461,9 +579,10 @@ public class JointStorage
 		return true;
 	}
 
-	// Queued motor setter: updates the flag and, for revolute joints, the target
-	// speed and torque cap. Disabling also clears the accumulated motor impulse so
-	// re-enabling never warm-starts from stale torque.
+	// Queued motor setter: updates the flag and, for revolute and simple-motor
+	// joints, the target speed and torque cap. Disabling also clears the
+	// accumulated motor impulse so re-enabling never warm-starts from stale
+	// torque.
 	public bool SetMotor(JointId id, bool enabled, float speed, float maxMagnitude)
 	{
 		int index;
@@ -473,25 +592,47 @@ public class JointStorage
 		JointMeta meta = metas[index];
 		// Only motor-capable types consume the flag; a Distance joint must not
 		// become pinned awake by an unrelated command.
-		if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+		if (meta.poolIndex < 0)
 			return false;
 
-		if (enabled)
-			meta.flags = meta.flags | .EnableMotor;
-		else
-			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+		if (meta.type == .Revolute && meta.poolIndex < revoluteJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
 
-		var joint = ref revoluteJoints[meta.poolIndex];
-		joint.motorSpeed = speed;
-		joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
-		if (!enabled)
-			joint.motorImpulse = 0.0f;
+			var joint = ref revoluteJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
 
-		metas[index] = meta;
-		return true;
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .SimpleMotor && meta.poolIndex < auxJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref auxJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		return false;
 	}
 
-	// Queued limit setter. Only revolute-style joints currently consume it; the
+	// Queued limit setter. Revolute and rotary-limit joints consume it; the
 	// bodies are still woken by the command application.
 	public bool SetLimits(JointId id, bool enabled, float lower, float upper)
 	{
@@ -500,15 +641,9 @@ public class JointStorage
 			return false;
 
 		JointMeta meta = metas[index];
-		if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+		if (meta.poolIndex < 0)
 			return false;
 
-		if (enabled)
-			meta.flags = meta.flags | .EnableLimit;
-		else
-			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
-
-		var joint = ref revoluteJoints[meta.poolIndex];
 		float newLower = lower;
 		float newUpper = upper;
 		if (newUpper < newLower)
@@ -517,13 +652,42 @@ public class JointStorage
 			newLower = newUpper;
 			newUpper = swap;
 		}
-		joint.lowerAngle = newLower;
-		joint.upperAngle = newUpper;
-		joint.lowerImpulse = 0.0f;
-		joint.upperImpulse = 0.0f;
 
-		metas[index] = meta;
-		return true;
+		if (meta.type == .Revolute && meta.poolIndex < revoluteJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref revoluteJoints[meta.poolIndex];
+			joint.lowerAngle = newLower;
+			joint.upperAngle = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .RotaryLimit && meta.poolIndex < auxJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref auxJoints[meta.poolIndex];
+			joint.lowerAngle = newLower;
+			joint.upperAngle = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		return false;
 	}
 
 	// Queued mouse-target setter. Moving the target also resets the accumulated
@@ -567,6 +731,27 @@ public class JointStorage
 		}
 
 		joint = mouseJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetAuxJoint(JointId id, out AuxJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+		{
+			joint = default;
+			return false;
+		}
+
+		JointMeta meta = metas[index];
+		if ((meta.type != .DampedRotarySpring && meta.type != .RotaryLimit && meta.type != .SimpleMotor)
+			|| meta.poolIndex < 0 || meta.poolIndex >= auxJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = auxJoints[meta.poolIndex];
 		return true;
 	}
 
@@ -634,8 +819,9 @@ public class JointStorage
 	public int GetBufferCapacity()
 	{
 		return metas.Capacity + distanceJoints.Capacity + revoluteJoints.Capacity
-			+ mouseJoints.Capacity + freeMetas.Capacity + freeDistanceJoints.Capacity
-			+ freeRevoluteJoints.Capacity + freeMouseJoints.Capacity
+			+ mouseJoints.Capacity + auxJoints.Capacity + freeMetas.Capacity
+			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
+			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
 			+ destroyScratch.Capacity;
 	}
 
@@ -687,6 +873,23 @@ public class JointStorage
 
 		MouseJoint joint = default;
 		mouseJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateAuxSlot()
+	{
+		int poolIndex;
+		if (freeAuxJoints.Count > 0)
+			poolIndex = freeAuxJoints.PopBack();
+		else
+		{
+			poolIndex = auxJoints.Count;
+			AuxJoint fresh = default;
+			auxJoints.Add(fresh);
+		}
+
+		AuxJoint joint = default;
+		auxJoints[poolIndex] = joint;
 		return poolIndex;
 	}
 

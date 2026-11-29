@@ -499,6 +499,117 @@ public class PhysicsWorld
 		}
 	}
 
+	// DampedRotarySpring from a fully authored definition.
+	public JointId AddDampedRotarySpring(DampedRotarySpringDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+	}
+
+	// Angular spring between two bodies, measured from their current relative
+	// angle. restAngle is the target relative displacement.
+	public JointId AddDampedRotarySpring(BodyId bodyA, BodyId bodyB, float restAngle, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DampedRotarySpringDef def = DampedRotarySpringDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.restAngle = restAngle;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+		}
+	}
+
+	// Angular spring between body A and the fixed world orientation.
+	public JointId AddDampedRotarySpring(BodyId bodyA, float restAngle, float frequency, float dampingRatio)
+	{
+		using (syncMonitor.Enter())
+		{
+			DampedRotarySpringDef def = DampedRotarySpringDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.restAngle = restAngle;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+		}
+	}
+
+	// RotaryLimit from a fully authored definition.
+	public JointId AddRotaryLimit(RotaryLimitDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+	}
+
+	// Angle-range limit between two bodies (no positional anchoring).
+	public JointId AddRotaryLimit(BodyId bodyA, BodyId bodyB, float lowerAngle, float upperAngle, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RotaryLimitDef def = RotaryLimitDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.lowerAngle = lowerAngle;
+			def.upperAngle = upperAngle;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+		}
+	}
+
+	// Angle-range limit between body A and the fixed world orientation.
+	public JointId AddRotaryLimit(BodyId bodyA, float lowerAngle, float upperAngle)
+	{
+		using (syncMonitor.Enter())
+		{
+			RotaryLimitDef def = RotaryLimitDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.lowerAngle = lowerAngle;
+			def.upperAngle = upperAngle;
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+		}
+	}
+
+	// SimpleMotor from a fully authored definition.
+	public JointId AddSimpleMotor(SimpleMotorDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+	}
+
+	// Constant relative angular velocity between two bodies.
+	public JointId AddSimpleMotor(BodyId bodyA, BodyId bodyB, float motorSpeed, float maxMotorTorque, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			SimpleMotorDef def = SimpleMotorDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.motorSpeed = motorSpeed;
+			def.maxMotorTorque = maxMotorTorque;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+		}
+	}
+
+	// Constant angular velocity of body A relative to the fixed world.
+	public JointId AddSimpleMotor(BodyId bodyA, float motorSpeed, float maxMotorTorque)
+	{
+		using (syncMonitor.Enter())
+		{
+			SimpleMotorDef def = SimpleMotorDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.motorSpeed = motorSpeed;
+			def.maxMotorTorque = maxMotorTorque;
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+		}
+	}
+
 	// Queued mouse-target update; wakes the dragged body.
 	public void SetJointTarget(JointId id, nVector2 target)
 	{
@@ -626,6 +737,12 @@ public class PhysicsWorld
 			return joints.TryGetMouseJoint(id, out joint);
 	}
 
+	public bool TryGetAuxJoint(JointId id, out AuxJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetAuxJoint(id, out joint);
+	}
+
 	// Relative joint angle of a revolute joint. World-anchored hinges report the
 	// body rotation relative to the captured reference angle.
 	public bool GetJointAngle(JointId id, out float angle)
@@ -637,19 +754,25 @@ public class PhysicsWorld
 			if (!joints.TryGetMeta(id, out index))
 				return false;
 			JointMeta meta = joints.metas[index];
-			if (meta.type != .Revolute || meta.poolIndex < 0 || meta.poolIndex >= joints.revoluteJoints.Count)
+
+			float referenceAngle;
+			if (meta.type == .Revolute && meta.poolIndex >= 0 && meta.poolIndex < joints.revoluteJoints.Count)
+				referenceAngle = joints.revoluteJoints[meta.poolIndex].referenceAngle;
+			else if ((meta.type == .DampedRotarySpring || meta.type == .RotaryLimit || meta.type == .SimpleMotor)
+				&& meta.poolIndex >= 0 && meta.poolIndex < joints.auxJoints.Count)
+				referenceAngle = joints.auxJoints[meta.poolIndex].referenceAngle;
+			else
 				return false;
 
 			int indexA;
 			if (!storage.TryGetIndex(meta.bodyA, out indexA))
 				return false;
 
-			RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
 			int indexB;
 			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
-				angle = storage.rotations[indexB] - storage.rotations[indexA] - joint.referenceAngle;
+				angle = storage.rotations[indexB] - storage.rotations[indexA] - referenceAngle;
 			else
-				angle = storage.rotations[indexA] - joint.referenceAngle;
+				angle = storage.rotations[indexA] - referenceAngle;
 			return true;
 		}
 	}
@@ -664,7 +787,10 @@ public class PhysicsWorld
 			if (!joints.TryGetMeta(id, out index))
 				return false;
 			JointMeta meta = joints.metas[index];
-			if (meta.type != .Revolute)
+			if (meta.type != .Revolute
+				&& meta.type != .DampedRotarySpring
+				&& meta.type != .RotaryLimit
+				&& meta.type != .SimpleMotor)
 				return false;
 
 			int indexA;
@@ -2008,6 +2134,12 @@ public class PhysicsWorld
 			joints.ApplyCreateRevoluteJoint(command.joint, command.revoluteDef);
 		case .CreateMouseJoint:
 			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
+		case .CreateDampedRotarySpring:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
+		case .CreateRotaryLimit:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
+		case .CreateSimpleMotor:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
 		case .DestroyJoint:
 			WakeJointBodies(command.joint);
 			joints.Destroy(command.joint);

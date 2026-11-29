@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 6;
+	public const uint32 FormatVersion = 7;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -167,7 +167,7 @@ public static class PhysicsSnapshot
 		writer.WriteI32List(shapes.freeChainStarts);
 		writer.WriteI32List(shapes.freeChainCounts);
 
-		// Joint section (v6): metadata, the Distance/Revolute/Mouse typed pools
+		// Joint section (v7): metadata, the Distance/Revolute/Mouse/Aux typed pools
 		// (including accumulated warm-start impulses) and every free list.
 		writer.WriteI32(joints.metas.Count);
 		for (int i = 0; i < joints.metas.Count; i++)
@@ -241,10 +241,30 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.reactionImpulse);
 		}
 
+		writer.WriteI32(joints.auxJoints.Count);
+		for (int i = 0; i < joints.auxJoints.Count; i++)
+		{
+			var joint = ref joints.auxJoints[i];
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.restAngle);
+			writer.WriteFloat(joint.lowerAngle);
+			writer.WriteFloat(joint.upperAngle);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorTorque);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.springImpulse);
+			writer.WriteFloat(joint.lowerImpulse);
+			writer.WriteFloat(joint.upperImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
 		writer.WriteI32List(joints.freeMetas);
 		writer.WriteI32List(joints.freeDistanceJoints);
 		writer.WriteI32List(joints.freeRevoluteJoints);
 		writer.WriteI32List(joints.freeMouseJoints);
+		writer.WriteI32List(joints.freeAuxJoints);
 
 		writer.WriteI32(warmStart.Count);
 		for (int i = 0; i < warmStart.Count; i++)
@@ -897,6 +917,70 @@ public static class PhysicsSnapshot
 			joints.mouseJoints[i] = joint;
 		}
 
+		int auxCount;
+		if (!reader.ReadI32(out auxCount) || auxCount < 0)
+			return false;
+		joints.auxJoints.Resize(auxCount);
+		for (int i = 0; i < auxCount; i++)
+		{
+			float referenceAngle;
+			float restAngle;
+			float lowerAngle;
+			float upperAngle;
+			float motorSpeed;
+			float maxMotorTorque;
+			float frequency;
+			float dampingRatio;
+			float springImpulse;
+			float lowerImpulse;
+			float upperImpulse;
+			float motorImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out restAngle))
+				return false;
+			if (!reader.ReadFloat(out lowerAngle))
+				return false;
+			if (!reader.ReadFloat(out upperAngle))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorTorque))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out springImpulse))
+				return false;
+			if (!reader.ReadFloat(out lowerImpulse))
+				return false;
+			if (!reader.ReadFloat(out upperImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			AuxJoint joint = default;
+			joint.referenceAngle = referenceAngle;
+			joint.restAngle = restAngle;
+			joint.lowerAngle = lowerAngle;
+			joint.upperAngle = upperAngle;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorTorque = maxMotorTorque;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.springImpulse = springImpulse;
+			joint.lowerImpulse = lowerImpulse;
+			joint.upperImpulse = upperImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.auxJoints[i] = joint;
+		}
+
 		if (!ReadI32List(ref reader, joints.freeMetas))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
@@ -904,6 +988,8 @@ public static class PhysicsSnapshot
 		if (!ReadI32List(ref reader, joints.freeRevoluteJoints))
 			return false;
 		if (!ReadI32List(ref reader, joints.freeMouseJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeAuxJoints))
 			return false;
 
 		int warmStartCount;

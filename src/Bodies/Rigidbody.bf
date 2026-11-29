@@ -315,6 +315,54 @@ public struct Rigidbody
 		return JointId.Invalid;
 	}
 
+	// Soft angular spring between this body and another.
+	public JointId AddDampedRotarySpring(Rigidbody other, float restAngle, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDampedRotarySpring(id, other.id, restAngle, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Soft angular spring between this body and the fixed world orientation.
+	public JointId AddDampedRotarySpringToWorld(float restAngle, float frequency, float dampingRatio)
+	{
+		if (world != null)
+			return world.AddDampedRotarySpring(id, restAngle, frequency, dampingRatio);
+		return JointId.Invalid;
+	}
+
+	// Angle-range limit between this body and another, without anchoring.
+	public JointId AddRotaryLimit(Rigidbody other, float lowerAngle, float upperAngle, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRotaryLimit(id, other.id, lowerAngle, upperAngle, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Angle-range limit between this body and the fixed world orientation.
+	public JointId AddRotaryLimitToWorld(float lowerAngle, float upperAngle)
+	{
+		if (world != null)
+			return world.AddRotaryLimit(id, lowerAngle, upperAngle);
+		return JointId.Invalid;
+	}
+
+	// Constant relative angular velocity between this body and another.
+	public JointId AddSimpleMotor(Rigidbody other, float motorSpeed, float maxMotorTorque, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSimpleMotor(id, other.id, motorSpeed, maxMotorTorque, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Constant angular velocity of this body relative to the fixed world.
+	public JointId AddSimpleMotorToWorld(float motorSpeed, float maxMotorTorque)
+	{
+		if (world != null)
+			return world.AddSimpleMotor(id, motorSpeed, maxMotorTorque);
+		return JointId.Invalid;
+	}
+
 	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
 	{
 		return world != null && world.SetShapeSensor(shapeId, isSensor);

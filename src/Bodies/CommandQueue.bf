@@ -41,7 +41,10 @@ public enum PhysicsCommandType : uint8
 	SetJointTarget,
 	WakeJoint,
 	CreateRevoluteJoint,
-	CreateMouseJoint
+	CreateMouseJoint,
+	CreateDampedRotarySpring,
+	CreateRotaryLimit,
+	CreateSimpleMotor
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -66,10 +69,12 @@ public struct PhysicsCommand
 	// CreateJoint carries the pre-assigned id plus the full typed definition, so
 	// a lockstep peer can reproduce the joint deterministically without relying
 	// on local allocation order. Revolute/Mouse use their own typed defs so every
-	// command stays a fixed-size value that can be queued and replayed.
+	// command stays a fixed-size value that can be queued and replayed. The three
+	// angular-only types share the compact AuxJointDef payload.
 	public DistanceJointDef jointDef;
 	public RevoluteJointDef revoluteDef;
 	public MouseJointDef mouseDef;
+	public AuxJointDef auxDef;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -318,6 +323,39 @@ public struct PhysicsCommand
 		command.type = .CreateMouseJoint;
 		command.joint = id;
 		command.mouseDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateDampedRotarySpring(DampedRotarySpringDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateDampedRotarySpring;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromDampedRotarySpring(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateRotaryLimit(RotaryLimitDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRotaryLimit;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromRotaryLimit(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateSimpleMotor(SimpleMotorDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateSimpleMotor;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromSimpleMotor(def);
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

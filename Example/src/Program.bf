@@ -51,6 +51,9 @@ class Program
 
 			if (args[argIndex] == "--test-joint-revolute-mouse")
 				return JointRevoluteMouseTests.Run();
+
+			if (args[argIndex] == "--test-joint-springs")
+				return JointSpringTests.Run();
 		}
 
 		const int32 screenWidth = 1200;
@@ -221,7 +224,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 12;
+		const int32 suiteCount = 13;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -270,6 +273,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-revolute-mouse ===");
 		if (JointRevoluteMouseTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-springs ===");
+		if (JointSpringTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

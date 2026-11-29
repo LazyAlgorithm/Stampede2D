@@ -201,6 +201,113 @@ public struct RevoluteJointDef
 	}
 }
 
+// Authoring data for a DampedRotarySpring: one soft angular row pulls the
+// relative angle to restAngle (measured from the reference angle captured at
+// creation) with a frequency in Hz and a damping ratio. There is no anchor row,
+// so the bodies' relative position is untouched. bodyB == Invalid makes the
+// spring act between body A and the fixed world orientation.
+public struct DampedRotarySpringDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float restAngle;            // Target relative angle offset (radians)
+	public float frequency;            // Spring frequency in Hz (0 = no row)
+	public float dampingRatio;         // 0 = undamped, 1 = critical
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static DampedRotarySpringDef Default()
+	{
+		DampedRotarySpringDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.frequency = 2.0f;
+		def.dampingRatio = 0.5f;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a RotaryLimit: clamps the relative angle to
+// [lowerAngle, upperAngle] without anchoring either body. bodyB == Invalid
+// limits body A's rotation relative to its creation orientation.
+public struct RotaryLimitDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float lowerAngle;           // Lower bound (radians)
+	public float upperAngle;           // Upper bound (radians)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RotaryLimitDef Default()
+	{
+		RotaryLimitDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.lowerAngle = -PhysicsMath.Pi;
+		def.upperAngle = PhysicsMath.Pi;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a SimpleMotor: drives the relative angular velocity to
+// motorSpeed, with each tick's angular impulse capped at maxMotorTorque * dt.
+// The motor adds no positional or angular constraint of its own.
+public struct SimpleMotorDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float motorSpeed;           // Target relative angular velocity (rad/s)
+	public float maxMotorTorque;       // Torque cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static SimpleMotorDef Default()
+	{
+		SimpleMotorDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.maxMotorTorque = 1.0f;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
 // Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
 // towards the world-space target by two soft rows; maxForce caps the impulse.
 public struct MouseJointDef

@@ -1,7 +1,8 @@
 namespace Stampede2D.Joints;
 
 // Every joint kind the engine exposes. Distance (P6a), Revolute and Mouse (P6b)
-// are implemented; the remaining values reserve the deterministic enum ordering
+// and DampedRotarySpring/RotaryLimit/SimpleMotor (P6c) are implemented; the
+// remaining values reserve the deterministic enum ordering
 // used to sort joint constraint blocks by (type, jointIndex) during assembly, so
 // adding a type later never reorders existing ones.
 public enum JointType : uint8
