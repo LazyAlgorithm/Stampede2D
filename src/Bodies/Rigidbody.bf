@@ -296,6 +296,8 @@ public struct Rigidbody
 			world.WakeBody(id);
 	}
 
+	public bool IsSleeping => world != null && world.IsBodySleeping(id);
+
 	public void ClearForces()
 	{
 		if (world != null)

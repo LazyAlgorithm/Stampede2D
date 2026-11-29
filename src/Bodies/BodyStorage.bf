@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using _2DPhysics.Colliders;
+using _2DPhysics.Globals;
 
 namespace _2DPhysics.Bodies;
 
@@ -8,7 +9,8 @@ public enum BodyFlags : uint8
 {
 	None = 0,
 	IsStatic = 1,
-	FreezeRotation = 2
+	FreezeRotation = 2,
+	IsSleeping = 4
 }
 
 public struct BodyTransform
@@ -360,6 +362,7 @@ public class BodyStorage
 			return;
 
 		gravityScales[index] = gravityScale;
+		ResetSleepTimer(index);
 	}
 
 	public void SetLinearDamping(BodyId id, float damping)
@@ -369,6 +372,7 @@ public class BodyStorage
 			return;
 
 		linearDampings[index] = Math.Max(0.0f, damping);
+		ResetSleepTimer(index);
 	}
 
 	public void SetAngularDamping(BodyId id, float damping)
@@ -378,6 +382,7 @@ public class BodyStorage
 			return;
 
 		angularDampings[index] = Math.Max(0.0f, damping);
+		ResetSleepTimer(index);
 	}
 
 	public bool TryGetLinearDamping(BodyId id, out float damping)
@@ -481,13 +486,67 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
-	// Sleeping is consumed by P3a; until then waking only resets the rest timer.
+	// Waking clears the sleeping flag and the rest timer. Every external mutation
+	// that can change a body's motion routes through ResetSleepTimer, which is
+	// what makes commands wake sleeping bodies.
 	public void WakeBody(BodyId id)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		ResetSleepTimer(index);
+		WakeBody(index);
+	}
+
+	public void WakeBody(int index)
+	{
+		if (index < 0 || index >= generations.Count)
+			return;
+
+		if (flags[index].HasFlag(.IsSleeping))
+		{
+			flags[index] = (BodyFlags)((uint8)flags[index] & ~(uint8)BodyFlags.IsSleeping);
+
+			// Freezing kept the body on its last position; make the interpolation
+			// pair match so waking never produces a visible snap.
+			prevPositions[index] = positions[index];
+			prevRotations[index] = rotations[index];
+		}
+
+		sleepTimers[index] = 0.0f;
+	}
+
+	// Puts a dynamic body to sleep: the body keeps its transform but stops
+	// integrating, and its velocity/force accumulators are cleared so waking is
+	// always a cold start.
+	public void SleepBody(int index)
+	{
+		if (index < 0 || index >= generations.Count || !active[index])
+			return;
+		if (flags[index].HasFlag(.IsStatic))
+			return;
+
+		flags[index] = (BodyFlags)((uint8)flags[index] | (uint8)BodyFlags.IsSleeping);
+		velocities[index] = .Zero;
+		angularVelocities[index] = 0.0f;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		prevPositions[index] = positions[index];
+		prevRotations[index] = rotations[index];
+	}
+
+	public bool IsSleeping(int index)
+	{
+		return index >= 0 && index < flags.Count
+			&& active[index]
+			&& flags[index].HasFlag(.IsSleeping);
+	}
+
+	public bool IsSleeping(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		return flags[index].HasFlag(.IsSleeping);
 	}
 
 	public bool TryGetSleepTimer(BodyId id, out float seconds)
@@ -503,10 +562,35 @@ public class BodyStorage
 		return true;
 	}
 
+	// Accumulates rest time for one body and puts it to sleep once it has stayed
+	// below the linear/angular sleep tolerances for PhysicsSettings.TimeToSleep.
+	// Evaluated after the solver so the final velocity of the tick decides, not
+	// the pre-collision integrated velocity.
+	public void UpdateSleepState(int index, float deltaTime)
+	{
+		if (index < 0 || index >= generations.Count || !active[index])
+			return;
+		if (flags[index].HasFlag(.IsStatic) || flags[index].HasFlag(.IsSleeping))
+			return;
+
+		float linearToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
+		bool isResting = velocities[index].LengthSquared <= linearToleranceSq
+			&& Math.Abs(angularVelocities[index]) <= PhysicsSettings.AngularSleepTolerance;
+
+		if (!isResting)
+		{
+			sleepTimers[index] = 0.0f;
+			return;
+		}
+
+		sleepTimers[index] += deltaTime;
+		if (sleepTimers[index] >= PhysicsSettings.TimeToSleep)
+			SleepBody(index);
+	}
+
 	public void ResetSleepTimer(int index)
 	{
-		if (index >= 0 && index < sleepTimers.Count)
-			sleepTimers[index] = 0.0f;
+		WakeBody(index);
 	}
 
 	public void SetStatic(BodyId id, bool isStatic)
@@ -703,6 +787,17 @@ public class BodyStorage
 		if (shapeIndex >= 0)
 			return shapes.metas[shapeIndex].friction;
 		return 0.4f;
+	}
+
+	// Broadphase-level filter: the body collides with a body-level filter derived
+	// from its first shape. Per-shape filters still apply inside narrowphase;
+	// this is the conservative body gate the SAP sweep uses.
+	public CollisionFilter GetCollisionFilter(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].filter.Normalized;
+		return CollisionFilter.Default;
 	}
 
 	// Union of every shape's world AABB. Circle offsets rotate with the body, so

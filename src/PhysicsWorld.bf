@@ -21,6 +21,7 @@ public class PhysicsWorld
 
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
+	private BroadphaseSAP broadphase = new .() ~ delete _;
 
 	// Reused per-pair narrowphase output. Chain bodies can emit one manifold per
 	// segment; Clear() keeps the capacity so a steady-state Step() does not
@@ -385,6 +386,60 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.WakeBody(id));
 	}
 
+	public bool IsBodySleeping(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsSleeping(id);
+	}
+
+	public int GetSleepingBodyCount()
+	{
+		using (syncMonitor.Enter())
+		{
+			int count = 0;
+			for (int i = 0; i < storage.generations.Count; i++)
+			{
+				if (storage.active[i] && storage.flags[i].HasFlag(.IsSleeping))
+					count++;
+			}
+			return count;
+		}
+	}
+
+	public bool TryGetBodyFilter(BodyId id, out CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!storage.TryGetIndex(id, out index))
+			{
+				filter = CollisionFilter.Default;
+				return false;
+			}
+
+			filter = storage.GetCollisionFilter(index);
+			return true;
+		}
+	}
+
+	// Recomputes the sweep-and-prune candidate pairs for the current state and
+	// copies the deterministically sorted canonical keys into the caller's list.
+	// The headless SAP-vs-brute-force check uses this instead of the pairs from
+	// the last Step(), whose sleep flags may have changed during the tick.
+	public int ComputeBroadphasePairs(List<uint64> destination)
+	{
+		using (syncMonitor.Enter())
+		{
+			storage.UpdateAABBs();
+			broadphase.Update(storage);
+
+			destination.Clear();
+			for (int i = 0; i < broadphase.pairs.Count; i++)
+				destination.Add(broadphase.pairs[i]);
+			return destination.Count;
+		}
+	}
+
 	public bool TryGetRenderTransform(BodyId id, float alpha, out nVector2 outPos, out float outRotation)
 	{
 		using (syncMonitor.Enter())
@@ -530,16 +585,19 @@ public class PhysicsWorld
 			ApplyPendingCommands(tickCount);
 
 			int count = storage.generations.Count;
-			float linearSleepToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
 
 			// Semi-implicit Euler integration (linear + angular) with accumulated
-			// forces/torques and per-body damping.
+			// forces/torques and per-body damping. Sleeping bodies hold their
+			// transform and velocity; every external mutation wakes them first.
 			for (int i = 0; i < count; i++)
 			{
 				if (!storage.active[i])
 					continue;
 
 				if (storage.flags[i].HasFlag(.IsStatic))
+					continue;
+
+				if (storage.flags[i].HasFlag(.IsSleeping))
 					continue;
 
 				storage.prevPositions[i] = storage.positions[i];
@@ -576,14 +634,6 @@ public class PhysicsWorld
 
 				storage.forces[i] = .Zero;
 				storage.torques[i] = 0.0f;
-
-				// Rest duration for the sleeping system; P3a consumes this to put
-				// bodies to sleep. The first version only tracks the timer.
-				if (velocity.LengthSquared <= linearSleepToleranceSq
-					&& Math.Abs(angularVelocity) <= PhysicsSettings.AngularSleepTolerance)
-					storage.sleepTimers[i] += deltaTime;
-				else
-					storage.sleepTimers[i] = 0.0f;
 			}
 
 			if (useWorldBounds)
@@ -592,38 +642,61 @@ public class PhysicsWorld
 				{
 					if (!storage.active[i])
 						continue;
+					if (storage.flags[i].HasFlag(.IsSleeping))
+						continue;
 					ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(i), worldBounds);
 				}
 			}
 
-			for (int i = 0; i < count; i++)
+			// Broadphase runs on the integrated transforms: refresh the world
+			// AABBs first, then let SAP emit the sorted candidate pairs.
+			storage.UpdateAABBs();
+			broadphase.Update(storage);
+
+			for (int pairIndex = 0; pairIndex < broadphase.pairs.Count; pairIndex++)
 			{
-				if (!storage.active[i])
-					continue;
+				uint64 pairKey = broadphase.pairs[pairIndex];
+				int indexA = BroadphaseSAP.PairLowIndex(pairKey);
+				int indexB = BroadphaseSAP.PairHighIndex(pairKey);
 
-				for (int j = i + 1; j < count; j++)
+				manifoldBuffer.Clear();
+				CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifoldBuffer);
+
+				// Wake-on-touch: an awake dynamic body that actually contacts a
+				// sleeping one propagates the wake. Sensors do not wake anything.
+				if (HasTouchingManifold(manifoldBuffer))
 				{
-					if (!storage.active[j])
-						continue;
-
-					if (storage.flags[i].HasFlag(.IsStatic) && storage.flags[j].HasFlag(.IsStatic))
-						continue;
-
-					if (storage.colliderTypes[i] == .None || storage.colliderTypes[j] == .None)
-						continue;
-
-					manifoldBuffer.Clear();
-					CollisionDetector.DetectAll(storage, storage.GetId(i), storage.GetId(j), manifoldBuffer);
-					for (int manifoldIndex = 0; manifoldIndex < manifoldBuffer.Count; manifoldIndex++)
-						ImpulseSolver.ResolveContact(storage, manifoldBuffer[manifoldIndex]);
+					bool sleepingA = storage.IsSleeping(indexA);
+					bool sleepingB = storage.IsSleeping(indexB);
+					if (sleepingA && !sleepingB)
+						storage.WakeBody(indexA);
+					else if (sleepingB && !sleepingA)
+						storage.WakeBody(indexB);
 				}
+
+				for (int manifoldIndex = 0; manifoldIndex < manifoldBuffer.Count; manifoldIndex++)
+					ImpulseSolver.ResolveContact(storage, manifoldBuffer[manifoldIndex]);
 			}
 
-			storage.UpdateAABBs();
+			// Auto-sleep uses the post-solver velocity, so a body resting on a
+			// contact still counts down instead of being kept awake by gravity.
+			for (int i = 0; i < count; i++)
+				storage.UpdateSleepState(i, deltaTime);
+
 			storage.PublishRenderState();
 			lastStepTime = stopwatch.Elapsed.TotalSeconds;
 			tickCount++;
 		}
+	}
+
+	private static bool HasTouchingManifold(List<ContactManifold> manifolds)
+	{
+		for (int i = 0; i < manifolds.Count; i++)
+		{
+			if (!manifolds[i].isSensor && manifolds[i].pointCount > 0)
+				return true;
+		}
+		return false;
 	}
 
 	// Local mutations keep the classic "set then read" behavior: the command is
