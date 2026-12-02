@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (53 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (55 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -8,9 +8,9 @@ using Stampede2D.Colliders;
 using Stampede2D.Globals;
 using Stampede2D.Joints;
 using Stampede2D.Bodies;
+using System.Threading;
 using Stampede2D.Collision;
 using System.Diagnostics;
-using System.Threading;
 using Stampede2D.Serialization;
 using Stampede2D.Threading;
 
@@ -18,6 +18,16 @@ using Stampede2D.Threading;
 // src/Bodies/BodyId.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Bodies;
+
+public enum BodyStatus2D : uint32
+{
+	Sleeping = 1,
+	Continuous = 2,
+	Dynamic = 4,
+	Kinematic = 8,
+	Static = 16,
+	OutOfWorld = 32
+}
 
 // Lightweight handle into the SoA body storage. The generation invalidates
 // handles to slots that have since been destroyed and reused.
@@ -114,7 +124,9 @@ public enum BodyFlags : uint8
 	OutOfWorld = 8,
 	// Per-axis position locks: that velocity component is zeroed every tick.
 	LockX = 16,
-	LockY = 32
+	LockY = 32,
+	// Flagged for continuous collision (status bit only until CCD lands).
+	Continuous = 64
 }
 
 // Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
@@ -200,6 +212,8 @@ public class BodyStorage
 	public List<float> targetRotations = new .() ~ delete _;
 	public List<ColliderType> colliderTypes = new .() ~ delete _;
 	public List<uint32> generations = new .() ~ delete _;
+	// World-scoped never-reused token per slot (valid while active).
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<bool> active = new .() ~ delete _;
 
 	// Head of the per-body intrusive joint list maintained by JointStorage
@@ -1565,6 +1579,7 @@ public class BodyStorage
 		targetRotations.Resize(count);
 		colliderTypes.Resize(count);
 		generations.Resize(count);
+		tokens.Resize(count);
 		active.Resize(count);
 		firstJointIndices.Resize(count);
 		frontBuffer.Resize(count);
@@ -1584,6 +1599,7 @@ public class BodyStorage
 		generations[index]++;
 		if (generations[index] == 0)
 			generations[index] = 1;
+		tokens[index] = TokenSource.Next();
 		return index;
 	}
 
@@ -1618,6 +1634,7 @@ public class BodyStorage
 			targetRotations.Add(0.0f);
 			colliderTypes.Add(.None);
 			generations.Add(0);
+			tokens.Add(0);
 			active.Add(false);
 			firstJointIndices.Add(-1);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
@@ -4281,6 +4298,9 @@ public class ShapeStorage
 	public List<ChainShape> chains = new .() ~ delete _;
 	public List<ShapeMeta> metas = new .() ~ delete _;
 
+	// Set whenever a shape is added or removed; the query tree clears it on sync.
+	public bool geometryChanged = true;
+
 	// Head of each body's shape list, indexed by body slot.
 	public List<int> firstShapeIndices = new .() ~ delete _;
 
@@ -4293,6 +4313,8 @@ public class ShapeStorage
 	public List<Vector2D> chainVertices = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
+	// World-scoped never-reused collider token per meta slot (valid while active).
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<int> freeCircles = new .() ~ delete _;
 	public List<int> freeBoxes = new .() ~ delete _;
 	public List<int> freeCapsules = new .() ~ delete _;
@@ -4970,6 +4992,11 @@ public class ShapeStorage
 
 		while (metas.Count <= metaIndex)
 			metas.Add(ShapeMeta());
+		while (tokens.Count < metas.Count)
+			tokens.Add(0);
+		tokens[metaIndex] = TokenSource.Next();
+
+		geometryChanged = true;
 
 		var meta = ref metas[metaIndex];
 		meta.type = type;
@@ -5040,6 +5067,7 @@ public class ShapeStorage
 	{
 		var meta = ref metas[metaIndex];
 		UnlinkShape(meta.bodyIndex, metaIndex);
+		geometryChanged = true;
 
 		switch (meta.type)
 		{
@@ -5864,51 +5892,9 @@ public class BroadphaseTree
 
 	public void Update(BodyStorage storage, JointStorage joints)
 	{
-		queryStorage = storage;
+		Sync(storage);
 		int slotCount = storage.generations.Count;
-		while (proxies.Count < slotCount)
-		{
-			proxies.Add(-1);
-			kinds.Add(0);
-		}
-
 		float margin = PhysicsSettings.BroadphaseMargin;
-
-		// 1. Bring every proxy in line with its body: add, remove, switch tree,
-		// or reinsert when the exact interval escaped the fat bounds.
-		bulkLeaves.Clear();
-		for (int slot = 0; slot < slotCount; slot++)
-		{
-			if (!IsEligible(storage, slot))
-			{
-				Remove(slot);
-				continue;
-			}
-
-			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
-			AABB exact = Exact(storage, slot, margin);
-			AABBTree tree = want == 1 ? staticTree : dynamicTree;
-
-			if (kinds[slot] == want)
-			{
-				if (!tree.GetBounds(proxies[slot]).Contains(exact))
-					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
-				continue;
-			}
-
-			Remove(slot);
-			kinds[slot] = want;
-			if (want == 1)
-			{
-				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
-				bulkLeaves.Add(proxies[slot]);
-			}
-			else
-			{
-				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
-			}
-		}
-		staticTree.BulkInsert(bulkLeaves);
 
 		// 2. Every non-static body asks both trees; slot order x sorted output
 		// keeps the result independent of tree shape.
@@ -5951,6 +5937,61 @@ public class BroadphaseTree
 		}
 
 		HeapSort<uint64>(pairs);
+	}
+
+	// Brings every proxy in line with its body (storage.bodyAABBs must be current)
+	// without generating pairs; queries use this between steps.
+	public void Sync(BodyStorage storage)
+	{
+		queryStorage = storage;
+		int slotCount = storage.generations.Count;
+		while (proxies.Count < slotCount)
+		{
+			proxies.Add(-1);
+			kinds.Add(0);
+		}
+
+		float margin = PhysicsSettings.BroadphaseMargin;
+
+		// A restored snapshot may hold fewer slots than were ever proxied.
+		for (int slot = slotCount; slot < proxies.Count; slot++)
+			Remove(slot);
+
+		// 1. Bring every proxy in line with its body: add, remove, switch tree,
+		// or reinsert when the exact interval escaped the fat bounds.
+		bulkLeaves.Clear();
+		for (int slot = 0; slot < slotCount; slot++)
+		{
+			if (!IsEligible(storage, slot))
+			{
+				Remove(slot);
+				continue;
+			}
+
+			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
+			AABB exact = Exact(storage, slot, margin);
+			AABBTree tree = want == 1 ? staticTree : dynamicTree;
+
+			if (kinds[slot] == want)
+			{
+				if (!tree.GetBounds(proxies[slot]).Contains(exact))
+					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
+				continue;
+			}
+
+			Remove(slot);
+			kinds[slot] = want;
+			if (want == 1)
+			{
+				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
+				bulkLeaves.Add(proxies[slot]);
+			}
+			else
+			{
+				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
+			}
+		}
+		staticTree.BulkInsert(bulkLeaves);
 	}
 
 	// Slots whose tight body AABB overlaps region, ascending. Valid after Update().
@@ -9899,6 +9940,26 @@ public class PhysicsSettings
 	// only drags gently; because it scales with angularDrag, setting a body's
 	// angular damping to 0 keeps it free-spinning.
 	public const float RollingResistanceScale = 0.1f;
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Globals/TokenSource.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Globals;
+
+// Process-wide monotonic nonzero uint32 source for body/joint/collider tokens.
+// Shared by every world, so a token from another world never matches here.
+// shortcut: wraps after 4 billion tokens, widen to uint64 if that can happen.
+public static class TokenSource
+{
+	private static int32 counter;
+
+	public static uint32 Next()
+	{
+		uint32 token = (uint32)Interlocked.Increment(ref counter);
+		return token != 0 ? token : (uint32)Interlocked.Increment(ref counter);
+	}
 }
 
 
@@ -15302,6 +15363,8 @@ public class JointStorage
 	public List<GenericJoint> genericJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
+	// World-scoped never-reused joint token per slot, assigned at ReserveSlot.
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
 	public List<int> freeRevoluteJoints = new .() ~ delete _;
 	public List<int> freePrismaticJoints = new .() ~ delete _;
@@ -15373,6 +15436,9 @@ public class JointStorage
 			JointMeta fresh = default;
 			metas.Add(fresh);
 		}
+		while (tokens.Count < metas.Count)
+			tokens.Add(0);
+		tokens[index] = TokenSource.Next();
 
 		JointMeta meta = default;
 		meta.bodyA = BodyId.Invalid;
@@ -18393,6 +18459,149 @@ public class PhysicsWorld
 			DestroyBody(body.id);
 	}
 
+	// Provider-facing identity. Tokens are nonzero, never reused, unique across
+	// worlds in this process, and persist through slot reuse and snapshot restore.
+	// shortcut: token -> id lookup is a linear slot scan; add a map if it gets hot.
+	public uint32 GetBodyToken(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsValid(id) ? storage.tokens[(int)id.index] : 0;
+	}
+
+	public bool TryGetBodyId(uint32 token, out BodyId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < storage.tokens.Count; i++)
+			{
+				if (storage.active[i] && storage.tokens[i] == token)
+				{
+					id = .((uint32)i, storage.generations[i]);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public uint32 GetColliderToken(ShapeId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index = (int)id.index;
+			if (!id.IsValid || index >= shapes.metas.Count || !shapes.metas[index].active || shapes.metas[index].generation != id.generation)
+				return 0;
+			return shapes.tokens[index];
+		}
+	}
+
+	public bool TryGetColliderId(uint32 token, out ShapeId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < shapes.tokens.Count; i++)
+			{
+				if (shapes.metas[i].active && shapes.tokens[i] == token)
+				{
+					id = .((uint32)i, shapes.metas[i].generation);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public uint32 GetJointToken(JointId id)
+	{
+		using (syncMonitor.Enter())
+			return joints.IsValid(id) ? joints.tokens[(int)id.index] : 0;
+	}
+
+	public bool TryGetJointId(uint32 token, out JointId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < joints.tokens.Count; i++)
+			{
+				if (joints.metas[i].active && joints.tokens[i] == token)
+				{
+					id = .((uint32)i, joints.metas[i].generation);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// Queues the destroy (applied next step) and reports whether the handle was live.
+	public bool TryDestroyBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.DestroyBody(id));
+			return true;
+		}
+	}
+
+	public bool TryDestroyJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!joints.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.DestroyJoint(id));
+			return true;
+		}
+	}
+
+	public bool TryGetBodyStatus(BodyId id, out BodyStatus2D status)
+	{
+		status = 0;
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			int i = (int)id.index;
+			BodyFlags f = storage.flags[i];
+			if (f.HasFlag(.IsSleeping))
+				status |= .Sleeping;
+			if (f.HasFlag(.Continuous))
+				status |= .Continuous;
+			if (f.HasFlag(.OutOfWorld))
+				status |= .OutOfWorld;
+			switch (storage.motions[i])
+			{
+			case .Dynamic: status |= .Dynamic;
+			case .Kinematic: status |= .Kinematic;
+			default: status |= .Static;
+			}
+			return true;
+		}
+	}
+
+	public bool SetBodyContinuous(BodyId id, bool continuous)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			int i = (int)id.index;
+			storage.flags[i] = continuous ? (storage.flags[i] | .Continuous) : (BodyFlags)((uint8)storage.flags[i] & ~(uint8)BodyFlags.Continuous);
+			return true;
+		}
+	}
+
 	public bool IsBodyValid(BodyId id)
 	{
 		using (syncMonitor.Enter())
@@ -20252,6 +20461,7 @@ public class PhysicsWorld
 				return false;
 
 			tickCount = restoredTick;
+			queryTreeStale = true;
 			jointEvents.Clear();
 			RebuildManifoldCache();
 			return true;
@@ -20356,6 +20566,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			ApplyPendingCommands(tickCount);
+			queryTreeStale = true;
 
 			int count = storage.generations.Count;
 
@@ -21370,6 +21581,268 @@ public class PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Queries/RayQueries.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+public struct RayHit
+{
+	public uint32 bodyToken;
+	public int colliderIndex;
+	public Vector2D point;
+	// Outward surface normal; for an origin inside a solid shape, -direction.
+	public Vector2D normal;
+	public float distance;
+	public bool isSensor;
+
+	// Result order: distance, then body token, then collider index.
+	public bool IsBefore(RayHit other)
+	{
+		if (distance != other.distance)
+			return distance < other.distance;
+		if (bodyToken != other.bodyToken)
+			return bodyToken < other.bodyToken;
+		return colliderIndex < other.colliderIndex;
+	}
+}
+
+// Analytic ray tests in body-local space. direction is unit length; distance
+// and normal are the nearest hit so far and only ever get closer.
+static class RayGeometry
+{
+	public static void Circle(Vector2D origin, Vector2D direction, Vector2D center, float radius, ref float distance, ref Vector2D normal)
+	{
+		Vector2D offset = origin - center;
+		float c = offset.LengthSquared - radius * radius;
+		if (c <= 0.0f)
+		{
+			distance = 0.0f;
+			normal = -direction;
+			return;
+		}
+
+		float b = Vector2D.Dot(offset, direction);
+		if (b > 0.0f)
+			return;
+
+		// Perpendicular form of b*b - c: stays accurate for far origins.
+		Vector2D perpendicular = offset - direction * b;
+		float discriminant = radius * radius - perpendicular.LengthSquared;
+		if (discriminant < 0.0f)
+			return;
+
+		float t = Math.Max(-b - PhysicsMath.Sqrt(discriminant), 0.0f);
+		if (t < distance)
+		{
+			distance = t;
+			normal = (offset + direction * t).Normalized;
+		}
+	}
+
+	// The front face is the left of a -> b; one-sided segments ignore the back.
+	public static void Segment(Vector2D origin, Vector2D direction, Vector2D a, Vector2D b, bool twoSided, ref float distance, ref Vector2D normal)
+	{
+		Vector2D edge = b - a;
+		float denominator = Vector2D.Cross(direction, edge);
+		// Positive when the ray travels against the front normal.
+		if (denominator == 0.0f || (!twoSided && denominator < 0.0f))
+			return;
+
+		Vector2D toStart = a - origin;
+		float t = Vector2D.Cross(toStart, edge) / denominator;
+		float s = Vector2D.Cross(toStart, direction) / denominator;
+		if (t < 0.0f || t >= distance || s < 0.0f || s > 1.0f)
+			return;
+
+		distance = t;
+		Vector2D front = edge.Perp.Normalized;
+		normal = denominator > 0.0f ? front : -front;
+	}
+
+	// A solid convex core (CCW; two vertices for a capsule) inflated by radius.
+	public static void Convex(Vector2D origin, Vector2D direction, Span<Vector2D> vertices, float radius, ref float distance, ref Vector2D normal)
+	{
+		int count = vertices.Length;
+		bool inside = count >= 3;
+		for (int i = 0; i < count; i++)
+		{
+			Vector2D a = vertices[i];
+			Vector2D b = vertices[(i + 1) % count];
+			Vector2D edge = b - a;
+			if (Vector2D.Cross(edge, origin - a) < 0.0f)
+				inside = false;
+
+			if (radius > 0.0f)
+			{
+				float lengthSquared = edge.LengthSquared;
+				float s = lengthSquared > 0.0f ? Math.Clamp(Vector2D.Dot(origin - a, edge) / lengthSquared, 0.0f, 1.0f) : 0.0f;
+				if ((origin - (a + edge * s)).LengthSquared <= radius * radius)
+				{
+					distance = 0.0f;
+					normal = -direction;
+					return;
+				}
+				Circle(origin, direction, a, radius, ref distance, ref normal);
+			}
+
+			// Reversed endpoints put the segment's front on the outward side.
+			Vector2D shift = Vector2D(edge.y, -edge.x).Normalized * radius;
+			Segment(origin, direction, b + shift, a + shift, false, ref distance, ref normal);
+		}
+
+		if (inside)
+		{
+			distance = 0.0f;
+			normal = -direction;
+		}
+	}
+}
+
+extension PhysicsWorld
+{
+	private List<int> queryCandidates = new .() ~ delete _;
+	private bool queryTreeStale = true;
+
+	// Closest hit within distance. Returns 1 (hit written), 0 (miss) or -1
+	// (invalid input); hit is only written when the result is 1.
+	// Queries read the state between steps and see no still-queued commands.
+	public int Raycast(Vector2D origin, Vector2D direction, float distance, ref RayHit hit,
+		uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
+	{
+		RayHit[1] closest = default;
+		int total = RaycastAll(origin, direction, distance, .(&closest[0], 1), mask, exclude, sensors);
+		if (total <= 0)
+			return total;
+		hit = closest[0];
+		return 1;
+	}
+
+	// One hit per collider, sorted by distance, body token, collider index.
+	// Writes the first hits.Length of them and returns the total count (an empty
+	// span only counts), or -1 for invalid input with hits untouched. mask
+	// selects collider category bits, ignoring the physical pair filter; exclude
+	// is a body token (0 = none).
+	public int RaycastAll(Vector2D origin, Vector2D direction, float distance, Span<RayHit> hits,
+		uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
+	{
+		// Written so that NaN fails every test.
+		if (!(Math.Abs(origin.x) <= float.MaxValue && Math.Abs(origin.y) <= float.MaxValue
+			&& Math.Abs(direction.x) <= float.MaxValue && Math.Abs(direction.y) <= float.MaxValue
+			&& distance >= 0.0f && distance <= float.MaxValue))
+			return -1;
+
+		// Pre-scale so squaring a huge or tiny direction cannot overflow.
+		float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
+		if (scale == 0.0f)
+			return -1;
+		Vector2D unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
+
+		using (syncMonitor.Enter())
+		{
+			SyncQueryTree();
+
+			// shortcut: the tree segment is capped so its separating-axis products
+			// stay finite; raise it if a world ever spans more than 1e15 m.
+			Vector2D end = origin + unit * Math.Min(distance, 1e15f);
+			treeBroadphase.QueryRay(origin, end, queryCandidates);
+
+			int total = 0;
+			for (int slot in queryCandidates)
+			{
+				uint32 token = storage.tokens[slot];
+				if (token == exclude && exclude != 0)
+					continue;
+
+				Vector2D position = storage.positions[slot];
+				float rotation = storage.rotations[slot];
+				Vector2D localOrigin = (origin - position).InvRotate(rotation);
+				Vector2D localDirection = unit.InvRotate(rotation);
+
+				for (int shape = shapes.GetFirstShapeIndex(slot); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
+				{
+					var meta = ref shapes.metas[shape];
+					if ((meta.filter.Normalized.categoryBits & mask) == 0 || (meta.isSensor && !sensors))
+						continue;
+
+					float t = float.MaxValue;
+					Vector2D normal = .Zero;
+					CastShape(shape, localOrigin, localDirection, ref t, ref normal);
+					if (t == float.MaxValue || t > distance)
+						continue;
+
+					RayHit hit = .();
+					hit.bodyToken = token;
+					hit.colliderIndex = meta.colliderIndex;
+					hit.distance = t;
+					hit.point = origin + unit * t;
+					hit.normal = normal.Rotate(rotation);
+					hit.isSensor = meta.isSensor;
+
+					// Bounded insertion keeps the nearest hits.Length without scratch memory.
+					int place = Math.Min(total, hits.Length);
+					while (place > 0 && hit.IsBefore(hits[place - 1]))
+					{
+						if (place < hits.Length)
+							hits[place] = hits[place - 1];
+						place--;
+					}
+					if (place < hits.Length)
+						hits[place] = hit;
+					total++;
+				}
+			}
+			return total;
+		}
+	}
+
+	// shortcut: any step, restore or shape change costs one O(bodies) refresh on
+	// the next query; track moved bodies if that shows up in profiles.
+	private void SyncQueryTree()
+	{
+		if (!queryTreeStale && !shapes.geometryChanged)
+			return;
+
+		storage.UpdateAABBs();
+		treeBroadphase.Sync(storage);
+		queryTreeStale = false;
+		shapes.geometryChanged = false;
+	}
+
+	private void CastShape(int shapeIndex, Vector2D origin, Vector2D direction, ref float distance, ref Vector2D normal)
+	{
+		var meta = ref shapes.metas[shapeIndex];
+		switch (meta.type)
+		{
+		case .Circle:
+			CircleShape circle = shapes.circles[meta.poolIndex];
+			RayGeometry.Circle(origin, direction, circle.offset, circle.radius, ref distance, ref normal);
+		case .Box:
+			BoxShape boxShape = shapes.boxes[meta.poolIndex];
+			Vector2D half = boxShape.halfExtents;
+			Vector2D center = boxShape.offset;
+			Vector2D[4] corners = .(center - half, center + .(half.x, -half.y), center + half, center + .(-half.x, half.y));
+			RayGeometry.Convex(origin, direction, .(&corners[0], 4), 0.0f, ref distance, ref normal);
+		case .Capsule:
+			CapsuleShape capsule = shapes.capsules[meta.poolIndex];
+			Vector2D[2] ends = .(capsule.p1, capsule.p2);
+			RayGeometry.Convex(origin, direction, .(&ends[0], 2), capsule.radius, ref distance, ref normal);
+		case .Polygon:
+			var polygon = ref shapes.polygons[meta.poolIndex];
+			RayGeometry.Convex(origin, direction, .(&polygon.vertices[0], polygon.count), polygon.radius, ref distance, ref normal);
+		case .Segment:
+			SegmentShape segment = shapes.segments[meta.poolIndex];
+			RayGeometry.Segment(origin, direction, segment.p1, segment.p2, !segment.isOneSided, ref distance, ref normal);
+		case .Chain:
+			ChainShape chain = shapes.chains[meta.poolIndex];
+			for (int i = 0; i < chain.SegmentCount; i++)
+				RayGeometry.Segment(origin, direction, chain.GetSegmentStart(i), chain.GetSegmentEnd(i), chain.isTwoSided, ref distance, ref normal);
+		default:
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Ropes/Rope.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Ropes;
@@ -21456,7 +21929,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 18;
+	public const uint32 FormatVersion = 19;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -21908,6 +22381,14 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(warmStart[i].normalImpulse);
 			writer.WriteFloat(warmStart[i].tangentImpulse);
 		}
+
+		// Identity tokens ride along so handles keep their tokens across restore.
+		for (uint32 token in storage.tokens)
+			writer.WriteU32(token);
+		for (uint32 token in shapes.tokens)
+			writer.WriteU32(token);
+		for (uint32 token in joints.tokens)
+			writer.WriteU32(token);
 	}
 
 	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
@@ -23258,6 +23739,19 @@ public static class PhysicsSnapshot
 				return false;
 			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
 		}
+
+		storage.tokens.Resize(slotCount);
+		shapes.tokens.Resize(shapes.metas.Count);
+		joints.tokens.Resize(joints.metas.Count);
+		for (int i = 0; i < storage.tokens.Count; i++)
+			if (!reader.ReadU32(out storage.tokens[i]))
+				return false;
+		for (int i = 0; i < shapes.tokens.Count; i++)
+			if (!reader.ReadU32(out shapes.tokens[i]))
+				return false;
+		for (int i = 0; i < joints.tokens.Count; i++)
+			if (!reader.ReadU32(out joints.tokens[i]))
+				return false;
 
 		if (reader.failed || reader.position != buffer.Count)
 			return false;

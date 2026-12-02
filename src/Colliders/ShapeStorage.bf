@@ -49,6 +49,9 @@ public class ShapeStorage
 	public List<ChainShape> chains = new .() ~ delete _;
 	public List<ShapeMeta> metas = new .() ~ delete _;
 
+	// Set whenever a shape is added or removed; the query tree clears it on sync.
+	public bool geometryChanged = true;
+
 	// Head of each body's shape list, indexed by body slot.
 	public List<int> firstShapeIndices = new .() ~ delete _;
 
@@ -744,6 +747,8 @@ public class ShapeStorage
 			tokens.Add(0);
 		tokens[metaIndex] = TokenSource.Next();
 
+		geometryChanged = true;
+
 		var meta = ref metas[metaIndex];
 		meta.type = type;
 		meta.filter = filter.IsUnset ? CollisionFilter.Default : filter;
@@ -813,6 +818,7 @@ public class ShapeStorage
 	{
 		var meta = ref metas[metaIndex];
 		UnlinkShape(meta.bodyIndex, metaIndex);
+		geometryChanged = true;
 
 		switch (meta.type)
 		{

@@ -46,51 +46,9 @@ public class BroadphaseTree
 
 	public void Update(BodyStorage storage, JointStorage joints)
 	{
-		queryStorage = storage;
+		Sync(storage);
 		int slotCount = storage.generations.Count;
-		while (proxies.Count < slotCount)
-		{
-			proxies.Add(-1);
-			kinds.Add(0);
-		}
-
 		float margin = PhysicsSettings.BroadphaseMargin;
-
-		// 1. Bring every proxy in line with its body: add, remove, switch tree,
-		// or reinsert when the exact interval escaped the fat bounds.
-		bulkLeaves.Clear();
-		for (int slot = 0; slot < slotCount; slot++)
-		{
-			if (!IsEligible(storage, slot))
-			{
-				Remove(slot);
-				continue;
-			}
-
-			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
-			AABB exact = Exact(storage, slot, margin);
-			AABBTree tree = want == 1 ? staticTree : dynamicTree;
-
-			if (kinds[slot] == want)
-			{
-				if (!tree.GetBounds(proxies[slot]).Contains(exact))
-					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
-				continue;
-			}
-
-			Remove(slot);
-			kinds[slot] = want;
-			if (want == 1)
-			{
-				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
-				bulkLeaves.Add(proxies[slot]);
-			}
-			else
-			{
-				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
-			}
-		}
-		staticTree.BulkInsert(bulkLeaves);
 
 		// 2. Every non-static body asks both trees; slot order x sorted output
 		// keeps the result independent of tree shape.
@@ -133,6 +91,61 @@ public class BroadphaseTree
 		}
 
 		HeapSort<uint64>(pairs);
+	}
+
+	// Brings every proxy in line with its body (storage.bodyAABBs must be current)
+	// without generating pairs; queries use this between steps.
+	public void Sync(BodyStorage storage)
+	{
+		queryStorage = storage;
+		int slotCount = storage.generations.Count;
+		while (proxies.Count < slotCount)
+		{
+			proxies.Add(-1);
+			kinds.Add(0);
+		}
+
+		float margin = PhysicsSettings.BroadphaseMargin;
+
+		// A restored snapshot may hold fewer slots than were ever proxied.
+		for (int slot = slotCount; slot < proxies.Count; slot++)
+			Remove(slot);
+
+		// 1. Bring every proxy in line with its body: add, remove, switch tree,
+		// or reinsert when the exact interval escaped the fat bounds.
+		bulkLeaves.Clear();
+		for (int slot = 0; slot < slotCount; slot++)
+		{
+			if (!IsEligible(storage, slot))
+			{
+				Remove(slot);
+				continue;
+			}
+
+			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
+			AABB exact = Exact(storage, slot, margin);
+			AABBTree tree = want == 1 ? staticTree : dynamicTree;
+
+			if (kinds[slot] == want)
+			{
+				if (!tree.GetBounds(proxies[slot]).Contains(exact))
+					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
+				continue;
+			}
+
+			Remove(slot);
+			kinds[slot] = want;
+			if (want == 1)
+			{
+				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
+				bulkLeaves.Add(proxies[slot]);
+			}
+			else
+			{
+				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
+			}
+		}
+		staticTree.BulkInsert(bulkLeaves);
 	}
 
 	// Slots whose tight body AABB overlaps region, ascending. Valid after Update().

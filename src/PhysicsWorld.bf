@@ -2365,6 +2365,7 @@ public class PhysicsWorld
 				return false;
 
 			tickCount = restoredTick;
+			queryTreeStale = true;
 			jointEvents.Clear();
 			RebuildManifoldCache();
 			return true;
@@ -2469,6 +2470,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			ApplyPendingCommands(tickCount);
+			queryTreeStale = true;
 
 			int count = storage.generations.Count;
 
