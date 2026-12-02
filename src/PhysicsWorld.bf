@@ -2511,6 +2511,7 @@ public class PhysicsWorld
 
 			// 1. Velocity integration on 1:1 body slots. Positions move after the
 			// solver, so contacts are detected on start-of-tick transforms.
+			ApplyEffectors(h);
 			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
 
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
@@ -2574,6 +2575,7 @@ public class PhysicsWorld
 					// last substep's break events survive.
 					jointEvents.Clear();
 					jointSolver.Publish(storage, joints, h, jointEvents);
+					ApplyEffectors(h);
 					jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
 					jointSolver.Assemble(storage, joints, h);
 					solver.PrepareSubstep(storage);
@@ -2808,6 +2810,8 @@ public class PhysicsWorld
 		if (storage.motions[awakeIndex] != .Kinematic)
 			velocity = velocity * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
 				- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
+		if (awakeIndex < effectorDeltas.Count)
+			velocity -= effectorDeltas[awakeIndex];
 		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
 
 		Vector2D contactPoint = manifold.points[0].position;

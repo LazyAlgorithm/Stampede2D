@@ -467,6 +467,8 @@ public static class StateHasher
 				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepAngularSpeed);
 				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepTime);
 			}
+			if (storage.extras[i].ignoredEffectors != 0)
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].ignoredEffectors);
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.
@@ -603,6 +605,19 @@ public static class StateHasher
 				hash = HashVector(hash, meta.oneWayDirection);
 				hash = PhysicsMath.Fnv1aHash(hash, meta.oneWayCos);
 				hash = PhysicsMath.Fnv1aHash(hash, meta.surfaceSpeed);
+			}
+			if (meta.effector.type != .None)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.effector.type);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.layers);
+				hash = HashVector(hash, meta.effector.vector);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.strength);
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.effector.falloff);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.distance);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.massIndependent ? (uint8)1 : (uint8)0);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.linearDrag);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.angularDrag);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.effector.surfaceLevel);
 			}
 		}
 

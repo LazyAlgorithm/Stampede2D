@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 23;
+	public const uint32 FormatVersion = 24;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -65,6 +65,7 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].sleepLinearSpeed);
 			writer.WriteFloat(storage.extras[i].sleepAngularSpeed);
 			writer.WriteFloat(storage.extras[i].sleepTime);
+			writer.WriteU32(storage.extras[i].ignoredEffectors);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -175,6 +176,16 @@ public static class PhysicsSnapshot
 			writer.WriteVector(meta.oneWayDirection);
 			writer.WriteFloat(meta.oneWayCos);
 			writer.WriteFloat(meta.surfaceSpeed);
+			writer.WriteU8((uint8)meta.effector.type);
+			writer.WriteU32(meta.effector.layers);
+			writer.WriteVector(meta.effector.vector);
+			writer.WriteFloat(meta.effector.strength);
+			writer.WriteU8((uint8)meta.effector.falloff);
+			writer.WriteFloat(meta.effector.distance);
+			writer.WriteBool(meta.effector.massIndependent);
+			writer.WriteFloat(meta.effector.linearDrag);
+			writer.WriteFloat(meta.effector.angularDrag);
+			writer.WriteFloat(meta.effector.surfaceLevel);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -629,6 +640,8 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out extra.sleepTime))
 				return false;
+			if (!reader.ReadU32(out extra.ignoredEffectors))
+				return false;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))
@@ -944,6 +957,21 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out surfaceSpeed))
 				return false;
+			Effector2D effector = .();
+			uint8 effectorType;
+			uint8 effectorFalloff;
+			if (!reader.ReadU8(out effectorType) || effectorType > (uint8)EffectorType.Fluid)
+				return false;
+			if (!reader.ReadU32(out effector.layers) || !reader.ReadVector(out effector.vector) || !reader.ReadFloat(out effector.strength))
+				return false;
+			if (!reader.ReadU8(out effectorFalloff) || effectorFalloff > (uint8)EffectorFalloff.InverseSquare)
+				return false;
+			if (!reader.ReadFloat(out effector.distance) || !reader.ReadBool(out effector.massIndependent))
+				return false;
+			if (!reader.ReadFloat(out effector.linearDrag) || !reader.ReadFloat(out effector.angularDrag) || !reader.ReadFloat(out effector.surfaceLevel))
+				return false;
+			effector.type = (EffectorType)effectorType;
+			effector.falloff = (EffectorFalloff)effectorFalloff;
 
 			var meta = ref shapes.metas[i];
 			meta.frictionCombine = (CombineRule)frictionCombine;
@@ -954,6 +982,7 @@ public static class PhysicsSnapshot
 			meta.oneWayDirection = oneWayDirection;
 			meta.oneWayCos = oneWayCos;
 			meta.surfaceSpeed = surfaceSpeed;
+			meta.effector = effector;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);

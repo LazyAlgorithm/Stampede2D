@@ -44,6 +44,8 @@ public struct ShapeMeta
 	public Vector2D oneWayDirection;
 	public float oneWayCos;
 	public float surfaceSpeed;
+	// Region effect; acts only while the shape is a sensor.
+	public Effector2D effector;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -774,6 +776,7 @@ public class ShapeStorage
 		meta.oneWayDirection = .Zero;
 		meta.oneWayCos = 0.0f;
 		meta.surfaceSpeed = 0.0f;
+		meta.effector = .();
 		meta.frictionCombine = .Average;
 		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
@@ -860,6 +863,7 @@ public class ShapeStorage
 		meta.oneWayDirection = .Zero;
 		meta.oneWayCos = 0.0f;
 		meta.surfaceSpeed = 0.0f;
+		meta.effector = .();
 		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;

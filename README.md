@@ -410,6 +410,18 @@ The filter is determinism-sensitive: it must be pure, using only its argument an
 peer and replay holds identically for that tick. It is not snapshotted. Sleeping pairs are not
 examined, so wake bodies when the data it reads changes.
 
+### Force fields and fluids
+
+`SetShapeEffector` turns a sensor circle, box, capsule or polygon into a region: wind (`Effector2D.Wind`), point attraction or repulsion with falloff (`Radial`), replacement gravity (`Gravity`) or water with buoyancy, drag, flow and an optional surface level (`Fluid`, density in kg/m²). `SetBodyEffectorMask` picks which effector `layers` act on a body.
+
+```cs
+ShapeId water = pool.AddBoxShape(20.0f, 10.0f);
+world.SetShapeSensor(water, true);
+world.SetShapeEffector(water, .Fluid(2.0f, 4.0f, 1.0f));
+```
+
+Regions affect awake dynamic bodies only, fluid surfaces assume gravity along y, and overlapping colliders of one body each get their own buoyancy.
+
 ### Character controller
 
 `CharacterController2D` is a kinematic move-and-slide capsule built on the public queries: slope limit, steps, ground snap, one-way platforms, riding kinematic platforms and pushing dynamic bodies. It is a plain struct holding all its state, so copy it next to the world snapshot for rollback.

@@ -33,6 +33,8 @@ public struct BodyExtras
 	public float sleepLinearSpeed;
 	public float sleepAngularSpeed;
 	public float sleepTime;
+	// Inverted effector mask, so the zero default accepts every layer.
+	public uint32 ignoredEffectors;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
