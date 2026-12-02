@@ -215,6 +215,18 @@ public class BodyStorage
 		return shapeId;
 	}
 
+	// Adds a polygon built by PolygonShape.TryCreate/FromPoints (keeps its radius).
+	public ShapeId AddPolygonShape(BodyId id, PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || !shape.IsValid())
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddPolygon(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
 	// Validates the vertex list first; invalid polygons (too few/many vertices,
 	// non-convex, collinear, duplicated) leave the body untouched.
 	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
@@ -243,13 +255,13 @@ public class BodyStorage
 		return shapeId;
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density);
+		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density, isTwoSided);
 		if (!shapeId.IsValid)
 			return ShapeId.Invalid;
 

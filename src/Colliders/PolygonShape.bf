@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using Stampede2D.Globals;
 
 namespace Stampede2D.Colliders;
@@ -9,7 +10,7 @@ namespace Stampede2D.Colliders;
 // narrowphase and the SAT test never recompute them.
 public struct PolygonShape
 {
-	public const int MaxVertices = 8;
+	public const int MaxVertices = 64;
 	public const int MinVertices = 3;
 
 	// Strict convexity rejects any collinear triple. The tolerance keeps float
@@ -21,11 +22,58 @@ public struct PolygonShape
 	public Vector2D[MaxVertices] normals;
 	public float restitution;
 	public float friction;
+	// Corner radius: the shape is the convex core inflated by this distance.
+	// shortcut: mass, inertia and capsule/ray/cast queries use the sharp core, upgrade if rounded mass matters.
+	public float radius;
+
+	// Deterministic convex hull of any point set (monotone chain, points sorted by
+	// x then y, duplicates and collinear points dropped, CCW from the lowest-left
+	// point). Fails for fewer than 3 hull vertices or more than MaxVertices.
+	// Allocates scratch, so call it at setup time only.
+	public static bool FromPoints(Span<Vector2D> points, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f, float radius = 0.0f)
+	{
+		shape = default;
+		if (points.Length < MinVertices)
+			return false;
+
+		List<Vector2D> sorted = scope .(points.Length);
+		for (let point in points)
+			sorted.Add(point);
+		sorted.Sort(scope (a, b) =>
+		{
+			if (a.x != b.x)
+				return a.x < b.x ? -1 : 1;
+			if (a.y != b.y)
+				return a.y < b.y ? -1 : 1;
+			return 0;
+		});
+
+		List<Vector2D> hull = scope .(sorted.Count * 2);
+		for (int pass = 0; pass < 2; pass++)
+		{
+			int floor = pass == 0 ? 2 : hull.Count + 1;
+			for (int n = 0; n < sorted.Count; n++)
+			{
+				Vector2D point = pass == 0 ? sorted[n] : sorted[sorted.Count - 1 - n];
+				if (hull.Count > 0 && (point - hull.Back).LengthSquared <= PhysicsMath.Epsilon)
+					continue;
+				while (hull.Count >= floor
+					&& Vector2D.Cross(hull[hull.Count - 1] - hull[hull.Count - 2], point - hull[hull.Count - 2]) <= WindingEpsilon)
+					hull.PopBack();
+				hull.Add(point);
+			}
+		}
+		hull.PopBack(); // the upper pass ends on the first point again
+
+		if (hull.Count < MinVertices || hull.Count > MaxVertices)
+			return false;
+		return TryCreate(Span<Vector2D>(hull.Ptr, hull.Count), out shape, restitution, friction, radius);
+	}
 
 	// Validates and copies the caller's vertices. Returns false (and leaves shape
 	// at its default) for degenerate, non-convex, duplicated or oversized input;
 	// clockwise input is accepted and rewound to CCW.
-	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f)
+	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f, float radius = 0.0f)
 	{
 		shape = default;
 
@@ -79,6 +127,7 @@ public struct PolygonShape
 
 		shape.restitution = restitution;
 		shape.friction = friction;
+		shape.radius = Math.Max(radius, 0.0f);
 
 		// Outward normals: for CCW winding the right-hand perpendicular of each
 		// edge points away from the interior.
@@ -199,6 +248,6 @@ public struct PolygonShape
 			max = Vector2D.Max(max, world);
 		}
 
-		return .(min, max);
+		return .(min - Vector2D(radius, radius), max + Vector2D(radius, radius));
 	}
 }

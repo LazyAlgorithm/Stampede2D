@@ -97,6 +97,9 @@ class Program
 			if (args[argIndex] == "--test-motion")
 				return MotionTests.Run();
 
+			if (args[argIndex] == "--test-polygon-large")
+				return PolygonLargeTests.Run();
+
 			if (args[argIndex] == "--test-material-controls")
 				return MaterialControlTests.Run();
 
@@ -283,7 +286,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 26;
+		const int32 suiteCount = 27;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -388,6 +391,10 @@ class Program
 
 		Console.WriteLine("=== test-all: material-controls ===");
 		if (MaterialControlTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: polygon-large ===");
+		if (PolygonLargeTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

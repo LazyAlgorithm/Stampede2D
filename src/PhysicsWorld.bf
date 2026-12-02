@@ -403,22 +403,28 @@ public class PhysicsWorld
 			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter, density);
 	}
 
+	public ShapeId AddPolygonShape(BodyId id, PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddPolygonShape(id, shape, filter, density);
+	}
+
 	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddPolygonShape(id, vertices, restitution, friction, filter, density);
 	}
 
-	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter, density);
+			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction, !isTwoSided), filter, density);
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided);
 	}
 
 	public bool RemoveShape(ShapeId shapeId)

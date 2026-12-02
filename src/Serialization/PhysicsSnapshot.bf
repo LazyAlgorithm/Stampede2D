@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 15;
+	public const uint32 FormatVersion = 16;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -112,6 +112,7 @@ public static class PhysicsSnapshot
 			}
 			writer.WriteFloat(polygon.restitution);
 			writer.WriteFloat(polygon.friction);
+			writer.WriteFloat(polygon.radius);
 		}
 
 		writer.WriteI32(shapes.segments.Count);
@@ -135,6 +136,7 @@ public static class PhysicsSnapshot
 			writer.WriteI32(chain.start);
 			writer.WriteI32(chain.count);
 			writer.WriteBool(chain.loop);
+			writer.WriteBool(chain.isTwoSided);
 			writer.WriteFloat(chain.restitution);
 			writer.WriteFloat(chain.friction);
 		}
@@ -722,8 +724,12 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out friction))
 				return false;
+			float polygonRadius;
+			if (!reader.ReadFloat(out polygonRadius))
+				return false;
 			polygon.restitution = restitution;
 			polygon.friction = friction;
+			polygon.radius = polygonRadius;
 			shapes.polygons[i] = polygon;
 		}
 
@@ -771,6 +777,7 @@ public static class PhysicsSnapshot
 			int start;
 			int count;
 			bool loop;
+			bool isTwoSided;
 			float restitution;
 			float friction;
 			if (!reader.ReadI32(out start))
@@ -778,6 +785,8 @@ public static class PhysicsSnapshot
 			if (!reader.ReadI32(out count))
 				return false;
 			if (!reader.ReadBool(out loop))
+				return false;
+			if (!reader.ReadBool(out isTwoSided))
 				return false;
 			if (!reader.ReadFloat(out restitution))
 				return false;
@@ -789,6 +798,7 @@ public static class PhysicsSnapshot
 			chain.start = start;
 			chain.count = count;
 			chain.loop = loop;
+			chain.isTwoSided = isTwoSided;
 			chain.restitution = restitution;
 			chain.friction = friction;
 			shapes.chains[i] = chain;

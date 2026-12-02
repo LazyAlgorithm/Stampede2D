@@ -231,7 +231,7 @@ public class ShapeStorage
 
 	// Copies the polyline into the shared vertex pool. The shape keeps a
 	// reference to the pool List plus its [start, start + count) range.
-	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f)
+	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (vertexValues.Length < 2)
 			return ShapeId.Invalid;
@@ -251,7 +251,7 @@ public class ShapeStorage
 		while (chains.Count <= poolIndex)
 			chains.Add(ChainShape());
 
-		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction);
+		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction, isTwoSided);
 		metas[metaIndex].poolIndex = poolIndex;
 		LinkShape(bodyIndex, metaIndex);
 		return .((uint32)metaIndex, metas[metaIndex].generation);

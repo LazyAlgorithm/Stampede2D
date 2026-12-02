@@ -18,6 +18,8 @@ public struct ChainShape
 	public int start;
 	public int count;
 	public bool loop;
+	// Two-sided chains collide from both faces (edge chains); default is one-sided terrain.
+	public bool isTwoSided;
 	public float restitution;
 	public float friction;
 
@@ -27,12 +29,14 @@ public struct ChainShape
 		start = 0;
 		count = 0;
 		loop = false;
+		isTwoSided = false;
 		restitution = 0.0f;
 		friction = 0.0f;
 	}
 
-	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f)
+	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f, bool isTwoSided = false)
 	{
+		this.isTwoSided = isTwoSided;
 		this.vertices = vertices;
 		this.start = start;
 		this.count = count;

@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (52 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (53 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -314,6 +314,18 @@ public class BodyStorage
 		return shapeId;
 	}
 
+	// Adds a polygon built by PolygonShape.TryCreate/FromPoints (keeps its radius).
+	public ShapeId AddPolygonShape(BodyId id, PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || !shape.IsValid())
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddPolygon(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
 	// Validates the vertex list first; invalid polygons (too few/many vertices,
 	// non-convex, collinear, duplicated) leave the body untouched.
 	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
@@ -342,13 +354,13 @@ public class BodyStorage
 		return shapeId;
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density);
+		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density, isTwoSided);
 		if (!shapeId.IsValid)
 			return ShapeId.Invalid;
 
@@ -2522,6 +2534,13 @@ public struct Rigidbody
 		return ShapeId.Invalid;
 	}
 
+	public ShapeId AddPolygonShape(PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddPolygonShape(id, shape, filter, density);
+		return ShapeId.Invalid;
+	}
+
 	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
@@ -2529,17 +2548,17 @@ public struct Rigidbody
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (world != null)
-			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density);
+			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density, isTwoSided);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (world != null)
-			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided);
 		return ShapeId.Invalid;
 	}
 
@@ -3098,6 +3117,8 @@ public struct ChainShape
 	public int start;
 	public int count;
 	public bool loop;
+	// Two-sided chains collide from both faces (edge chains); default is one-sided terrain.
+	public bool isTwoSided;
 	public float restitution;
 	public float friction;
 
@@ -3107,12 +3128,14 @@ public struct ChainShape
 		start = 0;
 		count = 0;
 		loop = false;
+		isTwoSided = false;
 		restitution = 0.0f;
 		friction = 0.0f;
 	}
 
-	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f)
+	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f, bool isTwoSided = false)
 	{
+		this.isTwoSided = isTwoSided;
 		this.vertices = vertices;
 		this.start = start;
 		this.count = count;
@@ -3397,6 +3420,181 @@ public static class CombineRules
 
 
 // ---------------------------------------------------------------------------
+// src/Colliders/ConvexDecomposition.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// Splits a simple (non-self-intersecting) polygon outline into convex pieces:
+// ear clipping into triangles, then Hertel-Mehlhorn merging of neighbouring
+// pieces while they stay strictly convex and within PolygonShape.MaxVertices.
+// Every scan runs in index order, so the result is deterministic. Setup-time
+// helper (it allocates); use the pieces as compound polygon colliders.
+public static class ConvexDecomposition
+{
+	private const float Eps = 0.000001f;
+
+	// Appends the convex pieces to `pieces`. Returns false for fewer than 3
+	// usable points or an outline that cannot be triangulated (self-intersecting).
+	public static bool Decompose(Span<Vector2D> points, List<PolygonShape> pieces, float restitution = 0.5f, float friction = 0.4f)
+	{
+		List<Vector2D> pts = scope .(points.Length);
+		for (let point in points)
+			pts.Add(point);
+
+		float doubleArea = 0.0f;
+		for (int i = 0; i < pts.Count; i++)
+			doubleArea += Vector2D.Cross(pts[i], pts[(i + 1) % pts.Count]);
+		if (doubleArea < 0.0f)
+		{
+			for (int i = 0; i < pts.Count / 2; i++)
+			{
+				Vector2D swap = pts[i];
+				pts[i] = pts[pts.Count - 1 - i];
+				pts[pts.Count - 1 - i] = swap;
+			}
+		}
+
+		// Drop duplicate and collinear vertices so every ring vertex is a real corner.
+		bool removed = true;
+		while (removed && pts.Count >= 3)
+		{
+			removed = false;
+			for (int i = 0; i < pts.Count; i++)
+			{
+				Vector2D prev = pts[(i + pts.Count - 1) % pts.Count];
+				Vector2D next = pts[(i + 1) % pts.Count];
+				if ((pts[i] - prev).LengthSquared <= PhysicsMath.Epsilon || Math.Abs(Vector2D.Cross(pts[i] - prev, next - pts[i])) <= Eps)
+				{
+					pts.RemoveAt(i);
+					removed = true;
+					break;
+				}
+			}
+		}
+		if (pts.Count < 3)
+			return false;
+
+		List<List<int>> polys = scope .();
+		defer { for (let poly in polys) delete poly; }
+
+		// Ear clipping.
+		List<int> ring = scope .();
+		for (int i = 0; i < pts.Count; i++)
+			ring.Add(i);
+		while (ring.Count > 3)
+		{
+			bool clipped = false;
+			for (int i = 0; i < ring.Count && !clipped; i++)
+			{
+				int a = ring[(i + ring.Count - 1) % ring.Count];
+				int b = ring[i];
+				int c = ring[(i + 1) % ring.Count];
+				if (Vector2D.Cross(pts[b] - pts[a], pts[c] - pts[b]) <= Eps)
+					continue;
+
+				bool isEar = true;
+				for (let other in ring)
+				{
+					if (other == a || other == b || other == c)
+						continue;
+					Vector2D p = pts[other];
+					if (Vector2D.Cross(pts[b] - pts[a], p - pts[a]) >= -Eps
+						&& Vector2D.Cross(pts[c] - pts[b], p - pts[b]) >= -Eps
+						&& Vector2D.Cross(pts[a] - pts[c], p - pts[c]) >= -Eps)
+					{
+						isEar = false;
+						break;
+					}
+				}
+				if (!isEar)
+					continue;
+
+				List<int> triangle = new .();
+				triangle.Add(a);
+				triangle.Add(b);
+				triangle.Add(c);
+				polys.Add(triangle);
+				ring.RemoveAt(i);
+				clipped = true;
+			}
+			if (!clipped)
+				return false;
+		}
+		List<int> last = new .();
+		for (let index in ring)
+			last.Add(index);
+		polys.Add(last);
+
+		// Hertel-Mehlhorn: merge across a shared edge while both joints stay convex.
+		bool merged = true;
+		while (merged)
+		{
+			merged = false;
+			for (int p = 0; p < polys.Count && !merged; p++)
+			{
+				for (int q = p + 1; q < polys.Count && !merged; q++)
+					merged = TryMerge(pts, polys, p, q);
+			}
+		}
+
+		for (let poly in polys)
+		{
+			Vector2D[PolygonShape.MaxVertices] corners = default;
+			for (int i = 0; i < poly.Count; i++)
+				corners[i] = pts[poly[i]];
+			PolygonShape shape;
+			if (!PolygonShape.TryCreate(Span<Vector2D>(&corners[0], poly.Count), out shape, restitution, friction))
+				return false;
+			pieces.Add(shape);
+		}
+		return true;
+	}
+
+	private static bool TryMerge(List<Vector2D> pts, List<List<int>> polys, int p, int q)
+	{
+		List<int> polyP = polys[p];
+		List<int> polyQ = polys[q];
+		int np = polyP.Count;
+		int nq = polyQ.Count;
+		if (np + nq - 2 > PolygonShape.MaxVertices)
+			return false;
+
+		for (int i = 0; i < np; i++)
+		{
+			int a = polyP[i];
+			int b = polyP[(i + 1) % np];
+			for (int j = 0; j < nq; j++)
+			{
+				if (polyQ[j] != b || polyQ[(j + 1) % nq] != a)
+					continue;
+
+				Vector2D prevA = pts[polyP[(i + np - 1) % np]];
+				Vector2D nextA = pts[polyQ[(j + 2) % nq]];
+				Vector2D prevB = pts[polyQ[(j + nq - 1) % nq]];
+				Vector2D nextB = pts[polyP[(i + 2) % np]];
+				if (Vector2D.Cross(pts[a] - prevA, nextA - pts[a]) <= Eps
+					|| Vector2D.Cross(pts[b] - prevB, nextB - pts[b]) <= Eps)
+					return false;
+
+				List<int> result = new .();
+				for (int k = 1; k <= np; k++)
+					result.Add(polyP[(i + k) % np]);
+				for (int k = 2; k < nq; k++)
+					result.Add(polyQ[(j + k) % nq]);
+
+				polys[p] = result;
+				polys.RemoveAt(q);
+				delete polyP;
+				delete polyQ;
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Colliders/PolygonShape.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Colliders;
@@ -3407,7 +3605,7 @@ namespace Stampede2D.Colliders;
 // narrowphase and the SAT test never recompute them.
 public struct PolygonShape
 {
-	public const int MaxVertices = 8;
+	public const int MaxVertices = 64;
 	public const int MinVertices = 3;
 
 	// Strict convexity rejects any collinear triple. The tolerance keeps float
@@ -3419,11 +3617,58 @@ public struct PolygonShape
 	public Vector2D[MaxVertices] normals;
 	public float restitution;
 	public float friction;
+	// Corner radius: the shape is the convex core inflated by this distance.
+	// shortcut: mass, inertia and capsule/ray/cast queries use the sharp core, upgrade if rounded mass matters.
+	public float radius;
+
+	// Deterministic convex hull of any point set (monotone chain, points sorted by
+	// x then y, duplicates and collinear points dropped, CCW from the lowest-left
+	// point). Fails for fewer than 3 hull vertices or more than MaxVertices.
+	// Allocates scratch, so call it at setup time only.
+	public static bool FromPoints(Span<Vector2D> points, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f, float radius = 0.0f)
+	{
+		shape = default;
+		if (points.Length < MinVertices)
+			return false;
+
+		List<Vector2D> sorted = scope .(points.Length);
+		for (let point in points)
+			sorted.Add(point);
+		sorted.Sort(scope (a, b) =>
+		{
+			if (a.x != b.x)
+				return a.x < b.x ? -1 : 1;
+			if (a.y != b.y)
+				return a.y < b.y ? -1 : 1;
+			return 0;
+		});
+
+		List<Vector2D> hull = scope .(sorted.Count * 2);
+		for (int pass = 0; pass < 2; pass++)
+		{
+			int floor = pass == 0 ? 2 : hull.Count + 1;
+			for (int n = 0; n < sorted.Count; n++)
+			{
+				Vector2D point = pass == 0 ? sorted[n] : sorted[sorted.Count - 1 - n];
+				if (hull.Count > 0 && (point - hull.Back).LengthSquared <= PhysicsMath.Epsilon)
+					continue;
+				while (hull.Count >= floor
+					&& Vector2D.Cross(hull[hull.Count - 1] - hull[hull.Count - 2], point - hull[hull.Count - 2]) <= WindingEpsilon)
+					hull.PopBack();
+				hull.Add(point);
+			}
+		}
+		hull.PopBack(); // the upper pass ends on the first point again
+
+		if (hull.Count < MinVertices || hull.Count > MaxVertices)
+			return false;
+		return TryCreate(Span<Vector2D>(hull.Ptr, hull.Count), out shape, restitution, friction, radius);
+	}
 
 	// Validates and copies the caller's vertices. Returns false (and leaves shape
 	// at its default) for degenerate, non-convex, duplicated or oversized input;
 	// clockwise input is accepted and rewound to CCW.
-	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f)
+	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f, float radius = 0.0f)
 	{
 		shape = default;
 
@@ -3477,6 +3722,7 @@ public struct PolygonShape
 
 		shape.restitution = restitution;
 		shape.friction = friction;
+		shape.radius = Math.Max(radius, 0.0f);
 
 		// Outward normals: for CCW winding the right-hand perpendicular of each
 		// edge points away from the interior.
@@ -3597,7 +3843,7 @@ public struct PolygonShape
 			max = Vector2D.Max(max, world);
 		}
 
-		return .(min, max);
+		return .(min - Vector2D(radius, radius), max + Vector2D(radius, radius));
 	}
 }
 
@@ -3920,7 +4166,7 @@ public class ShapeStorage
 
 	// Copies the polyline into the shared vertex pool. The shape keeps a
 	// reference to the pool List plus its [start, start + count) range.
-	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f)
+	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (vertexValues.Length < 2)
 			return ShapeId.Invalid;
@@ -3940,7 +4186,7 @@ public class ShapeStorage
 		while (chains.Count <= poolIndex)
 			chains.Add(ChainShape());
 
-		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction);
+		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction, isTwoSided);
 		metas[metaIndex].poolIndex = poolIndex;
 		LinkShape(bodyIndex, metaIndex);
 		return .((uint32)metaIndex, metas[metaIndex].generation);
@@ -5554,6 +5800,7 @@ public static class CollisionDetector
 	private struct WorldPolygon
 	{
 		public int count;
+		public float radius;
 		public Vector2D center;
 		public Vector2D[PolygonShape.MaxVertices] vertices;
 		public Vector2D[PolygonShape.MaxVertices] normals;
@@ -5565,6 +5812,7 @@ public static class CollisionDetector
 				return result;
 
 			result.count = shape.count;
+			result.radius = shape.radius;
 			Vector2D sum = .Zero;
 			for (int i = 0; i < shape.count; i++)
 			{
@@ -6004,7 +6252,7 @@ public static class CollisionDetector
 		SegmentShape segment = .();
 		segment.p1 = bodyPosition + chain.GetVertex(startIndex).Rotate(bodyRotation);
 		segment.p2 = bodyPosition + chain.GetVertex(endIndex).Rotate(bodyRotation);
-		segment.isOneSided = true;
+		segment.isOneSided = !chain.isTwoSided;
 		segment.restitution = chain.restitution;
 		segment.friction = chain.friction;
 
@@ -6639,20 +6887,21 @@ public static class CollisionDetector
 				}
 			}
 
-			if (bestDistanceSq >= circle.radius * circle.radius)
+			float reach = circle.radius + polygon.radius;
+			if (bestDistanceSq >= reach * reach)
 				return false;
 
 			float distance = Math.Sqrt(bestDistanceSq);
 			localNormal = distance > Epsilon
 				? (localCenter - bestClosest) / distance
 				: polygon.normals[bestEdge];
-			penetration = circle.radius - distance;
+			penetration = reach - distance;
 		}
 		else
 		{
 			// Center inside: push out through the face with the least overlap.
 			localNormal = polygon.normals[bestEdge];
-			penetration = circle.radius - maxSeparation;
+			penetration = circle.radius + polygon.radius - maxSeparation;
 		}
 
 		Vector2D worldNormal = localNormal.Rotate(rotation);
@@ -6712,6 +6961,9 @@ public static class CollisionDetector
 			return false;
 
 		Vector2D centerDelta = shapeA.center - shapeB.center; // bodyB -> bodyA
+		// Rounded corners inflate both cores; exact for face contacts.
+		// shortcut: vertex-vertex corner contacts still use the face axes, upgrade with a GJK distance pass.
+		float radiusSum = shapeA.radius + shapeB.radius;
 
 		float bestPenetration = float.MaxValue;
 		Vector2D bestNormal = .Zero;
@@ -6723,7 +6975,7 @@ public static class CollisionDetector
 			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
-			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis) + radiusSum
 				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
@@ -6742,7 +6994,7 @@ public static class CollisionDetector
 			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
-			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis) + radiusSum
 				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
@@ -6819,7 +7071,7 @@ public static class CollisionDetector
 		for (int i = 0; i < clippedCount; i++)
 		{
 			Vector2D point = i == 0 ? clippedStart : clippedEnd;
-			float separation = Vector2D.Dot(point - referenceStart, referenceOutward);
+			float separation = Vector2D.Dot(point - referenceStart, referenceOutward) - radiusSum;
 			if (separation > 0.0f)
 				continue;
 
@@ -7213,7 +7465,7 @@ public static class CollisionDetector
 		for (int i = 0; i < clippedCount; i++)
 		{
 			Vector2D point = i == 0 ? clippedStart : clippedEnd;
-			float separation = Vector2D.Dot(point - segment.p1, edgeNormal);
+			float separation = Vector2D.Dot(point - segment.p1, edgeNormal) - other.radius;
 			if (separation > 0.0f)
 				continue;
 			manifold.AddPoint(point, -separation, MakeFeatureId(incidentFace, 0, i));
@@ -7232,7 +7484,7 @@ public static class CollisionDetector
 				if (coordinate < minCoordinate - Epsilon || coordinate > maxCoordinate + Epsilon)
 					continue;
 
-				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal);
+				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal) - other.radius;
 				if (separation < deepestSeparation)
 				{
 					deepestSeparation = separation;
@@ -7266,6 +7518,9 @@ public static class CollisionDetector
 			return candidate;
 
 		Vector2D adjacentNormal = adjacentEdge.Normalized.Perp;
+		// Two-sided segments may present their back face; mirror the neighbour normal with it.
+		if (Vector2D.Dot(edgeNormal, (segment.p2 - segment.p1).Perp) < 0.0f)
+			adjacentNormal = -adjacentNormal;
 		float corner = Vector2D.Cross(adjacentNormal, edgeNormal);
 		if (Math.Abs(corner) <= ParallelTolerance)
 			return edgeNormal;
@@ -17881,22 +18136,28 @@ public class PhysicsWorld
 			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter, density);
 	}
 
+	public ShapeId AddPolygonShape(BodyId id, PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddPolygonShape(id, shape, filter, density);
+	}
+
 	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
 			return storage.AddPolygonShape(id, vertices, restitution, friction, filter, density);
 	}
 
-	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter, density);
+			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction, !isTwoSided), filter, density);
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided);
 	}
 
 	public bool RemoveShape(ShapeId shapeId)
@@ -20721,7 +20982,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 15;
+	public const uint32 FormatVersion = 16;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -20814,6 +21075,7 @@ public static class PhysicsSnapshot
 			}
 			writer.WriteFloat(polygon.restitution);
 			writer.WriteFloat(polygon.friction);
+			writer.WriteFloat(polygon.radius);
 		}
 
 		writer.WriteI32(shapes.segments.Count);
@@ -20837,6 +21099,7 @@ public static class PhysicsSnapshot
 			writer.WriteI32(chain.start);
 			writer.WriteI32(chain.count);
 			writer.WriteBool(chain.loop);
+			writer.WriteBool(chain.isTwoSided);
 			writer.WriteFloat(chain.restitution);
 			writer.WriteFloat(chain.friction);
 		}
@@ -21424,8 +21687,12 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out friction))
 				return false;
+			float polygonRadius;
+			if (!reader.ReadFloat(out polygonRadius))
+				return false;
 			polygon.restitution = restitution;
 			polygon.friction = friction;
+			polygon.radius = polygonRadius;
 			shapes.polygons[i] = polygon;
 		}
 
@@ -21473,6 +21740,7 @@ public static class PhysicsSnapshot
 			int start;
 			int count;
 			bool loop;
+			bool isTwoSided;
 			float restitution;
 			float friction;
 			if (!reader.ReadI32(out start))
@@ -21480,6 +21748,8 @@ public static class PhysicsSnapshot
 			if (!reader.ReadI32(out count))
 				return false;
 			if (!reader.ReadBool(out loop))
+				return false;
+			if (!reader.ReadBool(out isTwoSided))
 				return false;
 			if (!reader.ReadFloat(out restitution))
 				return false;
@@ -21491,6 +21761,7 @@ public static class PhysicsSnapshot
 			chain.start = start;
 			chain.count = count;
 			chain.loop = loop;
+			chain.isTwoSided = isTwoSided;
 			chain.restitution = restitution;
 			chain.friction = friction;
 			shapes.chains[i] = chain;
@@ -23275,6 +23546,8 @@ public static class StateHasher
 			}
 			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+			if (shape.radius != 0.0f)
+				hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.segments.Count);
@@ -23298,6 +23571,8 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, shape.start);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.count);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.loop ? (uint8)1 : (uint8)0);
+			if (shape.isTwoSided)
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)2);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
 		}

@@ -54,6 +54,7 @@ public static class CollisionDetector
 	private struct WorldPolygon
 	{
 		public int count;
+		public float radius;
 		public Vector2D center;
 		public Vector2D[PolygonShape.MaxVertices] vertices;
 		public Vector2D[PolygonShape.MaxVertices] normals;
@@ -65,6 +66,7 @@ public static class CollisionDetector
 				return result;
 
 			result.count = shape.count;
+			result.radius = shape.radius;
 			Vector2D sum = .Zero;
 			for (int i = 0; i < shape.count; i++)
 			{
@@ -504,7 +506,7 @@ public static class CollisionDetector
 		SegmentShape segment = .();
 		segment.p1 = bodyPosition + chain.GetVertex(startIndex).Rotate(bodyRotation);
 		segment.p2 = bodyPosition + chain.GetVertex(endIndex).Rotate(bodyRotation);
-		segment.isOneSided = true;
+		segment.isOneSided = !chain.isTwoSided;
 		segment.restitution = chain.restitution;
 		segment.friction = chain.friction;
 
@@ -1139,20 +1141,21 @@ public static class CollisionDetector
 				}
 			}
 
-			if (bestDistanceSq >= circle.radius * circle.radius)
+			float reach = circle.radius + polygon.radius;
+			if (bestDistanceSq >= reach * reach)
 				return false;
 
 			float distance = Math.Sqrt(bestDistanceSq);
 			localNormal = distance > Epsilon
 				? (localCenter - bestClosest) / distance
 				: polygon.normals[bestEdge];
-			penetration = circle.radius - distance;
+			penetration = reach - distance;
 		}
 		else
 		{
 			// Center inside: push out through the face with the least overlap.
 			localNormal = polygon.normals[bestEdge];
-			penetration = circle.radius - maxSeparation;
+			penetration = circle.radius + polygon.radius - maxSeparation;
 		}
 
 		Vector2D worldNormal = localNormal.Rotate(rotation);
@@ -1212,6 +1215,9 @@ public static class CollisionDetector
 			return false;
 
 		Vector2D centerDelta = shapeA.center - shapeB.center; // bodyB -> bodyA
+		// Rounded corners inflate both cores; exact for face contacts.
+		// shortcut: vertex-vertex corner contacts still use the face axes, upgrade with a GJK distance pass.
+		float radiusSum = shapeA.radius + shapeB.radius;
 
 		float bestPenetration = float.MaxValue;
 		Vector2D bestNormal = .Zero;
@@ -1223,7 +1229,7 @@ public static class CollisionDetector
 			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
-			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis) + radiusSum
 				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
@@ -1242,7 +1248,7 @@ public static class CollisionDetector
 			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
 				axis = -axis;
 
-			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis) + radiusSum
 				- Math.Abs(Vector2D.Dot(centerDelta, axis));
 			if (penetration <= 0.0f)
 				return false;
@@ -1319,7 +1325,7 @@ public static class CollisionDetector
 		for (int i = 0; i < clippedCount; i++)
 		{
 			Vector2D point = i == 0 ? clippedStart : clippedEnd;
-			float separation = Vector2D.Dot(point - referenceStart, referenceOutward);
+			float separation = Vector2D.Dot(point - referenceStart, referenceOutward) - radiusSum;
 			if (separation > 0.0f)
 				continue;
 
@@ -1713,7 +1719,7 @@ public static class CollisionDetector
 		for (int i = 0; i < clippedCount; i++)
 		{
 			Vector2D point = i == 0 ? clippedStart : clippedEnd;
-			float separation = Vector2D.Dot(point - segment.p1, edgeNormal);
+			float separation = Vector2D.Dot(point - segment.p1, edgeNormal) - other.radius;
 			if (separation > 0.0f)
 				continue;
 			manifold.AddPoint(point, -separation, MakeFeatureId(incidentFace, 0, i));
@@ -1732,7 +1738,7 @@ public static class CollisionDetector
 				if (coordinate < minCoordinate - Epsilon || coordinate > maxCoordinate + Epsilon)
 					continue;
 
-				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal);
+				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal) - other.radius;
 				if (separation < deepestSeparation)
 				{
 					deepestSeparation = separation;
@@ -1766,6 +1772,9 @@ public static class CollisionDetector
 			return candidate;
 
 		Vector2D adjacentNormal = adjacentEdge.Normalized.Perp;
+		// Two-sided segments may present their back face; mirror the neighbour normal with it.
+		if (Vector2D.Dot(edgeNormal, (segment.p2 - segment.p1).Perp) < 0.0f)
+			adjacentNormal = -adjacentNormal;
 		float corner = Vector2D.Cross(adjacentNormal, edgeNormal);
 		if (Math.Abs(corner) <= ParallelTolerance)
 			return edgeNormal;

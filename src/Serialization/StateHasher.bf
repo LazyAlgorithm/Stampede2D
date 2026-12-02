@@ -493,6 +493,8 @@ public static class StateHasher
 			}
 			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+			if (shape.radius != 0.0f)
+				hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.segments.Count);
@@ -516,6 +518,8 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, shape.start);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.count);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.loop ? (uint8)1 : (uint8)0);
+			if (shape.isTwoSided)
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)2);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
 		}

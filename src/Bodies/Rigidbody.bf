@@ -298,6 +298,13 @@ public struct Rigidbody
 		return ShapeId.Invalid;
 	}
 
+	public ShapeId AddPolygonShape(PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddPolygonShape(id, shape, filter, density);
+		return ShapeId.Invalid;
+	}
+
 	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
@@ -305,17 +312,17 @@ public struct Rigidbody
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (world != null)
-			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density);
+			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density, isTwoSided);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		if (world != null)
-			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided);
 		return ShapeId.Invalid;
 	}
 
