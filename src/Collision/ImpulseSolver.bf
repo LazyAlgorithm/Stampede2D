@@ -172,8 +172,10 @@ public class ImpulseSolver
 		Vector2D normal = manifold.normal;
 		Vector2D tangent = normal.Perp;
 
-		float friction = CombineRules.Combine(storage.GetFriction(indexA), storage.GetFrictionCombine(indexA), storage.GetFriction(indexB), storage.GetFrictionCombine(indexB));
-		float restitution = CombineRules.Combine(storage.GetRestitution(indexA), storage.GetRestitutionCombine(indexA), storage.GetRestitution(indexB), storage.GetRestitutionCombine(indexB));
+		ShapeMeta metaA = storage.shapes.metas[manifold.shapeA];
+		ShapeMeta metaB = storage.shapes.metas[manifold.shapeB];
+		float friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
+		float restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
 
 		// Rolling resistance follows the dynamic body's angular drag, so setting
 		// that drag to zero leaves the body free to spin. It applies where a round

@@ -34,17 +34,52 @@ public struct SensorEvent
 	public uint32 color;
 }
 
+// One contact point of the last step. bodyA's token is the lower one; normal
+// points from bodyB toward bodyA; relativeVelocity is A minus B at the point,
+// after the solve. Impulses (N*s) act on bodyA along normal and normal.Perp and
+// are zero for sensors. Colliders are stable per-body indices.
+public struct Contact2D
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public Vector2D point;
+	public Vector2D normal;
+	public float normalImpulse;
+	public float tangentImpulse;
+	public Vector2D relativeVelocity;
+	public bool isSensor;
+}
+
+// Normal contact force (N) one collider pair exerted during the step, on bodyA.
+public struct ContactForceEvent
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public Vector2D totalForce;
+	public float totalForceMagnitude; // Sum of the per-point magnitudes
+	public float maxForceMagnitude;
+	public Vector2D maxForceDirection;
+}
+
 // Reusable per-tick event lists owned by PhysicsWorld. Clear() keeps the
 // capacity of both lists, so a steady-state Step() fills them without allocating.
 public class PhysicsEventBuffer
 {
 	public List<ContactEvent> contactEvents = new .() ~ delete _;
 	public List<SensorEvent> sensorEvents = new .() ~ delete _;
+	public List<Contact2D> contacts = new .() ~ delete _;
+	public List<ContactForceEvent> forceEvents = new .() ~ delete _;
 
 	public void Clear()
 	{
 		contactEvents.Clear();
 		sensorEvents.Clear();
+		contacts.Clear();
+		forceEvents.Clear();
 	}
 
 	public void AddContact(ContactManifold manifold)
@@ -98,6 +133,6 @@ public class PhysicsEventBuffer
 	// Sum of the reusable list capacities, used by the zero-allocation check.
 	public int GetBufferCapacity()
 	{
-		return contactEvents.Capacity + sensorEvents.Capacity;
+		return contactEvents.Capacity + sensorEvents.Capacity + contacts.Capacity + forceEvents.Capacity;
 	}
 }

@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 19;
+	public const uint32 FormatVersion = 20;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -170,6 +170,8 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(meta.localRotation);
 			writer.WriteI32((int32)meta.frictionCombine);
 			writer.WriteI32((int32)meta.restitutionCombine);
+			writer.WriteBool(meta.reportContacts);
+			writer.WriteFloat(meta.forceThreshold);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -865,6 +867,8 @@ public static class PhysicsSnapshot
 			float localRotation;
 			int frictionCombine;
 			int restitutionCombine;
+			bool reportContacts;
+			float forceThreshold;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -902,11 +906,17 @@ public static class PhysicsSnapshot
 				return false;
 			if (frictionCombine < 0 || frictionCombine > 3 || restitutionCombine < 0 || restitutionCombine > 3)
 				return false;
+			if (!reader.ReadBool(out reportContacts))
+				return false;
+			if (!reader.ReadFloat(out forceThreshold))
+				return false;
 
 			var meta = ref shapes.metas[i];
 			meta.frictionCombine = (CombineRule)frictionCombine;
 			meta.restitutionCombine = (CombineRule)restitutionCombine;
 			meta.colliderIndex = colliderIndex;
+			meta.reportContacts = reportContacts;
+			meta.forceThreshold = forceThreshold;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);

@@ -559,6 +559,11 @@ public static class StateHasher
 				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.frictionCombine);
 				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.restitutionCombine);
 			}
+			if (meta.reportContacts || meta.forceThreshold != 0.0f)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, meta.reportContacts ? (uint8)1 : (uint8)0);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.forceThreshold);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);

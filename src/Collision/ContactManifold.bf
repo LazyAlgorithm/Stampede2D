@@ -29,6 +29,8 @@ public struct ContactManifold
 
 	public BodyId bodyA;
 	public BodyId bodyB;
+	public int32 shapeA;         // Shape meta index of the collider on bodyA
+	public int32 shapeB;
 	public Vector2D normal;      // Points from bodyB toward bodyA
 	public uint64 pairKey;       // Canonical pair key, independent of argument order
 	public uint64 subKey;        // Decomposed shape sub-key (chain shape index + segment), 0 otherwise
@@ -106,6 +108,10 @@ public struct ContactManifold
 		BodyId previousA = bodyA;
 		bodyA = bodyB;
 		bodyB = previousA;
+
+		int32 previousShape = shapeA;
+		shapeA = shapeB;
+		shapeB = previousShape;
 
 		ColliderType previousType = typeA;
 		typeA = typeB;

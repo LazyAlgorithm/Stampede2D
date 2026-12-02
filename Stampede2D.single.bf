@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (59 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (60 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -4301,6 +4301,10 @@ public struct ShapeMeta
 	// metadata for queries and snapshots, not applied again at runtime.
 	public int colliderIndex;
 	public float localRotation;
+
+	// Contact force events: opt-in, and the total force (N) that must be exceeded.
+	public bool reportContacts;
+	public float forceThreshold;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -5026,6 +5030,8 @@ public class ShapeStorage
 		meta.poolIndex = -1;
 		meta.active = true;
 		meta.isSensor = false;
+		meta.reportContacts = false;
+		meta.forceThreshold = 0.0f;
 		meta.frictionCombine = .Average;
 		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
@@ -5107,6 +5113,8 @@ public class ShapeStorage
 		meta.type = .None;
 		meta.active = false;
 		meta.isSensor = false;
+		meta.reportContacts = false;
+		meta.forceThreshold = 0.0f;
 		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;
@@ -6139,12 +6147,19 @@ public static class CollisionDetector
 	// Canonical pair after the type/body-index ordering swap. The dispatch
 	// routines always work on (indexA, typeA) <= (indexB, typeB) and the saved
 	// caller order is restored on the finished manifold.
+	// One collider of one body.
+	private struct Part
+	{
+		public int body;
+		public int shape;
+	}
+
 	private struct CanonicalPair
 	{
 		public BodyId canonicalA;
 		public BodyId canonicalB;
-		public int indexA;
-		public int indexB;
+		public Part a;
+		public Part b;
 		public ColliderType typeA;
 		public ColliderType typeB;
 		public bool swapped;
@@ -6266,30 +6281,76 @@ public static class CollisionDetector
 		}
 	}
 
+	// The deepest manifold over every collider pair of the two bodies.
 	public static bool Detect(BodyStorage storage, BodyId bodyA, BodyId bodyB, out ContactManifold manifold)
 	{
 		manifold = .();
+		bool found = false;
+		DetectColliders(storage, bodyA, bodyB, null, ref manifold, ref found);
+		return found;
+	}
 
-		CanonicalPair pair;
-		if (!Canonicalize(storage, bodyA, bodyB, out pair))
-			return false;
+	private static int DetectColliders(BodyStorage storage, BodyId bodyA, BodyId bodyB, List<ContactManifold> manifolds,
+		ref ContactManifold best, ref bool found)
+	{
+		int indexA;
+		int indexB;
+		if (!storage.TryGetIndex(bodyA, out indexA))
+			return 0;
+		if (!storage.TryGetIndex(bodyB, out indexB))
+			return 0;
 
-		// Canonical ordering makes Chain (the largest type) body B, so a chain
-		// pair always decomposes on the B side.
-		if (pair.typeB == .Chain)
+		ShapeStorage shapes = storage.shapes;
+		int count = 0;
+		for (int shapeA = shapes.GetFirstShapeIndex(indexA); shapeA >= 0; shapeA = shapes.GetNextShapeIndex(shapeA))
 		{
-			ContactManifold best;
-			if (!DetectChain(storage, pair, null, out best))
-				return false;
-			manifold = best;
-			return true;
+			for (int shapeB = shapes.GetFirstShapeIndex(indexB); shapeB >= 0; shapeB = shapes.GetNextShapeIndex(shapeB))
+			{
+				// The broadphase already filtered on the first colliders; other
+				// pairs must also pass their own filters.
+				// shortcut: a pair the first colliders' filters reject is never tested; per-collider broadphase filters if needed.
+				bool primary = shapeA == shapes.GetFirstShapeIndex(indexA) && shapeB == shapes.GetFirstShapeIndex(indexB);
+				if (!primary && !shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
+					continue;
+
+				Part partA = .();
+				partA.body = indexA;
+				partA.shape = shapeA;
+				Part partB = .();
+				partB.body = indexB;
+				partB.shape = shapeB;
+				CanonicalPair pair = Canonicalize(storage, bodyA, bodyB, partA, partB);
+
+				// Canonical ordering makes Chain (the largest type) body B, so a
+				// chain pair always decomposes on the B side.
+				if (pair.typeB == .Chain)
+				{
+					count += DetectChain(storage, pair, manifolds, ref best, ref found);
+					continue;
+				}
+
+				ContactManifold manifold = .();
+				if (pair.typeA == .Chain || !DispatchSingle(storage, pair, out manifold))
+					continue;
+
+				FinalizeManifold(storage, pair, ref manifold, -1);
+				Emit(manifold, manifolds, ref best, ref found);
+				count++;
+			}
 		}
+		return count;
+	}
 
-		if (pair.typeA == .Chain || !DispatchSingle(storage, pair, out manifold))
-			return false;
-
-		FinalizeManifold(storage, pair, ref manifold, 0);
-		return true;
+	// `best` keeps the deepest manifold (ties keep the first).
+	private static void Emit(ContactManifold manifold, List<ContactManifold> manifolds, ref ContactManifold best, ref bool found)
+	{
+		if (manifolds != null)
+			manifolds.Add(manifold);
+		if (!found || manifold.MaxPenetration > best.MaxPenetration)
+		{
+			best = manifold;
+			found = true;
+		}
 	}
 
 	// Appends one manifold per colliding sub-shape: chains can emit several (one
@@ -6298,29 +6359,9 @@ public static class CollisionDetector
 	// appends and never allocates it.
 	public static int DetectAll(BodyStorage storage, BodyId bodyA, BodyId bodyB, List<ContactManifold> manifolds)
 	{
-		CanonicalPair pair;
-		if (!Canonicalize(storage, bodyA, bodyB, out pair))
-			return 0;
-
-		int startCount = manifolds.Count;
-
-		if (pair.typeB == .Chain)
-		{
-			ContactManifold best;
-			DetectChain(storage, pair, manifolds, out best);
-			return manifolds.Count - startCount;
-		}
-
-		if (pair.typeA == .Chain)
-			return 0;
-
-		ContactManifold manifold;
-		if (!DispatchSingle(storage, pair, out manifold))
-			return 0;
-
-		FinalizeManifold(storage, pair, ref manifold, 0);
-		manifolds.Add(manifold);
-		return 1;
+		ContactManifold best = .();
+		bool found = false;
+		return DetectColliders(storage, bodyA, bodyB, manifolds, ref best, ref found);
 	}
 
 	// World-support query used by the world-bounds resolver. Fills `points` with
@@ -6407,42 +6448,32 @@ public static class CollisionDetector
 	// Orders the pair by type first, then by body index so equal types are not
 	// sensitive to the caller's argument order. The caller order is kept so the
 	// finished manifold can be mirrored back.
-	private static bool Canonicalize(BodyStorage storage, BodyId bodyA, BodyId bodyB, out CanonicalPair pair)
+	private static CanonicalPair Canonicalize(BodyStorage storage, BodyId bodyA, BodyId bodyB, Part partA, Part partB)
 	{
-		pair = .();
-
-		if (!storage.TryGetIndex(bodyA, out pair.indexA))
-			return false;
-		if (!storage.TryGetIndex(bodyB, out pair.indexB))
-			return false;
-
-		pair.typeA = storage.colliderTypes[pair.indexA];
-		pair.typeB = storage.colliderTypes[pair.indexB];
-		if (pair.typeA == .None || pair.typeB == .None)
-			return false;
-
+		CanonicalPair pair = .();
+		pair.a = partA;
+		pair.b = partB;
+		pair.typeA = storage.shapes.GetShapeType(partA.shape);
+		pair.typeB = storage.shapes.GetShapeType(partB.shape);
 		pair.canonicalA = bodyA;
 		pair.canonicalB = bodyB;
 		pair.pairKey = ContactManifold.ComputePairKey(bodyA, bodyB);
 
-		if (pair.typeA > pair.typeB || (pair.typeA == pair.typeB && pair.indexA > pair.indexB))
+		if (pair.typeA > pair.typeB || (pair.typeA == pair.typeB && partA.body > partB.body))
 		{
-			int previousIndex = pair.indexA;
-			pair.indexA = pair.indexB;
-			pair.indexB = previousIndex;
+			pair.a = partB;
+			pair.b = partA;
 
 			ColliderType previousType = pair.typeA;
 			pair.typeA = pair.typeB;
 			pair.typeB = previousType;
 
-			BodyId previousBody = pair.canonicalA;
-			pair.canonicalA = pair.canonicalB;
-			pair.canonicalB = previousBody;
-
+			pair.canonicalA = bodyB;
+			pair.canonicalB = bodyA;
 			pair.swapped = true;
 		}
 
-		return true;
+		return pair;
 	}
 
 	private static bool DispatchSingle(BodyStorage storage, CanonicalPair pair, out ContactManifold manifold)
@@ -6455,15 +6486,15 @@ public static class CollisionDetector
 			switch (pair.typeB)
 			{
 			case .Circle:
-				return CircleVsCircle(storage, pair.indexA, pair.indexB, out manifold);
+				return CircleVsCircle(storage, pair.a, pair.b, out manifold);
 			case .Box:
-				return CircleVsBox(storage, pair.indexA, pair.indexB, out manifold);
+				return CircleVsBox(storage, pair.a, pair.b, out manifold);
 			case .Capsule:
-				return CircleVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+				return CircleVsCapsule(storage, pair.a, pair.b, out manifold);
 			case .Polygon:
-				return CircleVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+				return CircleVsPolygon(storage, pair.a, pair.b, out manifold);
 			case .Segment:
-				return CircleVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+				return CircleVsSegment(storage, pair.a, GetWorldSegment(storage, pair.b), out manifold);
 			default:
 				return false;
 			}
@@ -6471,13 +6502,13 @@ public static class CollisionDetector
 			switch (pair.typeB)
 			{
 			case .Box:
-				return BoxVsBox(storage, pair.indexA, pair.indexB, out manifold);
+				return BoxVsBox(storage, pair.a, pair.b, out manifold);
 			case .Capsule:
-				return BoxVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+				return BoxVsCapsule(storage, pair.a, pair.b, out manifold);
 			case .Polygon:
-				return BoxVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+				return BoxVsPolygon(storage, pair.a, pair.b, out manifold);
 			case .Segment:
-				return BoxVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+				return BoxVsSegment(storage, pair.a, GetWorldSegment(storage, pair.b), out manifold);
 			default:
 				return false;
 			}
@@ -6485,11 +6516,11 @@ public static class CollisionDetector
 			switch (pair.typeB)
 			{
 			case .Capsule:
-				return CapsuleVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+				return CapsuleVsCapsule(storage, pair.a, pair.b, out manifold);
 			case .Polygon:
-				return CapsuleVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+				return CapsuleVsPolygon(storage, pair.a, pair.b, out manifold);
 			case .Segment:
-				return CapsuleVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+				return CapsuleVsSegment(storage, pair.a, GetWorldSegment(storage, pair.b), out manifold);
 			default:
 				return false;
 			}
@@ -6497,9 +6528,9 @@ public static class CollisionDetector
 			switch (pair.typeB)
 			{
 			case .Polygon:
-				return PolygonVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+				return PolygonVsPolygon(storage, pair.a, pair.b, out manifold);
 			case .Segment:
-				return PolygonVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+				return PolygonVsSegment(storage, pair.a, GetWorldSegment(storage, pair.b), out manifold);
 			default:
 				return false;
 			}
@@ -6513,23 +6544,21 @@ public static class CollisionDetector
 	// AABB-overlapping one against the other body. When `manifolds` is non-null
 	// every hit is appended; `best` always receives the deepest sub-manifold
 	// (ties keep the lowest segment index) for the single-manifold query.
-	private static bool DetectChain(BodyStorage storage, CanonicalPair pair, List<ContactManifold> manifolds, out ContactManifold best)
+	private static int DetectChain(BodyStorage storage, CanonicalPair pair, List<ContactManifold> manifolds,
+		ref ContactManifold best, ref bool found)
 	{
-		best = .();
-
-		int chainIndex = pair.indexB;
-		int chainShapeIndex = storage.shapes.GetFirstShapeIndex(chainIndex);
+		int chainIndex = pair.b.body;
+		int chainShapeIndex = pair.b.shape;
 
 		ChainShape chain;
 		if (!storage.shapes.TryGetChainAt(chainShapeIndex, out chain))
-			return false;
+			return 0;
 
 		Vector2D bodyPosition = storage.positions[chainIndex];
 		float bodyRotation = storage.rotations[chainIndex];
-		AABB otherAABB = storage.ComputeAABB(pair.indexA).Expanded(PhysicsSettings.LinearSlop);
+		AABB otherAABB = storage.ComputeAABB(pair.a.body).Expanded(PhysicsSettings.LinearSlop);
 
-		bool found = false;
-		float bestPenetration = -1.0f;
+		int count = 0;
 		int segmentCount = chain.SegmentCount;
 
 		for (int segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
@@ -6541,59 +6570,63 @@ public static class CollisionDetector
 				continue;
 
 			ContactManifold manifold;
-			if (!DispatchSegmentPair(storage, pair.indexA, pair.typeA, segment, out manifold))
+			if (!DispatchSegmentPair(storage, pair.a, pair.typeA, segment, out manifold))
 				continue;
 
-			FinalizeManifold(storage, pair, ref manifold, ContactManifold.ComputeSubKey(chainShapeIndex, segmentIndex));
-
-			if (manifolds != null)
-				manifolds.Add(manifold);
-
-			float penetration = manifold.MaxPenetration;
-			if (!found || penetration > bestPenetration)
-			{
-				best = manifold;
-				bestPenetration = penetration;
-				found = true;
-			}
+			FinalizeManifold(storage, pair, ref manifold, segmentIndex);
+			Emit(manifold, manifolds, ref best, ref found);
+			count++;
 		}
 
-		return found;
+		return count;
 	}
 
-	private static bool DispatchSegmentPair(BodyStorage storage, int otherIndex, ColliderType otherType, SegmentShape segment, out ContactManifold manifold)
+	private static bool DispatchSegmentPair(BodyStorage storage, Part other, ColliderType otherType, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 		switch (otherType)
 		{
 		case .Circle:
-			return CircleVsSegment(storage, otherIndex, segment, out manifold);
+			return CircleVsSegment(storage, other, segment, out manifold);
 		case .Box:
-			return BoxVsSegment(storage, otherIndex, segment, out manifold);
+			return BoxVsSegment(storage, other, segment, out manifold);
 		case .Capsule:
-			return CapsuleVsSegment(storage, otherIndex, segment, out manifold);
+			return CapsuleVsSegment(storage, other, segment, out manifold);
 		case .Polygon:
-			return PolygonVsSegment(storage, otherIndex, segment, out manifold);
+			return PolygonVsSegment(storage, other, segment, out manifold);
 		default:
 			return false;
 		}
 	}
 
-	private static void FinalizeManifold(BodyStorage storage, CanonicalPair pair, ref ContactManifold manifold, uint64 subKey)
+	private static void FinalizeManifold(BodyStorage storage, CanonicalPair pair, ref ContactManifold manifold, int segmentIndex)
 	{
 		manifold.bodyA = pair.canonicalA;
 		manifold.bodyB = pair.canonicalB;
+		manifold.shapeA = (int32)pair.a.shape;
+		manifold.shapeB = (int32)pair.b.shape;
 		manifold.typeA = pair.typeA;
 		manifold.typeB = pair.typeB;
 		manifold.pairKey = pair.pairKey;
-		manifold.subKey = subKey;
-		// A pair is a sensor pair when either body's primary shape is a sensor;
-		// the solver and wake-on-touch both skip it, only the event buffer sees it.
-		manifold.isSensor = storage.shapes.IsFirstShapeSensor(pair.indexA) || storage.shapes.IsFirstShapeSensor(pair.indexB);
+		manifold.subKey = ComputeColliderSubKey(storage.shapes, pair, segmentIndex);
+		// The solver and wake-on-touch skip sensor pairs; only events see them.
+		manifold.isSensor = storage.shapes.metas[pair.a.shape].isSensor || storage.shapes.metas[pair.b.shape].isSensor;
 		manifold.color = (uint32)(PhysicsMath.MixBits(pair.pairKey) >> 32);
 
 		if (pair.swapped)
 			manifold.SwapBodies();
+	}
+
+	// First-collider pairs keep the single-collider keys (0, or chain shape +
+	// segment). Other pairs set the top bit and pack both shapes and the segment.
+	private static uint64 ComputeColliderSubKey(ShapeStorage shapes, CanonicalPair pair, int segmentIndex)
+	{
+		if (pair.a.shape == shapes.GetFirstShapeIndex(pair.a.body) && pair.b.shape == shapes.GetFirstShapeIndex(pair.b.body))
+			return segmentIndex < 0 ? 0 : ContactManifold.ComputeSubKey(pair.b.shape, segmentIndex);
+
+		uint64 low = (uint64)Math.Min(pair.a.shape, pair.b.shape);
+		uint64 high = (uint64)Math.Max(pair.a.shape, pair.b.shape);
+		return (1UL << 63) | (low << 42) | (high << 21) | (uint64)(segmentIndex + 1);
 	}
 
 	// Builds a world-space segment for one chain edge with its adjacent chain
@@ -6639,14 +6672,14 @@ public static class CollisionDetector
 		return segment;
 	}
 
-	private static SegmentShape GetWorldSegment(BodyStorage storage, int index)
+	private static SegmentShape GetWorldSegment(BodyStorage storage, Part part)
 	{
 		SegmentShape local;
-		if (!storage.TryGetPrimarySegment(index, out local))
+		if (!storage.shapes.TryGetSegmentAt(part.shape, out local))
 			return .();
 
-		Vector2D position = storage.positions[index];
-		float rotation = storage.rotations[index];
+		Vector2D position = storage.positions[part.body];
+		float rotation = storage.rotations[part.body];
 
 		SegmentShape world = local;
 		world.p1 = position + local.p1.Rotate(rotation);
@@ -6659,20 +6692,20 @@ public static class CollisionDetector
 		return world;
 	}
 
-	private static bool CircleVsCircle(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	private static bool CircleVsCircle(BodyStorage storage, Part indexA, Part indexB, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CircleShape circleA;
-		if (!storage.TryGetPrimaryCircle(indexA, out circleA))
+		if (!storage.shapes.TryGetCircleAt(indexA.shape, out circleA))
 			return false;
 
 		CircleShape circleB;
-		if (!storage.TryGetPrimaryCircle(indexB, out circleB))
+		if (!storage.shapes.TryGetCircleAt(indexB.shape, out circleB))
 			return false;
 
-		Vector2D centerA = circleA.GetCenter(storage.positions[indexA], storage.rotations[indexA]);
-		Vector2D centerB = circleB.GetCenter(storage.positions[indexB], storage.rotations[indexB]);
+		Vector2D centerA = circleA.GetCenter(storage.positions[indexA.body], storage.rotations[indexA.body]);
+		Vector2D centerB = circleB.GetCenter(storage.positions[indexB.body], storage.rotations[indexB.body]);
 		Vector2D delta = centerA - centerB;
 
 		float radiusSum = circleA.radius + circleB.radius;
@@ -6704,25 +6737,25 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool CircleVsBox(BodyStorage storage, int circleIndex, int boxIndex, out ContactManifold manifold)
+	private static bool CircleVsBox(BodyStorage storage, Part circleIndex, Part boxIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CircleShape circle;
-		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+		if (!storage.shapes.TryGetCircleAt(circleIndex.shape, out circle))
 			return false;
 
 		BoxShape boxShape;
-		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+		if (!storage.shapes.TryGetBoxAt(boxIndex.shape, out boxShape))
 			return false;
 
-		float boxRotation = storage.rotations[boxIndex];
+		float boxRotation = storage.rotations[boxIndex.body];
 
 		float cos = Math.Cos(boxRotation);
 		float sin = Math.Sin(boxRotation);
 
-		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
-		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex.body], boxRotation);
 
 		Vector2D worldDelta = circleCenter - boxCenter;
 		Vector2D localDelta = .(
@@ -6779,21 +6812,21 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool CircleVsCapsule(BodyStorage storage, int circleIndex, int capsuleIndex, out ContactManifold manifold)
+	private static bool CircleVsCapsule(BodyStorage storage, Part circleIndex, Part capsuleIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CircleShape circle;
-		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+		if (!storage.shapes.TryGetCircleAt(circleIndex.shape, out circle))
 			return false;
 
 		CapsuleShape capsule;
-		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+		if (!storage.shapes.TryGetCapsuleAt(capsuleIndex.shape, out capsule))
 			return false;
 
-		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
 		Vector2D p1, p2;
-		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+		GetCapsuleEndpoints(storage, capsuleIndex.body, capsule, out p1, out p2);
 
 		Vector2D closest = ClosestPointOnSegment(circleCenter, p1, p2);
 		Vector2D delta = circleCenter - closest;
@@ -6837,23 +6870,23 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool BoxVsBox(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	private static bool BoxVsBox(BodyStorage storage, Part indexA, Part indexB, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		BoxShape shapeA;
-		if (!storage.TryGetPrimaryBox(indexA, out shapeA))
+		if (!storage.shapes.TryGetBoxAt(indexA.shape, out shapeA))
 			return false;
 
 		BoxShape shapeB;
-		if (!storage.TryGetPrimaryBox(indexB, out shapeB))
+		if (!storage.shapes.TryGetBoxAt(indexB.shape, out shapeB))
 			return false;
 
-		float rotationA = storage.rotations[indexA];
-		float rotationB = storage.rotations[indexB];
+		float rotationA = storage.rotations[indexA.body];
+		float rotationB = storage.rotations[indexB.body];
 
-		OBB obbA = OBB.Create(shapeA.GetCenter(storage.positions[indexA], rotationA), rotationA, shapeA.halfExtents);
-		OBB obbB = OBB.Create(shapeB.GetCenter(storage.positions[indexB], rotationB), rotationB, shapeB.halfExtents);
+		OBB obbA = OBB.Create(shapeA.GetCenter(storage.positions[indexA.body], rotationA), rotationA, shapeA.halfExtents);
+		OBB obbB = OBB.Create(shapeB.GetCenter(storage.positions[indexB.body], rotationB), rotationB, shapeB.halfExtents);
 
 		Vector2D centerDelta = obbA.center - obbB.center; // shapeB -> shapeA
 
@@ -6979,23 +7012,23 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool BoxVsCapsule(BodyStorage storage, int boxIndex, int capsuleIndex, out ContactManifold manifold)
+	private static bool BoxVsCapsule(BodyStorage storage, Part boxIndex, Part capsuleIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		BoxShape boxShape;
-		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+		if (!storage.shapes.TryGetBoxAt(boxIndex.shape, out boxShape))
 			return false;
 
 		CapsuleShape capsule;
-		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+		if (!storage.shapes.TryGetCapsuleAt(capsuleIndex.shape, out capsule))
 			return false;
 
-		float boxRotation = storage.rotations[boxIndex];
-		OBB obb = OBB.Create(boxShape.GetCenter(storage.positions[boxIndex], boxRotation), boxRotation, boxShape.halfExtents);
+		float boxRotation = storage.rotations[boxIndex.body];
+		OBB obb = OBB.Create(boxShape.GetCenter(storage.positions[boxIndex.body], boxRotation), boxRotation, boxShape.halfExtents);
 
 		Vector2D p1, p2;
-		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+		GetCapsuleEndpoints(storage, capsuleIndex.body, capsule, out p1, out p2);
 
 		Vector2D segmentDelta = p2 - p1;
 		float segmentLength = segmentDelta.Length;
@@ -7094,21 +7127,21 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool CapsuleVsCapsule(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	private static bool CapsuleVsCapsule(BodyStorage storage, Part indexA, Part indexB, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CapsuleShape capsuleA;
-		if (!storage.TryGetPrimaryCapsule(indexA, out capsuleA))
+		if (!storage.shapes.TryGetCapsuleAt(indexA.shape, out capsuleA))
 			return false;
 
 		CapsuleShape capsuleB;
-		if (!storage.TryGetPrimaryCapsule(indexB, out capsuleB))
+		if (!storage.shapes.TryGetCapsuleAt(indexB.shape, out capsuleB))
 			return false;
 
 		Vector2D p1A, p2A, p1B, p2B;
-		GetCapsuleEndpoints(storage, indexA, capsuleA, out p1A, out p2A);
-		GetCapsuleEndpoints(storage, indexB, capsuleB, out p1B, out p2B);
+		GetCapsuleEndpoints(storage, indexA.body, capsuleA, out p1A, out p2A);
+		GetCapsuleEndpoints(storage, indexB.body, capsuleB, out p1B, out p2B);
 
 		Vector2D closestA, closestB;
 		float distanceSq = ClosestPointsBetweenSegments(p1A, p2A, p1B, p2B, out closestA, out closestB);
@@ -7192,24 +7225,24 @@ public static class CollisionDetector
 	// toward the circle. The circle center is transformed into polygon local
 	// space, the edge with the largest signed distance is found, and an outside
 	// center falls back to the closest boundary point.
-	private static bool CircleVsPolygon(BodyStorage storage, int circleIndex, int polygonIndex, out ContactManifold manifold)
+	private static bool CircleVsPolygon(BodyStorage storage, Part circleIndex, Part polygonIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CircleShape circle;
-		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+		if (!storage.shapes.TryGetCircleAt(circleIndex.shape, out circle))
 			return false;
 
 		PolygonShape polygon;
-		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+		if (!storage.shapes.TryGetPolygonAt(polygonIndex.shape, out polygon))
 			return false;
 
 		if (!polygon.IsValid())
 			return false;
 
-		float rotation = storage.rotations[polygonIndex];
-		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
-		Vector2D localCenter = (center - storage.positions[polygonIndex]).InvRotate(rotation);
+		float rotation = storage.rotations[polygonIndex.body];
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
+		Vector2D localCenter = (center - storage.positions[polygonIndex.body]).InvRotate(rotation);
 
 		float maxSeparation = -float.MaxValue;
 		int bestEdge = 0;
@@ -7268,41 +7301,41 @@ public static class CollisionDetector
 
 	// Box vs Polygon. The box is A and the polygon is B, so the normal points
 	// from the polygon toward the box.
-	private static bool BoxVsPolygon(BodyStorage storage, int boxIndex, int polygonIndex, out ContactManifold manifold)
+	private static bool BoxVsPolygon(BodyStorage storage, Part boxIndex, Part polygonIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		BoxShape boxShape;
-		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+		if (!storage.shapes.TryGetBoxAt(boxIndex.shape, out boxShape))
 			return false;
 
 		PolygonShape polygon;
-		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+		if (!storage.shapes.TryGetPolygonAt(polygonIndex.shape, out polygon))
 			return false;
 
-		float boxRotation = storage.rotations[boxIndex];
-		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+		float boxRotation = storage.rotations[boxIndex.body];
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex.body], boxRotation);
 
 		WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxCenter, boxRotation, boxShape.halfExtents);
-		WorldPolygon otherPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex], storage.rotations[polygonIndex]);
+		WorldPolygon otherPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex.body], storage.rotations[polygonIndex.body]);
 		return SATConvexPolygons(boxPolygon, otherPolygon, out manifold);
 	}
 
 	// Polygon vs Polygon (body A is indexA, body B is indexB).
-	private static bool PolygonVsPolygon(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	private static bool PolygonVsPolygon(BodyStorage storage, Part indexA, Part indexB, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		PolygonShape shapeA;
-		if (!storage.TryGetPrimaryPolygon(indexA, out shapeA))
+		if (!storage.shapes.TryGetPolygonAt(indexA.shape, out shapeA))
 			return false;
 
 		PolygonShape shapeB;
-		if (!storage.TryGetPrimaryPolygon(indexB, out shapeB))
+		if (!storage.shapes.TryGetPolygonAt(indexB.shape, out shapeB))
 			return false;
 
-		WorldPolygon polygonA = WorldPolygon.FromPolygon(shapeA, storage.positions[indexA], storage.rotations[indexA]);
-		WorldPolygon polygonB = WorldPolygon.FromPolygon(shapeB, storage.positions[indexB], storage.rotations[indexB]);
+		WorldPolygon polygonA = WorldPolygon.FromPolygon(shapeA, storage.positions[indexA.body], storage.rotations[indexA.body]);
+		WorldPolygon polygonB = WorldPolygon.FromPolygon(shapeB, storage.positions[indexB.body], storage.rotations[indexB.body]);
 		return SATConvexPolygons(polygonA, polygonB, out manifold);
 	}
 
@@ -7445,26 +7478,26 @@ public static class CollisionDetector
 
 	// Capsule vs Polygon. The capsule is A and the polygon is B, so the normal
 	// points from the polygon toward the capsule.
-	private static bool CapsuleVsPolygon(BodyStorage storage, int capsuleIndex, int polygonIndex, out ContactManifold manifold)
+	private static bool CapsuleVsPolygon(BodyStorage storage, Part capsuleIndex, Part polygonIndex, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CapsuleShape capsule;
-		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+		if (!storage.shapes.TryGetCapsuleAt(capsuleIndex.shape, out capsule))
 			return false;
 
 		PolygonShape polygon;
-		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+		if (!storage.shapes.TryGetPolygonAt(polygonIndex.shape, out polygon))
 			return false;
 
 		if (!polygon.IsValid())
 			return false;
 
 		Vector2D p1, p2;
-		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+		GetCapsuleEndpoints(storage, capsuleIndex.body, capsule, out p1, out p2);
 
-		float rotation = storage.rotations[polygonIndex];
-		Vector2D position = storage.positions[polygonIndex];
+		float rotation = storage.rotations[polygonIndex.body];
+		Vector2D position = storage.positions[polygonIndex.body];
 		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, position, rotation);
 
 		// Deep overlap: a capsule core endpoint inside the polygon is pushed out
@@ -7584,15 +7617,15 @@ public static class CollisionDetector
 	// Segment narrowphase
 	// ------------------------------------------------------------------
 
-	private static bool CircleVsSegment(BodyStorage storage, int circleIndex, SegmentShape segment, out ContactManifold manifold)
+	private static bool CircleVsSegment(BodyStorage storage, Part circleIndex, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CircleShape circle;
-		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+		if (!storage.shapes.TryGetCircleAt(circleIndex.shape, out circle))
 			return false;
 
-		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
 		return CircleVsWorldSegment(circle.radius, center, segment, out manifold);
 	}
 
@@ -7641,16 +7674,16 @@ public static class CollisionDetector
 		return true;
 	}
 
-	private static bool CapsuleVsSegment(BodyStorage storage, int capsuleIndex, SegmentShape segment, out ContactManifold manifold)
+	private static bool CapsuleVsSegment(BodyStorage storage, Part capsuleIndex, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		CapsuleShape capsule;
-		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+		if (!storage.shapes.TryGetCapsuleAt(capsuleIndex.shape, out capsule))
 			return false;
 
 		Vector2D p1, p2;
-		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+		GetCapsuleEndpoints(storage, capsuleIndex.body, capsule, out p1, out p2);
 
 		Vector2D edge = segment.p2 - segment.p1;
 		float length = edge.Length;
@@ -7736,31 +7769,31 @@ public static class CollisionDetector
 
 	// Box vs Segment. The box is A and the segment is B, so the normal points
 	// from the segment toward the box.
-	private static bool BoxVsSegment(BodyStorage storage, int boxIndex, SegmentShape segment, out ContactManifold manifold)
+	private static bool BoxVsSegment(BodyStorage storage, Part boxIndex, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		BoxShape boxShape;
-		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+		if (!storage.shapes.TryGetBoxAt(boxIndex.shape, out boxShape))
 			return false;
 
-		float rotation = storage.rotations[boxIndex];
-		Vector2D center = boxShape.GetCenter(storage.positions[boxIndex], rotation);
+		float rotation = storage.rotations[boxIndex.body];
+		Vector2D center = boxShape.GetCenter(storage.positions[boxIndex.body], rotation);
 		WorldPolygon polygon = WorldPolygon.FromOrientedBox(center, rotation, boxShape.halfExtents);
 		return SegmentVsWorldPolygon(segment, polygon, out manifold);
 	}
 
 	// Polygon vs Segment. The polygon is A and the segment is B, so the normal
 	// points from the segment toward the polygon.
-	private static bool PolygonVsSegment(BodyStorage storage, int polygonIndex, SegmentShape segment, out ContactManifold manifold)
+	private static bool PolygonVsSegment(BodyStorage storage, Part polygonIndex, SegmentShape segment, out ContactManifold manifold)
 	{
 		manifold = .();
 
 		PolygonShape polygon;
-		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+		if (!storage.shapes.TryGetPolygonAt(polygonIndex.shape, out polygon))
 			return false;
 
-		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex], storage.rotations[polygonIndex]);
+		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex.body], storage.rotations[polygonIndex.body]);
 		return SegmentVsWorldPolygon(segment, worldPolygon, out manifold);
 	}
 
@@ -8574,6 +8607,8 @@ public struct ContactManifold
 
 	public BodyId bodyA;
 	public BodyId bodyB;
+	public int32 shapeA;         // Shape meta index of the collider on bodyA
+	public int32 shapeB;
 	public Vector2D normal;      // Points from bodyB toward bodyA
 	public uint64 pairKey;       // Canonical pair key, independent of argument order
 	public uint64 subKey;        // Decomposed shape sub-key (chain shape index + segment), 0 otherwise
@@ -8651,6 +8686,10 @@ public struct ContactManifold
 		BodyId previousA = bodyA;
 		bodyA = bodyB;
 		bodyB = previousA;
+
+		int32 previousShape = shapeA;
+		shapeA = shapeB;
+		shapeB = previousShape;
 
 		ColliderType previousType = typeA;
 		typeA = typeB;
@@ -8856,8 +8895,10 @@ public class ImpulseSolver
 		Vector2D normal = manifold.normal;
 		Vector2D tangent = normal.Perp;
 
-		float friction = CombineRules.Combine(storage.GetFriction(indexA), storage.GetFrictionCombine(indexA), storage.GetFriction(indexB), storage.GetFrictionCombine(indexB));
-		float restitution = CombineRules.Combine(storage.GetRestitution(indexA), storage.GetRestitutionCombine(indexA), storage.GetRestitution(indexB), storage.GetRestitutionCombine(indexB));
+		ShapeMeta metaA = storage.shapes.metas[manifold.shapeA];
+		ShapeMeta metaB = storage.shapes.metas[manifold.shapeB];
+		float friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
+		float restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
 
 		// Rolling resistance follows the dynamic body's angular drag, so setting
 		// that drag to zero leaves the body free to spin. It applies where a round
@@ -9457,17 +9498,52 @@ public struct SensorEvent
 	public uint32 color;
 }
 
+// One contact point of the last step. bodyA's token is the lower one; normal
+// points from bodyB toward bodyA; relativeVelocity is A minus B at the point,
+// after the solve. Impulses (N*s) act on bodyA along normal and normal.Perp and
+// are zero for sensors. Colliders are stable per-body indices.
+public struct Contact2D
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public Vector2D point;
+	public Vector2D normal;
+	public float normalImpulse;
+	public float tangentImpulse;
+	public Vector2D relativeVelocity;
+	public bool isSensor;
+}
+
+// Normal contact force (N) one collider pair exerted during the step, on bodyA.
+public struct ContactForceEvent
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public Vector2D totalForce;
+	public float totalForceMagnitude; // Sum of the per-point magnitudes
+	public float maxForceMagnitude;
+	public Vector2D maxForceDirection;
+}
+
 // Reusable per-tick event lists owned by PhysicsWorld. Clear() keeps the
 // capacity of both lists, so a steady-state Step() fills them without allocating.
 public class PhysicsEventBuffer
 {
 	public List<ContactEvent> contactEvents = new .() ~ delete _;
 	public List<SensorEvent> sensorEvents = new .() ~ delete _;
+	public List<Contact2D> contacts = new .() ~ delete _;
+	public List<ContactForceEvent> forceEvents = new .() ~ delete _;
 
 	public void Clear()
 	{
 		contactEvents.Clear();
 		sensorEvents.Clear();
+		contacts.Clear();
+		forceEvents.Clear();
 	}
 
 	public void AddContact(ContactManifold manifold)
@@ -9521,7 +9597,7 @@ public class PhysicsEventBuffer
 	// Sum of the reusable list capacities, used by the zero-allocation check.
 	public int GetBufferCapacity()
 	{
-		return contactEvents.Capacity + sensorEvents.Capacity;
+		return contactEvents.Capacity + sensorEvents.Capacity + contacts.Capacity + forceEvents.Capacity;
 	}
 }
 
@@ -20682,6 +20758,7 @@ public class PhysicsWorld
 			// parallel, refresh AABBs and render buffers, advance the tick.
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
+			RecordSolidContacts(deltaTime);
 
 			// Joint impulses, reaction forces and break events (deterministically
 			// queued for tickCount + 1 so this tick's hash is unaffected).
@@ -21342,8 +21419,8 @@ public class PhysicsWorld
 	{
 		int indexA;
 		int indexB;
-		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && storage.IsBodySensor(indexA);
-		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && storage.IsBodySensor(indexB);
+		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && shapes.metas[manifold.shapeA].isSensor;
+		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && shapes.metas[manifold.shapeB].isSensor;
 
 		BodyId sensorBody = manifold.bodyA;
 		BodyId otherBody = manifold.bodyB;
@@ -21354,6 +21431,7 @@ public class PhysicsWorld
 		}
 
 		eventBuffer.AddSensor(manifold, sensorBody, otherBody);
+		RecordContacts(manifold);
 	}
 
 	// Replaces the warm-start cache with this tick's solved manifolds and fills the
@@ -21618,6 +21696,172 @@ public class PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Queries/ContactData.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Per-point contact data and contact force events of the last step. Both are
+// derived output: never hashed or snapshotted, cleared by RestoreSnapshot, and
+// (like contact events) silent for pairs with no awake body.
+extension PhysicsWorld
+{
+	// Writes the first output.Length contacts and returns the total.
+	public int Contacts(Span<Contact2D> output, bool includeSensors = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			int total = 0;
+			for (let contact in eventBuffer.contacts)
+			{
+				if (contact.isSensor && !includeSensors)
+					continue;
+				if (total < output.Length)
+					output[total] = contact;
+				total++;
+			}
+			return total;
+		}
+	}
+
+	// Writes the first output.Length events and returns the total.
+	public int ContactForceEvents(Span<ContactForceEvent> output)
+	{
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < Math.Min(eventBuffer.forceEvents.Count, output.Length); i++)
+				output[i] = eventBuffer.forceEvents[i];
+			return eventBuffer.forceEvents.Count;
+		}
+	}
+
+	// A pair is reported when either collider opts in and the pair's total normal
+	// force exceeds the lowest threshold among the colliders that opted in.
+	public bool SetShapeContactEvents(ShapeId shapeId, bool reportContacts, float forceThreshold = 0.0f)
+	{
+		using (syncMonitor.Enter())
+		{
+			int metaIndex;
+			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(forceThreshold >= 0.0f && forceThreshold < float.MaxValue))
+				return false;
+			shapes.metas[metaIndex].reportContacts = reportContacts;
+			shapes.metas[metaIndex].forceThreshold = forceThreshold;
+			return true;
+		}
+	}
+
+	private void RecordContacts(ContactManifold manifold)
+	{
+		int indexA;
+		int indexB;
+		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+			return;
+		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+			return;
+
+		bool swap = storage.tokens[indexA] > storage.tokens[indexB];
+		int first = swap ? indexB : indexA;
+		int second = swap ? indexA : indexB;
+
+		Contact2D contact = .();
+		contact.bodyA = storage.tokens[first];
+		contact.bodyB = storage.tokens[second];
+		contact.colliderA = (int32)shapes.metas[swap ? manifold.shapeB : manifold.shapeA].colliderIndex;
+		contact.colliderB = (int32)shapes.metas[swap ? manifold.shapeA : manifold.shapeB].colliderIndex;
+		contact.normal = swap ? -manifold.normal : manifold.normal;
+		contact.isSensor = manifold.isSensor;
+
+		for (int i = 0; i < manifold.pointCount; i++)
+		{
+			ContactPoint point = manifold.points[i];
+			contact.point = point.position;
+			// The tangent flips with the normal, so the scalars survive a swap.
+			contact.normalImpulse = point.normalImpulse;
+			contact.tangentImpulse = point.tangentImpulse;
+			contact.relativeVelocity = VelocityAt(first, point.position) - VelocityAt(second, point.position);
+			eventBuffer.contacts.Add(contact);
+		}
+	}
+
+	private Vector2D VelocityAt(int index, Vector2D point)
+	{
+		return storage.velocities[index] + Vector2D.Cross(storage.angularVelocities[index], point - storage.positions[index]);
+	}
+
+	// Called after impulses are published into stepManifolds.
+	private void RecordSolidContacts(float deltaTime)
+	{
+		for (int i = 0; i < stepManifolds.Count; i++)
+			RecordContacts(stepManifolds[i]);
+
+		if (deltaTime <= 0.0f)
+			return;
+
+		// A chain's segment manifolds are consecutive and make one event.
+		int start = 0;
+		while (start < stepManifolds.Count)
+		{
+			ContactManifold head = stepManifolds[start];
+			float impulseSum = 0.0f;
+			float impulseMax = 0.0f;
+			Vector2D total = .Zero;
+			Vector2D maxDirection = .Zero;
+			int end = start;
+			for (; end < stepManifolds.Count; end++)
+			{
+				ContactManifold manifold = stepManifolds[end];
+				if (manifold.shapeA != head.shapeA || manifold.shapeB != head.shapeB)
+					break;
+				for (int i = 0; i < manifold.pointCount; i++)
+				{
+					float impulse = manifold.points[i].normalImpulse;
+					total += manifold.normal * impulse;
+					impulseSum += impulse;
+					if (impulse > impulseMax)
+					{
+						impulseMax = impulse;
+						maxDirection = manifold.normal;
+					}
+				}
+			}
+			start = end;
+
+			ShapeMeta metaA = shapes.metas[head.shapeA];
+			ShapeMeta metaB = shapes.metas[head.shapeB];
+			if (!metaA.reportContacts && !metaB.reportContacts)
+				continue;
+			float threshold = float.MaxValue;
+			if (metaA.reportContacts)
+				threshold = metaA.forceThreshold;
+			if (metaB.reportContacts)
+				threshold = Math.Min(threshold, metaB.forceThreshold);
+			if (impulseSum / deltaTime <= threshold)
+				continue;
+
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(head.bodyA, out indexA))
+				continue;
+			if (!storage.TryGetIndex(head.bodyB, out indexB))
+				continue;
+			bool swap = storage.tokens[indexA] > storage.tokens[indexB];
+			float sign = swap ? -1.0f : 1.0f;
+
+			ContactForceEvent event = .();
+			event.bodyA = storage.tokens[swap ? indexB : indexA];
+			event.bodyB = storage.tokens[swap ? indexA : indexB];
+			event.colliderA = (int32)(swap ? metaB : metaA).colliderIndex;
+			event.colliderB = (int32)(swap ? metaA : metaB).colliderIndex;
+			event.totalForce = total * (sign / deltaTime);
+			event.totalForceMagnitude = impulseSum / deltaTime;
+			event.maxForceMagnitude = impulseMax / deltaTime;
+			event.maxForceDirection = maxDirection * sign;
+			eventBuffer.forceEvents.Add(event);
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Queries/ContactRefresh.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
@@ -21682,6 +21926,7 @@ extension PhysicsWorld
 					else if (knownContacts.Add(key))
 					{
 						eventBuffer.AddContact(manifold);
+						RecordContacts(manifold);
 					}
 				}
 			}
@@ -23110,7 +23355,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 19;
+	public const uint32 FormatVersion = 20;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -23261,6 +23506,8 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(meta.localRotation);
 			writer.WriteI32((int32)meta.frictionCombine);
 			writer.WriteI32((int32)meta.restitutionCombine);
+			writer.WriteBool(meta.reportContacts);
+			writer.WriteFloat(meta.forceThreshold);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -23956,6 +24203,8 @@ public static class PhysicsSnapshot
 			float localRotation;
 			int frictionCombine;
 			int restitutionCombine;
+			bool reportContacts;
+			float forceThreshold;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -23993,11 +24242,17 @@ public static class PhysicsSnapshot
 				return false;
 			if (frictionCombine < 0 || frictionCombine > 3 || restitutionCombine < 0 || restitutionCombine > 3)
 				return false;
+			if (!reader.ReadBool(out reportContacts))
+				return false;
+			if (!reader.ReadFloat(out forceThreshold))
+				return false;
 
 			var meta = ref shapes.metas[i];
 			meta.frictionCombine = (CombineRule)frictionCombine;
 			meta.restitutionCombine = (CombineRule)restitutionCombine;
 			meta.colliderIndex = colliderIndex;
+			meta.reportContacts = reportContacts;
+			meta.forceThreshold = forceThreshold;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
@@ -25790,6 +26045,11 @@ public static class StateHasher
 			{
 				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.frictionCombine);
 				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.restitutionCombine);
+			}
+			if (meta.reportContacts || meta.forceThreshold != 0.0f)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, meta.reportContacts ? (uint8)1 : (uint8)0);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.forceThreshold);
 			}
 		}
 

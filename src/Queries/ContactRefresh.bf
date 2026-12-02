@@ -67,6 +67,7 @@ extension PhysicsWorld
 					else if (knownContacts.Add(key))
 					{
 						eventBuffer.AddContact(manifold);
+						RecordContacts(manifold);
 					}
 				}
 			}

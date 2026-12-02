@@ -2568,6 +2568,7 @@ public class PhysicsWorld
 			// parallel, refresh AABBs and render buffers, advance the tick.
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
+			RecordSolidContacts(deltaTime);
 
 			// Joint impulses, reaction forces and break events (deterministically
 			// queued for tickCount + 1 so this tick's hash is unaffected).
@@ -3228,8 +3229,8 @@ public class PhysicsWorld
 	{
 		int indexA;
 		int indexB;
-		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && storage.IsBodySensor(indexA);
-		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && storage.IsBodySensor(indexB);
+		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && shapes.metas[manifold.shapeA].isSensor;
+		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && shapes.metas[manifold.shapeB].isSensor;
 
 		BodyId sensorBody = manifold.bodyA;
 		BodyId otherBody = manifold.bodyB;
@@ -3240,6 +3241,7 @@ public class PhysicsWorld
 		}
 
 		eventBuffer.AddSensor(manifold, sensorBody, otherBody);
+		RecordContacts(manifold);
 	}
 
 	// Replaces the warm-start cache with this tick's solved manifolds and fills the

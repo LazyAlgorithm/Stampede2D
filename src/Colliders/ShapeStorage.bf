@@ -34,6 +34,10 @@ public struct ShapeMeta
 	// metadata for queries and snapshots, not applied again at runtime.
 	public int colliderIndex;
 	public float localRotation;
+
+	// Contact force events: opt-in, and the total force (N) that must be exceeded.
+	public bool reportContacts;
+	public float forceThreshold;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -759,6 +763,8 @@ public class ShapeStorage
 		meta.poolIndex = -1;
 		meta.active = true;
 		meta.isSensor = false;
+		meta.reportContacts = false;
+		meta.forceThreshold = 0.0f;
 		meta.frictionCombine = .Average;
 		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
@@ -840,6 +846,8 @@ public class ShapeStorage
 		meta.type = .None;
 		meta.active = false;
 		meta.isSensor = false;
+		meta.reportContacts = false;
+		meta.forceThreshold = 0.0f;
 		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;
