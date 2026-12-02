@@ -3465,8 +3465,10 @@ public class PhysicsWorld
 			storage.SetGravityScale(command.body, command.scalar);
 		case .SetStatic:
 			storage.SetStatic(command.body, command.boolValue);
+			joints.RetireWithoutDynamic(command.body);
 		case .SetMotion:
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
+			joints.RetireWithoutDynamic(command.body);
 		case .SetKinematicTarget:
 			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
 		case .SetStepTarget:
@@ -3543,6 +3545,13 @@ public class PhysicsWorld
 			joints.SetEnabled(command.joint, command.boolValue);
 		case .SetJointBreakThresholds:
 			joints.SetBreakThresholds(command.joint, command.scalar, command.scalar2);
+		case .ConfigureJoint:
+			// Revalidated here: queued (networked) commands skip ConfigureJoint().
+			if (ValidateJointControls(command.joint, command.jointControls) == .None)
+			{
+				WakeJointBodies(command.joint);
+				joints.Configure(command.joint, command.jointControls);
+			}
 		case .SetJointMotor:
 			WakeJointBodies(command.joint);
 			joints.SetMotor(command.joint, command.boolValue, command.scalar, command.scalar2);

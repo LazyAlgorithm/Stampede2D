@@ -17,6 +17,11 @@ public struct PrismaticJoint
 	public float lowerTranslation;     // Lower translation limit (m)
 	public float upperTranslation;     // Upper translation limit (m)
 
+	// Force-based motor (JointFlags.ForceBased): stiffness toward motorTarget plus
+	// damping toward motorSpeed, capped by the motor force/torque.
+	public float motorStiffness;
+	public float motorDamping;
+	public float motorTarget;
 	public float motorSpeed;           // Target relative axial speed (m/s)
 	public float maxMotorForce;        // Motor force cap (N)
 

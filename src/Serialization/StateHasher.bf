@@ -64,6 +64,12 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			// Hashed only when set, so older joint scenes keep their hash.
+			if (joint.stiffness != 0.0f || joint.damping != 0.0f)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, joint.stiffness);
+				hash = PhysicsMath.Fnv1aHash(hash, joint.damping);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.revoluteJoints.Count);
@@ -86,6 +92,12 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+			if (joint.motorStiffness != 0.0f || joint.motorDamping != 0.0f || joint.motorTarget != 0.0f)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorStiffness);
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorDamping);
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorTarget);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.prismaticJoints.Count);
@@ -108,6 +120,12 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
 			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+			if (joint.motorStiffness != 0.0f || joint.motorDamping != 0.0f || joint.motorTarget != 0.0f)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorStiffness);
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorDamping);
+				hash = PhysicsMath.Fnv1aHash(hash, joint.motorTarget);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.wheelJoints.Count);

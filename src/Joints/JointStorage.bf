@@ -1623,6 +1623,85 @@ public class JointStorage
 		}
 	}
 
+	// Reserved by ReserveSlot but not yet filled by its create command.
+	public bool IsPending(JointId id)
+	{
+		int index = (int)id.index;
+		return id.IsValid && index >= 0 && index < metas.Count && metas[index].generation == id.generation
+			&& !metas[index].active && !freeMetas.Contains(index);
+	}
+
+	// Replaces limit and motor of a hinge or slider. The caller has validated both.
+	public void Configure(JointId id, JointControls controls)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return;
+
+		JointMeta meta = metas[index];
+		meta.flags &= ~(.EnableLimit | .EnableMotor);
+		meta.flags |= .ForceBased;
+		if (controls.limitEnabled)
+			meta.flags |= .EnableLimit;
+		if (controls.motorEnabled)
+			meta.flags |= .EnableMotor;
+
+		if (meta.type == .Revolute)
+		{
+			var joint = ref revoluteJoints[meta.poolIndex];
+			joint.lowerAngle = controls.minimum;
+			joint.upperAngle = controls.maximum;
+			joint.motorTarget = controls.targetPosition;
+			joint.motorSpeed = controls.targetVelocity;
+			joint.motorStiffness = controls.stiffness;
+			joint.motorDamping = controls.damping;
+			joint.maxMotorTorque = controls.maxForce;
+			joint.pointImpulse = .Zero;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		}
+		else if (meta.type == .Prismatic)
+		{
+			var joint = ref prismaticJoints[meta.poolIndex];
+			joint.lowerTranslation = controls.minimum;
+			joint.upperTranslation = controls.maximum;
+			joint.motorTarget = controls.targetPosition;
+			joint.motorSpeed = controls.targetVelocity;
+			joint.motorStiffness = controls.stiffness;
+			joint.motorDamping = controls.damping;
+			joint.maxMotorForce = controls.maxForce;
+			joint.perpImpulse = 0.0f;
+			joint.angularImpulse = 0.0f;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		}
+		else
+			return;
+
+		metas[index] = meta;
+	}
+
+	// Retires joints of this body that require a dynamic endpoint and have none.
+	public void RetireWithoutDynamic(BodyId body)
+	{
+		for (int i = 0; i < metas.Count; i++)
+		{
+			JointMeta meta = metas[i];
+			if (!meta.active || !meta.flags.HasFlag(.RequiresDynamic) || (meta.bodyA != body && meta.bodyB != body))
+				continue;
+			if (!IsDynamic(meta.bodyA) && !IsDynamic(meta.bodyB))
+				Destroy(.((uint32)i, meta.generation));
+		}
+	}
+
+	public bool IsDynamic(BodyId body)
+	{
+		int index;
+		return bodies.TryGetIndex(body, out index) && bodies.motions[index] == .Dynamic;
+	}
+
 	public bool SetEnabled(JointId id, bool enabled)
 	{
 		int index;
@@ -1664,6 +1743,9 @@ public class JointStorage
 		// become pinned awake by an unrelated command.
 		if (meta.poolIndex < 0)
 			return false;
+
+		if (meta.type == .Revolute || meta.type == .Prismatic)
+			meta.flags &= ~.ForceBased; // This setter is the rigid velocity motor.
 
 		if (meta.type == .Revolute && meta.poolIndex < revoluteJoints.Count)
 		{

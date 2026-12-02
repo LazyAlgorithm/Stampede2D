@@ -60,6 +60,7 @@ public enum PhysicsCommandType : uint8
 	CreateGrooveJoint,
 	CreateRatchetJoint,
 	CreateGenericJoint,
+	ConfigureJoint,
 	SetMassFromDensity,
 	SetShapeDensity,
 	SetMotion,
@@ -114,6 +115,7 @@ public struct PhysicsCommand
 	public GrooveJointDef grooveDef;
 	public RatchetJointDef ratchetDef;
 	public GenericJointDef genericDef;
+	public JointControls jointControls;
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -601,6 +603,17 @@ public struct PhysicsCommand
 	}
 
 	// Soft-weld tune. stiffness 0 makes the weld rigid again.
+	public static PhysicsCommand ConfigureJoint(JointId joint, JointControls controls, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ConfigureJoint;
+		command.joint = joint;
+		command.jointControls = controls;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
 	public static PhysicsCommand SetJointWeldSoftness(JointId joint, float stiffness, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();

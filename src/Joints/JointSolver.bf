@@ -369,7 +369,13 @@ public class JointSolver
 		float length = delta.Length;
 		Vector2D axis = length > Epsilon ? delta / length : .(0.0f, 1.0f);
 
-		bool soft = meta.flags.HasFlag(.UseSpring) && joint.frequency > 0.0f;
+		bool forceSpring = meta.flags.HasFlag(.UseSpring) && meta.flags.HasFlag(.ForceBased);
+		if (forceSpring && joint.stiffness <= 0.0f && joint.damping <= 0.0f)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+		bool soft = forceSpring || (meta.flags.HasFlag(.UseSpring) && joint.frequency > 0.0f);
 
 		uint8 mode;
 		float target;
@@ -434,7 +440,10 @@ public class JointSolver
 		float gamma = 0.0f;
 		if (soft)
 		{
-			ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, length - target, out gamma, out bias);
+			if (forceSpring)
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, length - target, out gamma, out bias);
+			else
+				ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, length - target, out gamma, out bias);
 			inverseK += gamma;
 		}
 
@@ -604,7 +613,9 @@ public class JointSolver
 			joint.upperImpulse = 0.0f;
 		}
 
-		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f;
+		bool forceMotor = meta.flags.HasFlag(.ForceBased);
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f
+			&& (!forceMotor || joint.motorStiffness > 0.0f || joint.motorDamping > 0.0f);
 		if (useMotor && angularMass > Epsilon)
 		{
 			float maxImpulse = joint.maxMotorTorque * deltaTime;
@@ -615,6 +626,15 @@ public class JointSolver
 			row.angularB = hasBodyB ? 1.0f : 0.0f;
 			row.effectiveMass = 1.0f / angularMass;
 			row.bias = -joint.motorSpeed;
+			if (forceMotor)
+			{
+				float gamma;
+				float bias;
+				ComputeStiffnessRow(deltaTime, joint.motorStiffness, joint.motorDamping, angle - joint.motorTarget, out gamma, out bias);
+				row.gamma = gamma;
+				row.bias = bias - gamma * deltaTime * joint.motorDamping * joint.motorSpeed;
+				row.effectiveMass = 1.0f / (angularMass + gamma);
+			}
 			row.lowerImpulse = -maxImpulse;
 			row.upperImpulse = maxImpulse;
 			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
@@ -764,7 +784,9 @@ public class JointSolver
 			joint.upperImpulse = 0.0f;
 		}
 
-		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorForce > 0.0f;
+		bool forceMotor = meta.flags.HasFlag(.ForceBased);
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorForce > 0.0f
+			&& (!forceMotor || joint.motorStiffness > 0.0f || joint.motorDamping > 0.0f);
 		if (useMotor && axialInverseK > Epsilon)
 		{
 			float maxImpulse = joint.maxMotorForce * deltaTime;
@@ -777,6 +799,15 @@ public class JointSolver
 			row.angularB = a2;
 			row.effectiveMass = 1.0f / axialInverseK;
 			row.bias = -joint.motorSpeed;
+			if (forceMotor)
+			{
+				float gamma;
+				float bias;
+				ComputeStiffnessRow(deltaTime, joint.motorStiffness, joint.motorDamping, translation - joint.motorTarget, out gamma, out bias);
+				row.gamma = gamma;
+				row.bias = bias - gamma * deltaTime * joint.motorDamping * joint.motorSpeed;
+				row.effectiveMass = 1.0f / (axialInverseK + gamma);
+			}
 			row.lowerImpulse = -maxImpulse;
 			row.upperImpulse = maxImpulse;
 			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);

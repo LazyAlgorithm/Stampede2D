@@ -18,6 +18,9 @@ public struct DistanceJoint
 	public float frequency;         // Spring frequency in Hz (0 = rigid)
 	public float dampingRatio;      // Spring damping ratio
 
+	public float stiffness;         // Force-based spring (N/m), see JointFlags.ForceBased
+	public float damping;           // Force-based spring (N s/m)
+
 	public float impulse;           // Accumulated solver impulse (row 0, warm start)
 	public float reactionImpulse;   // Accumulated impulse copied out at publish
 }

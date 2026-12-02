@@ -318,6 +318,13 @@ Available creation APIs include `AddDistanceJoint`, `AddSpringJoint`, `AddRevolu
 structs expose every parameter (anchors, limits, motors, springs, breakability, `collideConnected`)
 for callers that need full control or deterministic joint creation.
 
+For provider-style use there is also a narrower surface: `CreateFixedJoint` (two local anchor
+poses), `CreateHingeJoint`, `CreateSliderJoint` (anchor and axis per body), `CreateRopeJoint` and
+`CreateSpringJoint` (stiffness N/m, damping N s/m). These need two distinct bodies, at least one
+dynamic (the joint is retired if that stops being true). `ConfigureJoint(joint, JointControls)`
+validates and then replaces a hinge or slider's limits and force-based motor, and
+`JointStatus(joint, out bits)` returns 1 (live), 0 (absent) or -1 (reserved, not yet applied).
+
 ## Ropes
 
 `Rope.Build` creates a chain of capsule links pinned together with revolute joints. The first link is

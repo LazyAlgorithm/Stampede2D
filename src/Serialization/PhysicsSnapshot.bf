@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 22;
+	public const uint32 FormatVersion = 23;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -231,6 +231,8 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.dampingRatio);
 			writer.WriteFloat(joint.impulse);
 			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.stiffness);
+			writer.WriteFloat(joint.damping);
 		}
 
 		writer.WriteI32(joints.revoluteJoints.Count);
@@ -253,6 +255,9 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.motorImpulse);
 			writer.WriteFloat(joint.reactionImpulse);
 			writer.WriteFloat(joint.reactionTorqueImpulse);
+			writer.WriteFloat(joint.motorStiffness);
+			writer.WriteFloat(joint.motorDamping);
+			writer.WriteFloat(joint.motorTarget);
 		}
 
 		writer.WriteI32(joints.prismaticJoints.Count);
@@ -275,6 +280,9 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(joint.motorImpulse);
 			writer.WriteFloat(joint.reactionImpulse);
 			writer.WriteFloat(joint.reactionTorqueImpulse);
+			writer.WriteFloat(joint.motorStiffness);
+			writer.WriteFloat(joint.motorDamping);
+			writer.WriteFloat(joint.motorTarget);
 		}
 
 		writer.WriteI32(joints.wheelJoints.Count);
@@ -1114,6 +1122,8 @@ public static class PhysicsSnapshot
 			joint.dampingRatio = dampingRatio;
 			joint.impulse = impulse;
 			joint.reactionImpulse = reactionImpulse;
+			if (!reader.ReadFloat(out joint.stiffness) || !reader.ReadFloat(out joint.damping))
+				return false;
 			joints.distanceJoints[i] = joint;
 		}
 
@@ -1190,6 +1200,8 @@ public static class PhysicsSnapshot
 			joint.motorImpulse = motorImpulse;
 			joint.reactionImpulse = reactionImpulse;
 			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			if (!reader.ReadFloat(out joint.motorStiffness) || !reader.ReadFloat(out joint.motorDamping) || !reader.ReadFloat(out joint.motorTarget))
+				return false;
 			joints.revoluteJoints[i] = joint;
 		}
 
@@ -1266,6 +1278,8 @@ public static class PhysicsSnapshot
 			joint.motorImpulse = motorImpulse;
 			joint.reactionImpulse = reactionImpulse;
 			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			if (!reader.ReadFloat(out joint.motorStiffness) || !reader.ReadFloat(out joint.motorDamping) || !reader.ReadFloat(out joint.motorTarget))
+				return false;
 			joints.prismaticJoints[i] = joint;
 		}
 

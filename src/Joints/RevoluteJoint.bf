@@ -15,6 +15,11 @@ public struct RevoluteJoint
 	public float lowerAngle;           // Lower angle limit (radians)
 	public float upperAngle;           // Upper angle limit (radians)
 
+	// Force-based motor (JointFlags.ForceBased): stiffness toward motorTarget plus
+	// damping toward motorSpeed, capped by the motor force/torque.
+	public float motorStiffness;
+	public float motorDamping;
+	public float motorTarget;
 	public float motorSpeed;           // Target relative angular velocity
 	public float maxMotorTorque;       // Motor torque cap
 

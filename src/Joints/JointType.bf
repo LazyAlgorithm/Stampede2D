@@ -39,5 +39,7 @@ public enum JointFlags : uint16
 	EnableMotor = 8,
 	UseSpring = 16,
 	Breakable = 32,
-	IsWorldAnchor = 64
+	IsWorldAnchor = 64,
+	ForceBased = 128,      // Spring / motor row uses stiffness and damping coefficients
+	RequiresDynamic = 256  // Retired when neither endpoint is dynamic
 }
