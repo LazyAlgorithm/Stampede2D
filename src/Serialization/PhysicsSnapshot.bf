@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 17;
+	public const uint32 FormatVersion = 18;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -61,6 +61,10 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].maxLinearSpeed);
 			writer.WriteFloat(storage.extras[i].maxAngularSpeed);
 			writer.WriteI32((int32)storage.extras[i].massOverrides);
+			writer.WriteI32(storage.extras[i].disallowSleep ? 1 : 0);
+			writer.WriteFloat(storage.extras[i].sleepLinearSpeed);
+			writer.WriteFloat(storage.extras[i].sleepAngularSpeed);
+			writer.WriteFloat(storage.extras[i].sleepTime);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -580,6 +584,16 @@ public static class PhysicsSnapshot
 			if (!reader.ReadI32(out extraOverrides))
 				return false;
 			extra.massOverrides = (uint8)extraOverrides;
+			int disallowSleep;
+			if (!reader.ReadI32(out disallowSleep))
+				return false;
+			extra.disallowSleep = disallowSleep != 0;
+			if (!reader.ReadFloat(out extra.sleepLinearSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.sleepAngularSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.sleepTime))
+				return false;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))

@@ -111,7 +111,25 @@ public enum BodyFlags : uint8
 	FreezeRotation = 2,
 	IsSleeping = 4,
 	// Past PhysicsWorld.maxCoordinate (or non-finite): frozen out of the solve.
-	OutOfWorld = 8
+	OutOfWorld = 8,
+	// Per-axis position locks: that velocity component is zeroed every tick.
+	LockX = 16,
+	LockY = 32
+}
+
+// Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
+// centersOfMass authoritative, bit 1 keeps inertias authoritative.
+public struct BodyExtras
+{
+	public float additionalMass;
+	public float maxLinearSpeed;
+	public float maxAngularSpeed;
+	public uint8 massOverrides;
+	// Sleep policy; 0 thresholds mean the PhysicsSettings defaults.
+	public bool disallowSleep;
+	public float sleepLinearSpeed;
+	public float sleepAngularSpeed;
+	public float sleepTime;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -169,6 +187,7 @@ public class BodyStorage
 	public List<float> gravityScales = new .() ~ delete _;
 	public List<float> linearDampings = new .() ~ delete _;
 	public List<float> angularDampings = new .() ~ delete _;
+	public List<BodyExtras> extras = new .() ~ delete _;
 	public List<Vector2D> forces = new .() ~ delete _;
 	public List<float> torques = new .() ~ delete _;
 	public List<float> sleepTimers = new .() ~ delete _;
@@ -220,6 +239,7 @@ public class BodyStorage
 		gravityScales[index] = gravityScale;
 		linearDampings[index] = 0.0f;
 		angularDampings[index] = PhysicsSettings.DefaultAngularDamping;
+		extras[index] = .();
 		forces[index] = .Zero;
 		torques[index] = 0.0f;
 		sleepTimers[index] = 0.0f;
@@ -662,6 +682,135 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Explicit mass, centre of mass (body-local) and inertia (about the body
+	// origin). All three stay authoritative until SetMassFromDensity.
+	public void SetMassProperties(BodyId id, float mass, Vector2D centreOfMass, float inertia)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		masses[index] = mass;
+		massModes[index] = .Explicit;
+		centersOfMass[index] = centreOfMass;
+		inertias[index] = inertia;
+		extras[index].massOverrides = 3;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public void SetCentreOfMass(BodyId id, Vector2D centreOfMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		centersOfMass[index] = centreOfMass;
+		extras[index].massOverrides |= 1;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	// Extra mass added on top of the shape/explicit mass (a point mass at the
+	// centre of mass); it never changes the base mass property.
+	public void SetAdditionalMass(BodyId id, float additionalMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		extras[index].additionalMass = Math.Max(0.0f, additionalMass);
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public void SetSpeedLimits(BodyId id, float maxLinearSpeed, float maxAngularSpeed)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		extras[index].maxLinearSpeed = Math.Max(0.0f, maxLinearSpeed);
+		extras[index].maxAngularSpeed = Math.Max(0.0f, maxAngularSpeed);
+		ResetSleepTimer(index);
+	}
+
+	// Same value = no-op. Disallowing sleep wakes a sleeping body (it can never rest again).
+	public void SetAllowSleep(BodyId id, bool allowSleep)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || extras[index].disallowSleep == !allowSleep)
+			return;
+
+		extras[index].disallowSleep = !allowSleep;
+		if (!allowSleep)
+			WakeBody(index);
+	}
+
+	// Invalid (negative/NaN) values are ignored per field; 0 restores the default. Never wakes.
+	public void SetSleepThresholds(BodyId id, float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		if (linearSpeed >= 0.0f)
+			extras[index].sleepLinearSpeed = linearSpeed;
+		if (angularSpeed >= 0.0f)
+			extras[index].sleepAngularSpeed = angularSpeed;
+		if (timeToSleep >= 0.0f)
+			extras[index].sleepTime = timeToSleep;
+	}
+
+	public void SetPositionLocks(BodyId id, bool lockX, bool lockY)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		BodyFlags value = (BodyFlags)((uint8)flags[index] & ~(uint8)(BodyFlags.LockX | BodyFlags.LockY));
+		if (lockX)
+			value = value | .LockX;
+		if (lockY)
+			value = value | .LockY;
+		flags[index] = value;
+		ResetSleepTimer(index);
+	}
+
+	public bool TryGetExtras(BodyId id, out BodyExtras value)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			value = .();
+			return false;
+		}
+		value = extras[index];
+		return true;
+	}
+
+	// Velocity of the body point at a world position (rotation pivots on the body origin).
+	public bool TryGetVelocityAtPoint(BodyId id, Vector2D worldPoint, out Vector2D velocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			velocity = .Zero;
+			return false;
+		}
+		velocity = velocities[index] + Vector2D.Cross(angularVelocities[index], worldPoint - positions[index]);
+		return true;
+	}
+
+	// Caps a velocity pair; called from both integration passes (no allocation).
+	public static void ClampSpeeds(BodyExtras limits, ref Vector2D velocity, ref float angularVelocity)
+	{
+		if (limits.maxLinearSpeed > 0.0f && velocity.LengthSquared > limits.maxLinearSpeed * limits.maxLinearSpeed)
+			velocity = velocity * (limits.maxLinearSpeed / Math.Sqrt(velocity.LengthSquared));
+		if (limits.maxAngularSpeed > 0.0f)
+			angularVelocity = Math.Clamp(angularVelocity, -limits.maxAngularSpeed, limits.maxAngularSpeed);
+	}
+
 	// Switches the body to Density mode and recomputes its mass, centroid and
 	// inertia from the attached shapes' area * density.
 	public void SetMassFromDensity(BodyId id)
@@ -671,6 +820,7 @@ public class BodyStorage
 			return;
 
 		massModes[index] = .Density;
+		extras[index].massOverrides = 0;
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
 	}
@@ -891,6 +1041,18 @@ public class BodyStorage
 		prevRotations[index] = rotations[index];
 	}
 
+	// A sleeping body is frozen, so contacts treat it as immovable: an awake
+	// neighbour must not sink into it or leak impulse into its stored velocity.
+	public float SolverInvMass(int index)
+	{
+		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invMasses[index];
+	}
+
+	public float SolverInvInertia(int index)
+	{
+		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invInertias[index];
+	}
+
 	public bool IsSleeping(int index)
 	{
 		return index >= 0 && index < flags.Count
@@ -932,9 +1094,11 @@ public class BodyStorage
 		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic || flags[index].HasFlag(.IsSleeping))
 			return;
 
-		float linearToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
-		bool isResting = velocities[index].LengthSquared <= linearToleranceSq
-			&& Math.Abs(angularVelocities[index]) <= PhysicsSettings.AngularSleepTolerance;
+		BodyExtras extra = extras[index];
+		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : PhysicsSettings.LinearSleepTolerance;
+		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : PhysicsSettings.AngularSleepTolerance;
+		bool isResting = velocities[index].LengthSquared <= linearTolerance * linearTolerance
+			&& Math.Abs(angularVelocities[index]) <= angularTolerance;
 
 		if (isResting)
 		{
@@ -1277,7 +1441,7 @@ public class BodyStorage
 
 	private void SetFlags(int index, bool isStatic, bool freezeRotation)
 	{
-		BodyFlags value = .None;
+		BodyFlags value = (BodyFlags)((uint8)flags[index] & (uint8)(BodyFlags.LockX | BodyFlags.LockY));
 		if (isStatic)
 			value = value | BodyFlags.IsStatic;
 		if (freezeRotation)
@@ -1327,8 +1491,21 @@ public class BodyStorage
 			centerOfMass = .(weightedX / mass, weightedY / mass);
 		}
 
-		inertias[index] = inertia;
-		centersOfMass[index] = centerOfMass;
+		BodyExtras extra = extras[index];
+		if (extra.additionalMass > 0.0f)
+		{
+			// Point mass at the centre of mass, folded into the inertia about the origin.
+			Vector2D pointAt = (extra.massOverrides & 1) != 0 ? centersOfMass[index] : centerOfMass;
+			inertia += extra.additionalMass * pointAt.LengthSquared;
+			mass += extra.additionalMass;
+		}
+
+		if ((extra.massOverrides & 2) == 0)
+			inertias[index] = inertia;
+		else
+			inertia = inertias[index];
+		if ((extra.massOverrides & 1) == 0)
+			centersOfMass[index] = centerOfMass;
 
 		if (isStatic || motions[index] == .Kinematic || mass <= 0.0f)
 		{
@@ -1375,6 +1552,7 @@ public class BodyStorage
 		gravityScales.Resize(count);
 		linearDampings.Resize(count);
 		angularDampings.Resize(count);
+		extras.Resize(count);
 		forces.Resize(count);
 		torques.Resize(count);
 		sleepTimers.Resize(count);
@@ -1427,6 +1605,7 @@ public class BodyStorage
 			gravityScales.Add(1.0f);
 			linearDampings.Add(0.0f);
 			angularDampings.Add(0.0f);
+			extras.Add(.());
 			forces.Add(.Zero);
 			torques.Add(0.0f);
 			sleepTimers.Add(0.0f);
@@ -1514,7 +1693,15 @@ public enum PhysicsCommandType : uint8
 	SetShapeDensity,
 	SetMotion,
 	SetKinematicTarget,
-	SetStepTarget
+	SetStepTarget,
+	SetMassProperties,
+	SetCentreOfMass,
+	SetAdditionalMass,
+	SetSpeedLimits,
+	SetPositionLocks,
+	SleepBody,
+	SetAllowSleep,
+	SetSleepThresholds
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -1621,6 +1808,30 @@ public struct PhysicsCommand
 		command.scalar = mass;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// vector = centre of mass, scalar = mass, scalar2 = inertia. A command with
+	// boolValue false carries only the centre of mass (SetCentreOfMass).
+	public static PhysicsCommand SetMassProperties(BodyId body, float mass, Vector2D centreOfMass, float inertia)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMassProperties;
+		command.body = body;
+		command.scalar = mass;
+		command.vector = centreOfMass;
+		command.scalar2 = inertia;
+		return command;
+	}
+
+	public static PhysicsCommand Simple(PhysicsCommandType type, BodyId body, float scalar, float scalar2 = 0.0f, Vector2D vector = .Zero)
+	{
+		PhysicsCommand command = .();
+		command.type = type;
+		command.body = body;
+		command.scalar = scalar;
+		command.scalar2 = scalar2;
+		command.vector = vector;
 		return command;
 	}
 
@@ -2382,6 +2593,73 @@ public struct Rigidbody
 		}
 	}
 
+	// Explicit mass, centre of mass and inertia; authoritative until SetMassFromDensity.
+	public void SetMassProperties(float mass, Vector2D centreOfMass, float inertia)
+	{
+		if (world != null)
+			world.SetMassProperties(id, mass, centreOfMass, inertia);
+	}
+
+	public void SetMass(float value)
+	{
+		mass = value;
+	}
+
+	public void SetCentreOfMass(Vector2D centreOfMass)
+	{
+		if (world != null)
+			world.SetCentreOfMass(id, centreOfMass);
+	}
+
+	public void SetAdditionalMass(float additionalMass)
+	{
+		if (world != null)
+			world.SetAdditionalMass(id, additionalMass);
+	}
+
+	public float GetInertia() => inertia;
+
+	public void SetGravityScale(float value)
+	{
+		gravityScale = value;
+	}
+
+	public void SetLinearDamping(float value)
+	{
+		linearDamping = value;
+	}
+
+	public void SetAngularDamping(float value)
+	{
+		angularDamping = value;
+	}
+
+	public void SetFreezeRotation(bool value)
+	{
+		freezeRotation = value;
+	}
+
+	public void SetPositionLocks(bool lockX, bool lockY)
+	{
+		if (world != null)
+			world.SetPositionLocks(id, lockX, lockY);
+	}
+
+	// 0 disables a cap (default).
+	public void SetSpeedLimits(float maxLinearSpeed, float maxAngularSpeed)
+	{
+		if (world != null)
+			world.SetSpeedLimits(id, maxLinearSpeed, maxAngularSpeed);
+	}
+
+	public Vector2D GetVelocityAtPoint(Vector2D worldPoint)
+	{
+		Vector2D result = .Zero;
+		if (world != null)
+			world.TryGetVelocityAtPoint(id, worldPoint, out result);
+		return result;
+	}
+
 	public float gravityScale
 	{
 		get
@@ -2837,6 +3115,25 @@ public struct Rigidbody
 	{
 		if (world != null)
 			world.WakeBody(id);
+	}
+
+	public void Sleep()
+	{
+		if (world != null)
+			world.SleepBody(id);
+	}
+
+	public void SetAllowSleep(bool allowSleep)
+	{
+		if (world != null)
+			world.SetAllowSleep(id, allowSleep);
+	}
+
+	// 0 = default for each value.
+	public void SetSleepThresholds(float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		if (world != null)
+			world.SetSleepThresholds(id, linearSpeed, angularSpeed, timeToSleep);
 	}
 
 	public bool IsSleeping => world != null && world.IsBodySleeping(id);
@@ -8485,10 +8782,10 @@ public class ImpulseSolver
 		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 			return;
 
-		float invMassA = storage.invMasses[indexA];
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaA = storage.invInertias[indexA];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
 			return;
 
@@ -8745,10 +9042,10 @@ public class ImpulseSolver
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
 
-		float invMassA = storage.invMasses[indexA];
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaA = storage.invInertias[indexA];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 
 		Vector2D positionA = storage.positions[indexA];
 		Vector2D positionB = storage.positions[indexB];
@@ -8818,8 +9115,8 @@ public class ImpulseSolver
 		// body's angular drag, so drag 0 keeps the body free-spinning.
 		if (constraint.rollingDrag > 0.0f && constraint.rollingRadius > 0.0f)
 		{
-			float invInertiaA = storage.invInertias[indexA];
-			float invInertiaB = storage.invInertias[indexB];
+			float invInertiaA = storage.SolverInvInertia(indexA);
+			float invInertiaB = storage.SolverInvInertia(indexB);
 			float rollingInverseK = invInertiaA + invInertiaB;
 			if (rollingInverseK > Epsilon)
 			{
@@ -8855,15 +9152,15 @@ public class ImpulseSolver
 		// A static body has zero inverse mass and inertia, so the impulse would be
 		// a no-op store. Skipping it keeps statics read-only when several contact
 		// manifolds of the same color batch share a floor or wall.
-		float invMassA = storage.invMasses[indexA];
-		float invInertiaA = storage.invInertias[indexA];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invInertiaA = storage.SolverInvInertia(indexA);
 		if (invMassA != 0.0f)
 			storage.velocities[indexA] += impulse * invMassA;
 		if (invInertiaA != 0.0f)
 			storage.angularVelocities[indexA] += Vector2D.Cross(constraint.anchorA, impulse) * invInertiaA;
 
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 		if (invMassB != 0.0f)
 			storage.velocities[indexB] -= impulse * invMassB;
 		if (invInertiaB != 0.0f)
@@ -19529,6 +19826,51 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetMass(id, mass));
 	}
 
+	// Explicit mass, centre of mass and inertia; stays authoritative until
+	// SetMassFromDensity.
+	public void SetMassProperties(BodyId id, float mass, Vector2D centreOfMass, float inertia)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMassProperties(id, mass, centreOfMass, inertia));
+	}
+
+	public void SetCentreOfMass(BodyId id, Vector2D centreOfMass)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetCentreOfMass, id, 0.0f, 0.0f, centreOfMass));
+	}
+
+	public void SetAdditionalMass(BodyId id, float additionalMass)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetAdditionalMass, id, additionalMass));
+	}
+
+	// 0 disables a cap (default).
+	public void SetSpeedLimits(BodyId id, float maxLinearSpeed, float maxAngularSpeed)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetSpeedLimits, id, maxLinearSpeed, maxAngularSpeed));
+	}
+
+	public void SetPositionLocks(BodyId id, bool lockX, bool lockY)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetPositionLocks, id, lockX ? 1.0f : 0.0f, lockY ? 1.0f : 0.0f));
+	}
+
+	public bool TryGetBodyExtras(BodyId id, out BodyExtras value)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetExtras(id, out value);
+	}
+
+	public bool TryGetVelocityAtPoint(BodyId id, Vector2D worldPoint, out Vector2D velocity)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetVelocityAtPoint(id, worldPoint, out velocity);
+	}
+
 	// Switches the body to Density mode: total mass = sum(shape area * density).
 	public void SetMassFromDensity(BodyId id)
 	{
@@ -19737,10 +20079,17 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.ClearForces(id));
 	}
 
-	public void WakeBody(BodyId id)
+	// Wakes without moving. True for any valid handle (static/kinematic bodies
+	// never sleep, so waking them is a successful no-op).
+	public bool WakeBody(BodyId id)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
 			QueueLocal(PhysicsCommand.WakeBody(id));
+			return true;
+		}
 	}
 
 	public bool IsBodySleeping(BodyId id)
@@ -20191,7 +20540,7 @@ public class PhysicsWorld
 		int bodyCount = storage.generations.Count;
 		awakeAtMerge.Resize(bodyCount);
 		for (int i = 0; i < bodyCount; i++)
-			awakeAtMerge[i] = IsAwakeDynamic(i);
+			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
 
 		for (int slice = 0; slice < sliceCount; slice++)
 		{
@@ -20245,8 +20594,12 @@ public class PhysicsWorld
 		if (awakeIndex < 0 || awakeIndex >= awakeAtMerge.Count || !awakeAtMerge[awakeIndex])
 			return false;
 
-		Vector2D velocity = storage.velocities[awakeIndex] * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
-			- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
+		// A moving kinematic body wakes what it touches; its velocity is its own
+		// (no damping or gravity to undo).
+		Vector2D velocity = storage.velocities[awakeIndex];
+		if (storage.motions[awakeIndex] != .Kinematic)
+			velocity = velocity * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
+				- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
 		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
 
 		Vector2D contactPoint = manifold.points[0].position;
@@ -20300,6 +20653,12 @@ public class PhysicsWorld
 		velocity *= 1.0f / (1.0f + storage.linearDampings[index] * deltaTime);
 		angularVelocity *= 1.0f / (1.0f + storage.angularDampings[index] * deltaTime);
 
+		BodyStorage.ClampSpeeds(storage.extras[index], ref velocity, ref angularVelocity);
+		if (flags.HasFlag(.LockX))
+			velocity.x = 0.0f;
+		if (flags.HasFlag(.LockY))
+			velocity.y = 0.0f;
+
 		storage.velocities[index] = velocity;
 		storage.angularVelocities[index] = angularVelocity;
 
@@ -20318,7 +20677,18 @@ public class PhysicsWorld
 		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
-		storage.positions[index] += storage.velocities[index] * context.deltaTime;
+		// The solver may have pushed velocity past a cap or into a locked axis.
+		Vector2D stepVelocity = storage.velocities[index];
+		float stepAngular = storage.angularVelocities[index];
+		BodyStorage.ClampSpeeds(storage.extras[index], ref stepVelocity, ref stepAngular);
+		if (flags.HasFlag(.LockX))
+			stepVelocity.x = 0.0f;
+		if (flags.HasFlag(.LockY))
+			stepVelocity.y = 0.0f;
+		storage.velocities[index] = stepVelocity;
+		storage.angularVelocities[index] = stepAngular;
+
+		storage.positions[index] += stepVelocity * context.deltaTime;
 
 		// Written as !(<=) so NaN also trips the flag.
 		Vector2D p = storage.positions[index];
@@ -20372,11 +20742,8 @@ public class PhysicsWorld
 	// actually touches). An island sleeps atomically once every member has been
 	// resting for TimeToSleep, which is what stops a settled pile from waking
 	// itself forever.
-	private void SleepIslands()
+	private void BuildSleepUnions(int count)
 	{
-		int count = storage.generations.Count;
-		if (count <= 0)
-			return;
 
 		sleepParents.Resize(count);
 		sleepRootTimers.Resize(count);
@@ -20397,7 +20764,7 @@ public class PhysicsWorld
 				continue;
 			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 				continue;
-			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+			if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
 				continue;
 
 			UnionSleep(indexA, indexB);
@@ -20424,15 +20791,106 @@ public class PhysicsWorld
 
 			UnionSleep(indexA, indexB);
 		}
+	}
+
+	private bool CanAutoSleep(int index)
+	{
+		return IsAwakeDynamic(index) && !storage.extras[index].disallowSleep;
+	}
+
+	private float SleepTimeFor(int index)
+	{
+		float seconds = storage.extras[index].sleepTime;
+		return seconds > 0.0f ? seconds : PhysicsSettings.TimeToSleep;
+	}
+
+	// Explicit sleep puts the body's whole contact/joint island to sleep, so
+	// neighbours are never left awake against a frozen body. Bodies with
+	// allowSleep == false refuse. Uses the previous tick's manifolds.
+	private void SleepBodyIsland(BodyId id)
+	{
+		int target;
+		int count = storage.generations.Count;
+		if (!storage.TryGetIndex(id, out target) || !CanAutoSleep(target))
+			return;
+
+		BuildSleepUnions(count);
+		int root = FindSleepRoot(target);
+		for (int i = 0; i < count; i++)
+		{
+			if (CanAutoSleep(i) && FindSleepRoot(i) == root)
+				storage.SleepBody(i);
+		}
+	}
+
+	// Tallow-form operation: 0 sleep, 1 wake, 2 query (true = asleep).
+	// Returns false for an invalid handle or operation.
+	public bool BodySleepOperation(BodyId id, int operation)
+	{
+		switch (operation)
+		{
+		case 0: return SleepBody(id);
+		case 1: return WakeBody(id);
+		case 2:
+			using (syncMonitor.Enter())
+				return storage.IsSleeping(id);
+		default: return false;
+		}
+	}
+
+	public bool SleepBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.Simple(.SleepBody, id, 0.0f));
+			return true;
+		}
+	}
+
+	public void SetAllowSleep(BodyId id, bool allowSleep)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetAllowSleep, id, allowSleep ? 1.0f : 0.0f));
+	}
+
+	// 0 = default for each value; applies from the next step. Never wakes.
+	public void SetSleepThresholds(BodyId id, float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetSleepThresholds, id, linearSpeed, angularSpeed, .(timeToSleep, 0.0f)));
+	}
+
+	public bool IsBodyAllowedToSleep(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			BodyExtras value;
+			return storage.TryGetExtras(id, out value) && !value.disallowSleep;
+		}
+	}
+
+	private void SleepIslands()
+	{
+		int count = storage.generations.Count;
+		if (count <= 0)
+			return;
+
+		BuildSleepUnions(count);
 
 		for (int i = 0; i < count; i++)
 		{
 			if (!IsAwakeDynamic(i))
 				continue;
 			int root = FindSleepRoot(i);
-			float timer = storage.sleepTimers[i];
-			if (timer < sleepRootTimers[root])
-				sleepRootTimers[root] = timer;
+			// Slack against this body's own time-to-sleep; a no-sleep body pins its
+			// joint island instead of keeping contact neighbours awake.
+			float slack = storage.sleepTimers[i] - SleepTimeFor(i);
+			if (slack < sleepRootTimers[root])
+				sleepRootTimers[root] = slack;
+			if (storage.extras[i].disallowSleep)
+				sleepPinnedRoots[root] = true;
 		}
 
 		// Springs, motors and active limits keep their island awake.
@@ -20453,10 +20911,10 @@ public class PhysicsWorld
 
 		for (int i = 0; i < count; i++)
 		{
-			if (!IsAwakeDynamic(i))
+			if (!CanAutoSleep(i))
 				continue;
 			int root = FindSleepRoot(i);
-			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= PhysicsSettings.TimeToSleep)
+			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= 0.0f)
 				storage.SleepBody(i);
 		}
 	}
@@ -20771,6 +21229,16 @@ public class PhysicsWorld
 			storage.SetAngularVelocity(command.body, command.scalar);
 		case .SetMass:
 			storage.SetMass(command.body, command.scalar);
+		case .SetMassProperties:
+			storage.SetMassProperties(command.body, command.scalar, command.vector, command.scalar2);
+		case .SetCentreOfMass:
+			storage.SetCentreOfMass(command.body, command.vector);
+		case .SetAdditionalMass:
+			storage.SetAdditionalMass(command.body, command.scalar);
+		case .SetSpeedLimits:
+			storage.SetSpeedLimits(command.body, command.scalar, command.scalar2);
+		case .SetPositionLocks:
+			storage.SetPositionLocks(command.body, command.scalar != 0.0f, command.scalar2 != 0.0f);
 		case .SetMassFromDensity:
 			storage.SetMassFromDensity(command.body);
 		case .SetShapeDensity:
@@ -20805,6 +21273,12 @@ public class PhysicsWorld
 			storage.ClearForces(command.body);
 		case .WakeBody:
 			storage.WakeBody(command.body);
+		case .SleepBody:
+			SleepBodyIsland(command.body);
+		case .SetAllowSleep:
+			storage.SetAllowSleep(command.body, command.scalar != 0.0f);
+		case .SetSleepThresholds:
+			storage.SetSleepThresholds(command.body, command.scalar, command.scalar2, command.vector.x);
 		case .DestroyBody:
 			joints.DestroyJointsOfBody(command.body);
 			storage.Destroy(command.body);
@@ -20982,7 +21456,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 16;
+	public const uint32 FormatVersion = 18;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -21020,6 +21494,14 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.gravityScales[i]);
 			writer.WriteFloat(storage.linearDampings[i]);
 			writer.WriteFloat(storage.angularDampings[i]);
+			writer.WriteFloat(storage.extras[i].additionalMass);
+			writer.WriteFloat(storage.extras[i].maxLinearSpeed);
+			writer.WriteFloat(storage.extras[i].maxAngularSpeed);
+			writer.WriteI32((int32)storage.extras[i].massOverrides);
+			writer.WriteI32(storage.extras[i].disallowSleep ? 1 : 0);
+			writer.WriteFloat(storage.extras[i].sleepLinearSpeed);
+			writer.WriteFloat(storage.extras[i].sleepAngularSpeed);
+			writer.WriteFloat(storage.extras[i].sleepTime);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -21475,6 +21957,8 @@ public static class PhysicsSnapshot
 			float gravityScale;
 			float linearDamping;
 			float angularDamping;
+			BodyExtras extra = .();
+			int extraOverrides;
 			Vector2D force;
 			float torque;
 			float sleepTimer;
@@ -21528,6 +22012,25 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out angularDamping))
 				return false;
+			if (!reader.ReadFloat(out extra.additionalMass))
+				return false;
+			if (!reader.ReadFloat(out extra.maxLinearSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.maxAngularSpeed))
+				return false;
+			if (!reader.ReadI32(out extraOverrides))
+				return false;
+			extra.massOverrides = (uint8)extraOverrides;
+			int disallowSleep;
+			if (!reader.ReadI32(out disallowSleep))
+				return false;
+			extra.disallowSleep = disallowSleep != 0;
+			if (!reader.ReadFloat(out extra.sleepLinearSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.sleepAngularSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.sleepTime))
+				return false;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))
@@ -21564,6 +22067,7 @@ public static class PhysicsSnapshot
 			storage.gravityScales[i] = gravityScale;
 			storage.linearDampings[i] = linearDamping;
 			storage.angularDampings[i] = angularDamping;
+			storage.extras[i] = extra;
 			storage.forces[i] = force;
 			storage.torques[i] = torque;
 			storage.sleepTimers[i] = sleepTimer;
@@ -23474,6 +23978,18 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, storage.gravityScales[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.linearDampings[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.angularDampings[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].additionalMass);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxLinearSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxAngularSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.extras[i].massOverrides);
+			if (storage.extras[i].disallowSleep || storage.extras[i].sleepLinearSpeed != 0.0f || storage.extras[i].sleepAngularSpeed != 0.0f || storage.extras[i].sleepTime != 0.0f)
+			{
+				// Only hashed when set, so default bodies keep the golden hash.
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].disallowSleep ? 1 : 0);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepLinearSpeed);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepAngularSpeed);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepTime);
+			}
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.

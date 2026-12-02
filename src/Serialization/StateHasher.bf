@@ -425,6 +425,14 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxLinearSpeed);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxAngularSpeed);
 			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.extras[i].massOverrides);
+			if (storage.extras[i].disallowSleep || storage.extras[i].sleepLinearSpeed != 0.0f || storage.extras[i].sleepAngularSpeed != 0.0f || storage.extras[i].sleepTime != 0.0f)
+			{
+				// Only hashed when set, so default bodies keep the golden hash.
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].disallowSleep ? 1 : 0);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepLinearSpeed);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepAngularSpeed);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].sleepTime);
+			}
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.

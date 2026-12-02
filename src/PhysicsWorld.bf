@@ -2049,10 +2049,17 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.ClearForces(id));
 	}
 
-	public void WakeBody(BodyId id)
+	// Wakes without moving. True for any valid handle (static/kinematic bodies
+	// never sleep, so waking them is a successful no-op).
+	public bool WakeBody(BodyId id)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
 			QueueLocal(PhysicsCommand.WakeBody(id));
+			return true;
+		}
 	}
 
 	public bool IsBodySleeping(BodyId id)
@@ -2503,7 +2510,7 @@ public class PhysicsWorld
 		int bodyCount = storage.generations.Count;
 		awakeAtMerge.Resize(bodyCount);
 		for (int i = 0; i < bodyCount; i++)
-			awakeAtMerge[i] = IsAwakeDynamic(i);
+			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
 
 		for (int slice = 0; slice < sliceCount; slice++)
 		{
@@ -2557,8 +2564,12 @@ public class PhysicsWorld
 		if (awakeIndex < 0 || awakeIndex >= awakeAtMerge.Count || !awakeAtMerge[awakeIndex])
 			return false;
 
-		Vector2D velocity = storage.velocities[awakeIndex] * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
-			- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
+		// A moving kinematic body wakes what it touches; its velocity is its own
+		// (no damping or gravity to undo).
+		Vector2D velocity = storage.velocities[awakeIndex];
+		if (storage.motions[awakeIndex] != .Kinematic)
+			velocity = velocity * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
+				- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
 		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
 
 		Vector2D contactPoint = manifold.points[0].position;
@@ -2701,11 +2712,8 @@ public class PhysicsWorld
 	// actually touches). An island sleeps atomically once every member has been
 	// resting for TimeToSleep, which is what stops a settled pile from waking
 	// itself forever.
-	private void SleepIslands()
+	private void BuildSleepUnions(int count)
 	{
-		int count = storage.generations.Count;
-		if (count <= 0)
-			return;
 
 		sleepParents.Resize(count);
 		sleepRootTimers.Resize(count);
@@ -2726,7 +2734,7 @@ public class PhysicsWorld
 				continue;
 			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 				continue;
-			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+			if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
 				continue;
 
 			UnionSleep(indexA, indexB);
@@ -2753,15 +2761,106 @@ public class PhysicsWorld
 
 			UnionSleep(indexA, indexB);
 		}
+	}
+
+	private bool CanAutoSleep(int index)
+	{
+		return IsAwakeDynamic(index) && !storage.extras[index].disallowSleep;
+	}
+
+	private float SleepTimeFor(int index)
+	{
+		float seconds = storage.extras[index].sleepTime;
+		return seconds > 0.0f ? seconds : PhysicsSettings.TimeToSleep;
+	}
+
+	// Explicit sleep puts the body's whole contact/joint island to sleep, so
+	// neighbours are never left awake against a frozen body. Bodies with
+	// allowSleep == false refuse. Uses the previous tick's manifolds.
+	private void SleepBodyIsland(BodyId id)
+	{
+		int target;
+		int count = storage.generations.Count;
+		if (!storage.TryGetIndex(id, out target) || !CanAutoSleep(target))
+			return;
+
+		BuildSleepUnions(count);
+		int root = FindSleepRoot(target);
+		for (int i = 0; i < count; i++)
+		{
+			if (CanAutoSleep(i) && FindSleepRoot(i) == root)
+				storage.SleepBody(i);
+		}
+	}
+
+	// Tallow-form operation: 0 sleep, 1 wake, 2 query (true = asleep).
+	// Returns false for an invalid handle or operation.
+	public bool BodySleepOperation(BodyId id, int operation)
+	{
+		switch (operation)
+		{
+		case 0: return SleepBody(id);
+		case 1: return WakeBody(id);
+		case 2:
+			using (syncMonitor.Enter())
+				return storage.IsSleeping(id);
+		default: return false;
+		}
+	}
+
+	public bool SleepBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.Simple(.SleepBody, id, 0.0f));
+			return true;
+		}
+	}
+
+	public void SetAllowSleep(BodyId id, bool allowSleep)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetAllowSleep, id, allowSleep ? 1.0f : 0.0f));
+	}
+
+	// 0 = default for each value; applies from the next step. Never wakes.
+	public void SetSleepThresholds(BodyId id, float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetSleepThresholds, id, linearSpeed, angularSpeed, .(timeToSleep, 0.0f)));
+	}
+
+	public bool IsBodyAllowedToSleep(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			BodyExtras value;
+			return storage.TryGetExtras(id, out value) && !value.disallowSleep;
+		}
+	}
+
+	private void SleepIslands()
+	{
+		int count = storage.generations.Count;
+		if (count <= 0)
+			return;
+
+		BuildSleepUnions(count);
 
 		for (int i = 0; i < count; i++)
 		{
 			if (!IsAwakeDynamic(i))
 				continue;
 			int root = FindSleepRoot(i);
-			float timer = storage.sleepTimers[i];
-			if (timer < sleepRootTimers[root])
-				sleepRootTimers[root] = timer;
+			// Slack against this body's own time-to-sleep; a no-sleep body pins its
+			// joint island instead of keeping contact neighbours awake.
+			float slack = storage.sleepTimers[i] - SleepTimeFor(i);
+			if (slack < sleepRootTimers[root])
+				sleepRootTimers[root] = slack;
+			if (storage.extras[i].disallowSleep)
+				sleepPinnedRoots[root] = true;
 		}
 
 		// Springs, motors and active limits keep their island awake.
@@ -2782,10 +2881,10 @@ public class PhysicsWorld
 
 		for (int i = 0; i < count; i++)
 		{
-			if (!IsAwakeDynamic(i))
+			if (!CanAutoSleep(i))
 				continue;
 			int root = FindSleepRoot(i);
-			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= PhysicsSettings.TimeToSleep)
+			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= 0.0f)
 				storage.SleepBody(i);
 		}
 	}
@@ -3144,6 +3243,12 @@ public class PhysicsWorld
 			storage.ClearForces(command.body);
 		case .WakeBody:
 			storage.WakeBody(command.body);
+		case .SleepBody:
+			SleepBodyIsland(command.body);
+		case .SetAllowSleep:
+			storage.SetAllowSleep(command.body, command.scalar != 0.0f);
+		case .SetSleepThresholds:
+			storage.SetSleepThresholds(command.body, command.scalar, command.scalar2, command.vector.x);
 		case .DestroyBody:
 			joints.DestroyJointsOfBody(command.body);
 			storage.Destroy(command.body);

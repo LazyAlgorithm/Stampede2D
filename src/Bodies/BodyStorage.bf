@@ -26,6 +26,11 @@ public struct BodyExtras
 	public float maxLinearSpeed;
 	public float maxAngularSpeed;
 	public uint8 massOverrides;
+	// Sleep policy; 0 thresholds mean the PhysicsSettings defaults.
+	public bool disallowSleep;
+	public float sleepLinearSpeed;
+	public float sleepAngularSpeed;
+	public float sleepTime;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -631,6 +636,33 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Same value = no-op. Disallowing sleep wakes a sleeping body (it can never rest again).
+	public void SetAllowSleep(BodyId id, bool allowSleep)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || extras[index].disallowSleep == !allowSleep)
+			return;
+
+		extras[index].disallowSleep = !allowSleep;
+		if (!allowSleep)
+			WakeBody(index);
+	}
+
+	// Invalid (negative/NaN) values are ignored per field; 0 restores the default. Never wakes.
+	public void SetSleepThresholds(BodyId id, float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		if (linearSpeed >= 0.0f)
+			extras[index].sleepLinearSpeed = linearSpeed;
+		if (angularSpeed >= 0.0f)
+			extras[index].sleepAngularSpeed = angularSpeed;
+		if (timeToSleep >= 0.0f)
+			extras[index].sleepTime = timeToSleep;
+	}
+
 	public void SetPositionLocks(BodyId id, bool lockX, bool lockY)
 	{
 		int index;
@@ -910,6 +942,18 @@ public class BodyStorage
 		prevRotations[index] = rotations[index];
 	}
 
+	// A sleeping body is frozen, so contacts treat it as immovable: an awake
+	// neighbour must not sink into it or leak impulse into its stored velocity.
+	public float SolverInvMass(int index)
+	{
+		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invMasses[index];
+	}
+
+	public float SolverInvInertia(int index)
+	{
+		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invInertias[index];
+	}
+
 	public bool IsSleeping(int index)
 	{
 		return index >= 0 && index < flags.Count
@@ -951,9 +995,11 @@ public class BodyStorage
 		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic || flags[index].HasFlag(.IsSleeping))
 			return;
 
-		float linearToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
-		bool isResting = velocities[index].LengthSquared <= linearToleranceSq
-			&& Math.Abs(angularVelocities[index]) <= PhysicsSettings.AngularSleepTolerance;
+		BodyExtras extra = extras[index];
+		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : PhysicsSettings.LinearSleepTolerance;
+		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : PhysicsSettings.AngularSleepTolerance;
+		bool isResting = velocities[index].LengthSquared <= linearTolerance * linearTolerance
+			&& Math.Abs(angularVelocities[index]) <= angularTolerance;
 
 		if (isResting)
 		{

@@ -157,10 +157,10 @@ public class ImpulseSolver
 		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 			return;
 
-		float invMassA = storage.invMasses[indexA];
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaA = storage.invInertias[indexA];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
 			return;
 
@@ -417,10 +417,10 @@ public class ImpulseSolver
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
 
-		float invMassA = storage.invMasses[indexA];
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaA = storage.invInertias[indexA];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 
 		Vector2D positionA = storage.positions[indexA];
 		Vector2D positionB = storage.positions[indexB];
@@ -490,8 +490,8 @@ public class ImpulseSolver
 		// body's angular drag, so drag 0 keeps the body free-spinning.
 		if (constraint.rollingDrag > 0.0f && constraint.rollingRadius > 0.0f)
 		{
-			float invInertiaA = storage.invInertias[indexA];
-			float invInertiaB = storage.invInertias[indexB];
+			float invInertiaA = storage.SolverInvInertia(indexA);
+			float invInertiaB = storage.SolverInvInertia(indexB);
 			float rollingInverseK = invInertiaA + invInertiaB;
 			if (rollingInverseK > Epsilon)
 			{
@@ -527,15 +527,15 @@ public class ImpulseSolver
 		// A static body has zero inverse mass and inertia, so the impulse would be
 		// a no-op store. Skipping it keeps statics read-only when several contact
 		// manifolds of the same color batch share a floor or wall.
-		float invMassA = storage.invMasses[indexA];
-		float invInertiaA = storage.invInertias[indexA];
+		float invMassA = storage.SolverInvMass(indexA);
+		float invInertiaA = storage.SolverInvInertia(indexA);
 		if (invMassA != 0.0f)
 			storage.velocities[indexA] += impulse * invMassA;
 		if (invInertiaA != 0.0f)
 			storage.angularVelocities[indexA] += Vector2D.Cross(constraint.anchorA, impulse) * invInertiaA;
 
-		float invMassB = storage.invMasses[indexB];
-		float invInertiaB = storage.invInertias[indexB];
+		float invMassB = storage.SolverInvMass(indexB);
+		float invInertiaB = storage.SolverInvInertia(indexB);
 		if (invMassB != 0.0f)
 			storage.velocities[indexB] -= impulse * invMassB;
 		if (invInertiaB != 0.0f)

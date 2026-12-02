@@ -97,6 +97,9 @@ class Program
 			if (args[argIndex] == "--test-motion")
 				return MotionTests.Run();
 
+			if (args[argIndex] == "--test-sleep-policy")
+				return SleepPolicyTests.Run();
+
 			if (args[argIndex] == "--test-mass-properties")
 				return MassPropertiesTests.Run();
 
@@ -289,7 +292,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 27;
+		const int32 suiteCount = 28;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -394,6 +397,10 @@ class Program
 
 		Console.WriteLine("=== test-all: mass-properties ===");
 		if (MassPropertiesTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: sleep-policy ===");
+		if (SleepPolicyTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: material-controls ===");

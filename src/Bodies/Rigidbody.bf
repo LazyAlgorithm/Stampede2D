@@ -670,6 +670,25 @@ public struct Rigidbody
 			world.WakeBody(id);
 	}
 
+	public void Sleep()
+	{
+		if (world != null)
+			world.SleepBody(id);
+	}
+
+	public void SetAllowSleep(bool allowSleep)
+	{
+		if (world != null)
+			world.SetAllowSleep(id, allowSleep);
+	}
+
+	// 0 = default for each value.
+	public void SetSleepThresholds(float linearSpeed, float angularSpeed, float timeToSleep)
+	{
+		if (world != null)
+			world.SetSleepThresholds(id, linearSpeed, angularSpeed, timeToSleep);
+	}
+
 	public bool IsSleeping => world != null && world.IsBodySleeping(id);
 
 	public void ClearForces()

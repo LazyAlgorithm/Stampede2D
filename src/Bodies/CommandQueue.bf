@@ -69,7 +69,10 @@ public enum PhysicsCommandType : uint8
 	SetCentreOfMass,
 	SetAdditionalMass,
 	SetSpeedLimits,
-	SetPositionLocks
+	SetPositionLocks,
+	SleepBody,
+	SetAllowSleep,
+	SetSleepThresholds
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
