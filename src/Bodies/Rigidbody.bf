@@ -323,6 +323,17 @@ public struct Rigidbody
 		}
 	}
 
+	// Rest on a kinematic platform as if it were still ground (see PlatformSnap.bf).
+	public bool snapToPlatform
+	{
+		get => world != null && world.IsSnapToPlatform(id);
+		set
+		{
+			if (world != null)
+				world.SetSnapToPlatform(id, value);
+		}
+	}
+
 	public int shapeCount => world != null ? world.GetShapeCount(id) : 0;
 
 	public AABB GetAABB()

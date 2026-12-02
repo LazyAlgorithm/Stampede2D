@@ -255,11 +255,11 @@ public static class CollisionDetector
 	}
 
 	// World-support query used by the world-bounds resolver. Fills `points` with
-	// the body's world-space extreme points along `direction` (a unit vector): the
+	// one collider's world-space extreme points along `direction` (a unit vector): the
 	// single deepest corner of a tilted body, or the two corners of a face lying
 	// flat against a surface. Returns the number written (0, 1 or 2), so the screen
 	// edges can resolve at the real shape surface instead of an AABB midpoint.
-	public static int CollectSupportPoints(BodyStorage storage, int index, Vector2D direction, Span<Vector2D> points)
+	public static int CollectSupportPoints(BodyStorage storage, int index, int shapeIndex, Vector2D direction, Span<Vector2D> points)
 	{
 		if (points.Length < 2)
 			return 0;
@@ -269,32 +269,32 @@ public static class CollisionDetector
 		Vector2D position = storage.positions[index];
 		float rotation = storage.rotations[index];
 
-		switch (storage.colliderTypes[index])
+		switch (storage.shapes.GetShapeType(shapeIndex))
 		{
 		case .Circle:
 			CircleShape circle;
-			if (!storage.TryGetPrimaryCircle(index, out circle))
+			if (!storage.shapes.TryGetCircleAt(shapeIndex, out circle))
 				return 0;
 			points[0] = circle.GetCenter(position, rotation) + direction * circle.radius;
 			return 1;
 
 		case .Box:
 			BoxShape boxShape;
-			if (!storage.TryGetPrimaryBox(index, out boxShape))
+			if (!storage.shapes.TryGetBoxAt(shapeIndex, out boxShape))
 				return 0;
 			WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxShape.GetCenter(position, rotation), rotation, boxShape.halfExtents);
 			return CollectExtremeVertices(boxPolygon, direction, points, tolerance);
 
 		case .Polygon:
 			PolygonShape polygonShape;
-			if (!storage.TryGetPrimaryPolygon(index, out polygonShape))
+			if (!storage.shapes.TryGetPolygonAt(shapeIndex, out polygonShape))
 				return 0;
 			WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygonShape, position, rotation);
 			return CollectExtremeVertices(worldPolygon, direction, points, tolerance);
 
 		case .Capsule:
 			CapsuleShape capsule;
-			if (!storage.TryGetPrimaryCapsule(index, out capsule))
+			if (!storage.shapes.TryGetCapsuleAt(shapeIndex, out capsule))
 				return 0;
 			Vector2D p1 = position + capsule.p1.Rotate(rotation);
 			Vector2D p2 = position + capsule.p2.Rotate(rotation);

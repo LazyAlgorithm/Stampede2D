@@ -104,25 +104,52 @@ public class PlatformScene : ShowcaseScene
 	public BodyId rider;
 	private bool paused = false;
 	private int32 time = 0;
+	private bool snap = false;
+	private BodyId liftCrate;
+	public CharacterController2D character = .();
+	private float fall = 0.0f;
 
 	public this()
 	{
+		character.snapToPlatform = false;
+		character.position = .(18.5f, 6.1f);
 		Block(15, 0.5f, 30, 1);
 		lift = Block(5, 3, 3, 0.4f, 0.9f).id;
 		shuttle = Block(17, 5, 4, 0.4f, 0.9f).id;
 		world.SetMotion(lift, .Kinematic);
 		world.SetMotion(shuttle, .Kinematic);
-		Crate(5, 3.7f);
+		liftCrate = Crate(5, 3.7f).id;
 		rider = Crate(17, 5.7f).id;
 	}
 
 	public override StringView Name => "Kinematic platforms";
-	public override StringView Help => "[Space] pause the platforms";
+	public override StringView Help => "[Space] pause the platforms  [S] snap to platform  [A/D or arrows] run";
 
 	public override void Press(char8 key)
 	{
 		if (key == ' ')
 			paused = !paused;
+		if (key == 'S')
+		{
+			snap = !snap;
+			character.snapToPlatform = snap;
+			world.SetSnapToPlatform(rider, snap);
+			world.SetSnapToPlatform(liftCrate, snap);
+			world.WakeBody(rider);
+			world.WakeBody(liftCrate);
+		}
+	}
+
+	public override void Status(String output) => output.AppendF($"snap to platform {snap}");
+
+	public override void Draw(float alpha)
+	{
+		base.Draw(alpha);
+		Vector2D half = .(0, character.halfLength);
+		DrawCircleLinesV(ToScreen(character.position + half), character.radius * Scale, DARKGREEN);
+		DrawCircleLinesV(ToScreen(character.position - half), character.radius * Scale, DARKGREEN);
+		for (float side in float[2](-character.radius, character.radius))
+			Line(character.position + half + .(side, 0), character.position - half + .(side, 0), DARKGREEN);
 	}
 
 	public override void Tick()
@@ -135,6 +162,10 @@ public class PlatformScene : ShowcaseScene
 			world.SetKinematicTarget(shuttle, .(17 + 5 * PhysicsMath.Sin(phase), 5), 0);
 		}
 		world.Step();
+		if (character.grounded && fall <= 0.0f)
+			fall = 0.0f;
+		fall -= 9.81f * Dt;
+		character.Move(world, .(move * 4.0f, fall), Dt);
 	}
 }
 

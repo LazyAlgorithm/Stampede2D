@@ -103,7 +103,7 @@ Or launch the compiled binary directly (path depends on platform and config):
 
 ### 4. Run the tests
 
-The example executable contains 52 headless test suites:
+The example executable contains 53 headless test suites:
 
 ```sh
 BeefBuild -config=Release -run -args --test-all
@@ -124,7 +124,7 @@ current one, and `--scene N` opens on scene `N` (0 is the sandbox).
 | Scene | Keys |
 | --- | --- |
 | `F1` Sandbox | See the table below |
-| `F2` Kinematic platforms | `Space` pause |
+| `F2` Kinematic platforms | `Space` pause, `S` snap to platform, `A`/`D` or arrows run |
 | `F3` One-way platform and conveyor | `Space` relaunch, `O` toggle one-way, `C` reverse |
 | `F4` Character controller | `A`/`D` or arrows run, `Space` jump |
 | `F5` Buoyancy pool and wind | `Space` drop again, `W` toggle wind |
@@ -603,6 +603,13 @@ world.SetShapeEffector(water, .Fluid(2.0f, 4.0f, 1.0f));
 ```
 
 Regions affect awake dynamic bodies only, fluid surfaces assume gravity along y, and overlapping colliders of one body each get their own buoyancy.
+
+### Snap to platform
+
+By default a body on a kinematic platform keeps its inertia when the platform starts or stops. Set
+`body.snapToPlatform = true` (or `world.SetSnapToPlatform(id, true)`) to make it rest on the platform
+as if it were still ground; stacked bodies need the option on each. `CharacterController2D.snapToPlatform`
+is on by default; off, the ground slides out from under the character.
 
 ### Character controller
 

@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (77 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (78 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -149,6 +149,10 @@ public struct BodyExtras
 	public uint32 ignoredEffectors;
 	// Ticks left after the current one before a kinematic target is reached.
 	public int32 targetDelay;
+	// Platform snap (see PlatformSnap.bf): opt-in, the platform ridden and its velocity there.
+	public bool snapToPlatform;
+	public BodyId platform;
+	public Vector2D platformVelocity;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -2932,6 +2936,17 @@ public struct Rigidbody
 		}
 	}
 
+	// Rest on a kinematic platform as if it were still ground (see PlatformSnap.bf).
+	public bool snapToPlatform
+	{
+		get => world != null && world.IsSnapToPlatform(id);
+		set
+		{
+			if (world != null)
+				world.SetSnapToPlatform(id, value);
+		}
+	}
+
 	public int shapeCount => world != null ? world.GetShapeCount(id) : 0;
 
 	public AABB GetAABB()
@@ -3372,6 +3387,9 @@ public struct CharacterController2D
 	public float mass = 80.0f;
 	public uint32 mask = 0xFFFFFFFF;
 	public uint32 bodyToken = 0;
+	// Move with the kinematic ground (or snapped body on one) stood on. Off: the
+	// ground slides out from under the character.
+	public bool snapToPlatform = true;
 
 	// State and outputs.
 	public Vector2D position = .Zero;
@@ -3430,7 +3448,7 @@ public struct CharacterController2D
 		BodyId id = default;
 		Vector2D newPosition = .Zero;
 		float newRotation = 0.0f;
-		if (!riding || !world.TryGetBodyId(groundBody, out id)
+		if (!snapToPlatform || !riding || !world.TryGetBodyId(groundBody, out id)
 			|| !world.TryGetPosition(id, out newPosition) || !world.TryGetRotation(id, out newRotation))
 			return;
 
@@ -3666,7 +3684,9 @@ public struct CharacterController2D
 
 		BodyId id;
 		BodyMotion motion;
-		if (world.TryGetBodyId(hit.bodyToken, out id) && world.TryGetMotion(id, out motion) && motion == .Kinematic)
+		BodyId platform;
+		if (world.TryGetBodyId(hit.bodyToken, out id) && world.TryGetMotion(id, out motion)
+			&& (motion == .Kinematic || world.TryGetPlatform(id, out platform)))
 			riding = world.TryGetPosition(id, out groundPosition) && world.TryGetRotation(id, out groundRotation);
 	}
 
@@ -6891,11 +6911,11 @@ public static class CollisionDetector
 	}
 
 	// World-support query used by the world-bounds resolver. Fills `points` with
-	// the body's world-space extreme points along `direction` (a unit vector): the
+	// one collider's world-space extreme points along `direction` (a unit vector): the
 	// single deepest corner of a tilted body, or the two corners of a face lying
 	// flat against a surface. Returns the number written (0, 1 or 2), so the screen
 	// edges can resolve at the real shape surface instead of an AABB midpoint.
-	public static int CollectSupportPoints(BodyStorage storage, int index, Vector2D direction, Span<Vector2D> points)
+	public static int CollectSupportPoints(BodyStorage storage, int index, int shapeIndex, Vector2D direction, Span<Vector2D> points)
 	{
 		if (points.Length < 2)
 			return 0;
@@ -6905,32 +6925,32 @@ public static class CollisionDetector
 		Vector2D position = storage.positions[index];
 		float rotation = storage.rotations[index];
 
-		switch (storage.colliderTypes[index])
+		switch (storage.shapes.GetShapeType(shapeIndex))
 		{
 		case .Circle:
 			CircleShape circle;
-			if (!storage.TryGetPrimaryCircle(index, out circle))
+			if (!storage.shapes.TryGetCircleAt(shapeIndex, out circle))
 				return 0;
 			points[0] = circle.GetCenter(position, rotation) + direction * circle.radius;
 			return 1;
 
 		case .Box:
 			BoxShape boxShape;
-			if (!storage.TryGetPrimaryBox(index, out boxShape))
+			if (!storage.shapes.TryGetBoxAt(shapeIndex, out boxShape))
 				return 0;
 			WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxShape.GetCenter(position, rotation), rotation, boxShape.halfExtents);
 			return CollectExtremeVertices(boxPolygon, direction, points, tolerance);
 
 		case .Polygon:
 			PolygonShape polygonShape;
-			if (!storage.TryGetPrimaryPolygon(index, out polygonShape))
+			if (!storage.shapes.TryGetPolygonAt(shapeIndex, out polygonShape))
 				return 0;
 			WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygonShape, position, rotation);
 			return CollectExtremeVertices(worldPolygon, direction, points, tolerance);
 
 		case .Capsule:
 			CapsuleShape capsule;
-			if (!storage.TryGetPrimaryCapsule(index, out capsule))
+			if (!storage.shapes.TryGetCapsuleAt(shapeIndex, out capsule))
 				return 0;
 			Vector2D p1 = position + capsule.p1.Rotate(rotation);
 			Vector2D p2 = position + capsule.p2.Rotate(rotation);
@@ -9983,8 +10003,9 @@ public class ImpulseSolver
 		// flat over the following ticks.
 		Vector2D[2] support = .();
 		Span<Vector2D> supportSpan = .(&support[0], 2);
-		BoundaryContact[8] contacts = .();
-		Span<BoundaryContact> contactSpan = .(&contacts[0], 8);
+		// shortcut: 32 contacts cover 4 edges of 4 touching colliders; later ones are dropped.
+		BoundaryContact[32] contacts = .();
+		Span<BoundaryContact> contactSpan = .(&contacts[0], contacts.Count);
 		int contactCount = 0;
 		float touchSlop = PhysicsSettings.LinearSlop;
 
@@ -10017,7 +10038,6 @@ public class ImpulseSolver
 	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count, float restitutionThreshold)
 	{
 		int written = count;
-		int supportCount = CollisionDetector.CollectSupportPoints(storage, index, outward, support);
 		Vector2D position = storage.positions[index];
 		Vector2D velocity = storage.velocities[index];
 		float angularVelocity = storage.angularVelocities[index];
@@ -10026,34 +10046,40 @@ public class ImpulseSolver
 		float restitution = storage.GetRestitution(index);
 		Vector2D tangentDirection = inward.Perp;
 
-		for (int i = 0; i < supportCount && written < contacts.Length; i++)
+		// Every collider of the body, not just the first: a compound can rest on any of them.
+		ShapeStorage shapes = storage.shapes;
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
 		{
-			Vector2D point = support[i];
-			float outside = axis == 0
-				? (outward.x < 0.0f ? boundary - point.x : point.x - boundary)
-				: (outward.y < 0.0f ? boundary - point.y : point.y - boundary);
-			if (outside < -PhysicsSettings.LinearSlop)
-				continue;
+			int supportCount = CollisionDetector.CollectSupportPoints(storage, index, shapeIndex, outward, support);
+			for (int i = 0; i < supportCount && written < contacts.Length; i++)
+			{
+				Vector2D point = support[i];
+				float outside = axis == 0
+					? (outward.x < 0.0f ? boundary - point.x : point.x - boundary)
+					: (outward.y < 0.0f ? boundary - point.y : point.y - boundary);
+				if (outside < -PhysicsSettings.LinearSlop)
+					continue;
 
-			Vector2D contactPoint = axis == 0 ? .(boundary, point.y) : .(point.x, boundary);
-			Vector2D r = contactPoint - position;
-			float rCrossN = Vector2D.Cross(r, inward);
-			float normalK = invMass + rCrossN * rCrossN * invInertia;
-			if (normalK <= Epsilon)
-				continue;
-			float rCrossT = Vector2D.Cross(r, tangentDirection);
-			float tangentK = invMass + rCrossT * rCrossT * invInertia;
+				Vector2D contactPoint = axis == 0 ? .(boundary, point.y) : .(point.x, boundary);
+				Vector2D r = contactPoint - position;
+				float rCrossN = Vector2D.Cross(r, inward);
+				float normalK = invMass + rCrossN * rCrossN * invInertia;
+				if (normalK <= Epsilon)
+					continue;
+				float rCrossT = Vector2D.Cross(r, tangentDirection);
+				float tangentK = invMass + rCrossT * rCrossT * invInertia;
 
-			Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
-			float approachSpeed = Vector2D.Dot(contactVelocity, inward);
+				Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+				float approachSpeed = Vector2D.Dot(contactVelocity, inward);
 
-			BoundaryContact contact = .();
-			contact.point = contactPoint;
-			contact.normal = inward;
-			contact.normalMass = 1.0f / normalK;
-			contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
-			contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
-			contacts[written++] = contact;
+				BoundaryContact contact = .();
+				contact.point = contactPoint;
+				contact.normal = inward;
+				contact.normalMass = 1.0f / normalK;
+				contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
+				contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
+				contacts[written++] = contact;
+			}
 		}
 		return written;
 	}
@@ -23719,6 +23745,7 @@ public class PhysicsWorld
 			// solver, so contacts are detected on start-of-tick transforms.
 			ApplyEffectors(h);
 			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+			ApplyPlatformSnap(count);
 
 			EndStage(.VelocityIntegration);
 
@@ -23832,6 +23859,7 @@ public class PhysicsWorld
 			// parallel, refresh AABBs and render buffers, advance the tick.
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
+			RecordPlatforms(count);
 			RecordSolidContacts(deltaTime);
 
 			// Joint impulses, reaction forces and break events (deterministically
@@ -26598,6 +26626,133 @@ extension PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Queries/PlatformSnap.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Opt-in per dynamic body. A snapped body resting on a kinematic platform (or on
+// another snapped body that is) takes every change of the platform's velocity, so
+// the platform behaves like still ground: starting and stopping move it neither
+// forward nor back. Pushes, friction and gravity still act on it as usual.
+extension PhysicsWorld
+{
+	// Cosine of the steepest support that counts as resting on it.
+	private const float SnapSupportCos = 0.7f;
+
+	public bool SetSnapToPlatform(BodyId id, bool snap)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			var extra = ref storage.extras[(int)id.index];
+			extra.snapToPlatform = snap;
+			if (!snap)
+			{
+				extra.platform = default;
+				extra.platformVelocity = .Zero;
+			}
+			return true;
+		}
+	}
+
+	// False for a stale handle.
+	public bool IsSnapToPlatform(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsValid(id) && storage.extras[(int)id.index].snapToPlatform;
+	}
+
+	// The kinematic body a snapped body was riding at the end of the last step.
+	public bool TryGetPlatform(BodyId id, out BodyId platform)
+	{
+		using (syncMonitor.Enter())
+		{
+			platform = storage.IsValid(id) ? storage.extras[(int)id.index].platform : default;
+			return storage.IsValid(platform);
+		}
+	}
+
+	private Vector2D PlatformPointVelocity(int platform, int rider)
+	{
+		return storage.velocities[platform] + Vector2D.Cross(storage.angularVelocities[platform], storage.positions[rider] - storage.positions[platform]);
+	}
+
+	private bool IsSnapRider(int index) => storage.active[index] && storage.extras[index].snapToPlatform
+		&& storage.motions[index] == .Dynamic && !storage.flags[index].HasFlag(.IsStatic);
+
+	// Serial, after velocity integration (kinematic velocities are final there).
+	private void ApplyPlatformSnap(int count)
+	{
+		for (int i < count)
+		{
+			var extra = ref storage.extras[i];
+			int platform = -1;
+			if (!IsSnapRider(i) || !storage.TryGetIndex(extra.platform, out platform) || storage.motions[platform] != .Kinematic)
+				continue;
+			Vector2D change = PlatformPointVelocity(platform, i) - extra.platformVelocity;
+			if (storage.flags[i].HasFlag(.IsSleeping))
+			{
+				if (change == .Zero)
+					continue;
+				storage.WakeBody(i);
+			}
+			storage.velocities[i] += change;
+		}
+	}
+
+	// Serial, after impulses are published. Sleeping riders keep what they had.
+	private void RecordPlatforms(int count)
+	{
+		bool any = false;
+		for (int i < count)
+		{
+			if (!IsSnapRider(i) || storage.flags[i].HasFlag(.IsSleeping))
+				continue;
+			storage.extras[i].platform = default;
+			storage.extras[i].platformVelocity = .Zero;
+			any = true;
+		}
+		if (!any || worldGravity.LengthSquared <= 0.0f)
+			return;
+
+		// One pass per level of a stack; manifold order is deterministic.
+		Vector2D up = -worldGravity.Normalized;
+		bool changed = true;
+		while (changed)
+		{
+			changed = false;
+			for (let manifold in ref stepManifolds)
+			{
+				float load = 0.0f;
+				for (int point < manifold.pointCount)
+					load += manifold.points[point].normalImpulse;
+				int a = -1;
+				int b = -1;
+				if (manifold.isSensor || load <= 0.0f || !storage.TryGetIndex(manifold.bodyA, out a) || !storage.TryGetIndex(manifold.bodyB, out b))
+					continue;
+				float lean = Vector2D.Dot(manifold.normal, up);
+				if (Math.Abs(lean) < SnapSupportCos)
+					continue;
+				int rider = lean > 0.0f ? a : b;
+				int support = lean > 0.0f ? b : a;
+				if (!IsSnapRider(rider) || storage.flags[rider].HasFlag(.IsSleeping) || storage.extras[rider].platform.IsValid)
+					continue;
+
+				int platform = support;
+				if (storage.motions[support] != .Kinematic
+					&& (!IsSnapRider(support) || !storage.TryGetIndex(storage.extras[support].platform, out platform)))
+					continue;
+				storage.extras[rider].platform = storage.GetId(platform);
+				storage.extras[rider].platformVelocity = PlatformPointVelocity(platform, rider);
+				changed = true;
+			}
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Queries/RayQueries.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
@@ -27339,7 +27494,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 25;
+	public const uint32 FormatVersion = 26;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -27387,6 +27542,10 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].sleepTime);
 			writer.WriteU32(storage.extras[i].ignoredEffectors);
 			writer.WriteU32((uint32)storage.extras[i].targetDelay);
+			writer.WriteBool(storage.extras[i].snapToPlatform);
+			writer.WriteU32(storage.extras[i].platform.index);
+			writer.WriteU32(storage.extras[i].platform.generation);
+			writer.WriteVector(storage.extras[i].platformVelocity);
 			writer.WriteBool(storage.teleported[i]);
 
 			writer.WriteVector(storage.forces[i]);
@@ -27968,6 +28127,14 @@ public static class PhysicsSnapshot
 			if (!reader.ReadU32(out targetDelay))
 				return false;
 			extra.targetDelay = (int32)targetDelay;
+			if (!reader.ReadBool(out extra.snapToPlatform))
+				return false;
+			if (!reader.ReadU32(out extra.platform.index))
+				return false;
+			if (!reader.ReadU32(out extra.platform.generation))
+				return false;
+			if (!reader.ReadVector(out extra.platformVelocity))
+				return false;
 			bool teleported;
 			if (!reader.ReadBool(out teleported))
 				return false;
@@ -31024,6 +31191,12 @@ public static class StateHasher
 			}
 			if (storage.extras[i].ignoredEffectors != 0)
 				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].ignoredEffectors);
+			if (storage.extras[i].snapToPlatform)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].platform.index);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].platform.generation);
+				hash = HashVector(hash, storage.extras[i].platformVelocity);
+			}
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.

@@ -24,7 +24,7 @@ builds of the same version.
 ## Snapshot format policy
 
 - `SaveState` bytes start with `PhysicsWorld.StateMagic` and `StateVersion` (1, header and
-  settings trailer), followed by a snapshot carrying `PhysicsSnapshot.FormatVersion` (25).
+  settings trailer), followed by a snapshot carrying `PhysicsSnapshot.FormatVersion` (26).
 - Only the exact versions load. `RestoreState` returns false and leaves the world unchanged
   otherwise. There is no migration.
 - `FormatVersion` is bumped once per change that alters the snapshot layout, `StateVersion` when

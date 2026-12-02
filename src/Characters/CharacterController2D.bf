@@ -33,6 +33,9 @@ public struct CharacterController2D
 	public float mass = 80.0f;
 	public uint32 mask = 0xFFFFFFFF;
 	public uint32 bodyToken = 0;
+	// Move with the kinematic ground (or snapped body on one) stood on. Off: the
+	// ground slides out from under the character.
+	public bool snapToPlatform = true;
 
 	// State and outputs.
 	public Vector2D position = .Zero;
@@ -91,7 +94,7 @@ public struct CharacterController2D
 		BodyId id = default;
 		Vector2D newPosition = .Zero;
 		float newRotation = 0.0f;
-		if (!riding || !world.TryGetBodyId(groundBody, out id)
+		if (!snapToPlatform || !riding || !world.TryGetBodyId(groundBody, out id)
 			|| !world.TryGetPosition(id, out newPosition) || !world.TryGetRotation(id, out newRotation))
 			return;
 
@@ -327,7 +330,9 @@ public struct CharacterController2D
 
 		BodyId id;
 		BodyMotion motion;
-		if (world.TryGetBodyId(hit.bodyToken, out id) && world.TryGetMotion(id, out motion) && motion == .Kinematic)
+		BodyId platform;
+		if (world.TryGetBodyId(hit.bodyToken, out id) && world.TryGetMotion(id, out motion)
+			&& (motion == .Kinematic || world.TryGetPlatform(id, out platform)))
 			riding = world.TryGetPosition(id, out groundPosition) && world.TryGetRotation(id, out groundRotation);
 	}
 

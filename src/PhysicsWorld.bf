@@ -2639,6 +2639,7 @@ public class PhysicsWorld
 			// solver, so contacts are detected on start-of-tick transforms.
 			ApplyEffectors(h);
 			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+			ApplyPlatformSnap(count);
 
 			EndStage(.VelocityIntegration);
 
@@ -2752,6 +2753,7 @@ public class PhysicsWorld
 			// parallel, refresh AABBs and render buffers, advance the tick.
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
+			RecordPlatforms(count);
 			RecordSolidContacts(deltaTime);
 
 			// Joint impulses, reaction forces and break events (deterministically

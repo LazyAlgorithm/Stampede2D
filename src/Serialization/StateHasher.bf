@@ -471,6 +471,12 @@ public static class StateHasher
 			}
 			if (storage.extras[i].ignoredEffectors != 0)
 				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].ignoredEffectors);
+			if (storage.extras[i].snapToPlatform)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].platform.index);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].platform.generation);
+				hash = HashVector(hash, storage.extras[i].platformVelocity);
+			}
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.

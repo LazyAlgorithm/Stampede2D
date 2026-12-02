@@ -680,8 +680,9 @@ public class ImpulseSolver
 		// flat over the following ticks.
 		Vector2D[2] support = .();
 		Span<Vector2D> supportSpan = .(&support[0], 2);
-		BoundaryContact[8] contacts = .();
-		Span<BoundaryContact> contactSpan = .(&contacts[0], 8);
+		// shortcut: 32 contacts cover 4 edges of 4 touching colliders; later ones are dropped.
+		BoundaryContact[32] contacts = .();
+		Span<BoundaryContact> contactSpan = .(&contacts[0], contacts.Count);
 		int contactCount = 0;
 		float touchSlop = PhysicsSettings.LinearSlop;
 
@@ -714,7 +715,6 @@ public class ImpulseSolver
 	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count, float restitutionThreshold)
 	{
 		int written = count;
-		int supportCount = CollisionDetector.CollectSupportPoints(storage, index, outward, support);
 		Vector2D position = storage.positions[index];
 		Vector2D velocity = storage.velocities[index];
 		float angularVelocity = storage.angularVelocities[index];
@@ -723,34 +723,40 @@ public class ImpulseSolver
 		float restitution = storage.GetRestitution(index);
 		Vector2D tangentDirection = inward.Perp;
 
-		for (int i = 0; i < supportCount && written < contacts.Length; i++)
+		// Every collider of the body, not just the first: a compound can rest on any of them.
+		ShapeStorage shapes = storage.shapes;
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
 		{
-			Vector2D point = support[i];
-			float outside = axis == 0
-				? (outward.x < 0.0f ? boundary - point.x : point.x - boundary)
-				: (outward.y < 0.0f ? boundary - point.y : point.y - boundary);
-			if (outside < -PhysicsSettings.LinearSlop)
-				continue;
+			int supportCount = CollisionDetector.CollectSupportPoints(storage, index, shapeIndex, outward, support);
+			for (int i = 0; i < supportCount && written < contacts.Length; i++)
+			{
+				Vector2D point = support[i];
+				float outside = axis == 0
+					? (outward.x < 0.0f ? boundary - point.x : point.x - boundary)
+					: (outward.y < 0.0f ? boundary - point.y : point.y - boundary);
+				if (outside < -PhysicsSettings.LinearSlop)
+					continue;
 
-			Vector2D contactPoint = axis == 0 ? .(boundary, point.y) : .(point.x, boundary);
-			Vector2D r = contactPoint - position;
-			float rCrossN = Vector2D.Cross(r, inward);
-			float normalK = invMass + rCrossN * rCrossN * invInertia;
-			if (normalK <= Epsilon)
-				continue;
-			float rCrossT = Vector2D.Cross(r, tangentDirection);
-			float tangentK = invMass + rCrossT * rCrossT * invInertia;
+				Vector2D contactPoint = axis == 0 ? .(boundary, point.y) : .(point.x, boundary);
+				Vector2D r = contactPoint - position;
+				float rCrossN = Vector2D.Cross(r, inward);
+				float normalK = invMass + rCrossN * rCrossN * invInertia;
+				if (normalK <= Epsilon)
+					continue;
+				float rCrossT = Vector2D.Cross(r, tangentDirection);
+				float tangentK = invMass + rCrossT * rCrossT * invInertia;
 
-			Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
-			float approachSpeed = Vector2D.Dot(contactVelocity, inward);
+				Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+				float approachSpeed = Vector2D.Dot(contactVelocity, inward);
 
-			BoundaryContact contact = .();
-			contact.point = contactPoint;
-			contact.normal = inward;
-			contact.normalMass = 1.0f / normalK;
-			contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
-			contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
-			contacts[written++] = contact;
+				BoundaryContact contact = .();
+				contact.point = contactPoint;
+				contact.normal = inward;
+				contact.normalMass = 1.0f / normalK;
+				contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
+				contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
+				contacts[written++] = contact;
+			}
 		}
 		return written;
 	}

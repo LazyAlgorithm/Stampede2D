@@ -33,6 +33,9 @@ class Program
 			if (args[argIndex] == "--test-compound")
 				return CompoundTests.Run();
 
+			if (args[argIndex] == "--test-platform-snap")
+				return PlatformSnapTests.Run();
+
 			if (args[argIndex] == "--test-determinism-basic" || args[argIndex] == "--test-determinism")
 				return DeterminismTests.Run();
 
@@ -452,7 +455,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 52;
+		const int32 suiteCount = 53;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -489,6 +492,10 @@ class Program
 
 		Console.WriteLine("=== test-all: collider-frame ===");
 		if (ColliderFrameTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: platform-snap ===");
+		if (PlatformSnapTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: compound ===");

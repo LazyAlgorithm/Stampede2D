@@ -38,6 +38,10 @@ public struct BodyExtras
 	public uint32 ignoredEffectors;
 	// Ticks left after the current one before a kinematic target is reached.
 	public int32 targetDelay;
+	// Platform snap (see PlatformSnap.bf): opt-in, the platform ridden and its velocity there.
+	public bool snapToPlatform;
+	public BodyId platform;
+	public Vector2D platformVelocity;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass

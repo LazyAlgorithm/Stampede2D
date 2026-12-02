@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 25;
+	public const uint32 FormatVersion = 26;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -67,6 +67,10 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].sleepTime);
 			writer.WriteU32(storage.extras[i].ignoredEffectors);
 			writer.WriteU32((uint32)storage.extras[i].targetDelay);
+			writer.WriteBool(storage.extras[i].snapToPlatform);
+			writer.WriteU32(storage.extras[i].platform.index);
+			writer.WriteU32(storage.extras[i].platform.generation);
+			writer.WriteVector(storage.extras[i].platformVelocity);
 			writer.WriteBool(storage.teleported[i]);
 
 			writer.WriteVector(storage.forces[i]);
@@ -648,6 +652,14 @@ public static class PhysicsSnapshot
 			if (!reader.ReadU32(out targetDelay))
 				return false;
 			extra.targetDelay = (int32)targetDelay;
+			if (!reader.ReadBool(out extra.snapToPlatform))
+				return false;
+			if (!reader.ReadU32(out extra.platform.index))
+				return false;
+			if (!reader.ReadU32(out extra.platform.generation))
+				return false;
+			if (!reader.ReadVector(out extra.platformVelocity))
+				return false;
 			bool teleported;
 			if (!reader.ReadBool(out teleported))
 				return false;

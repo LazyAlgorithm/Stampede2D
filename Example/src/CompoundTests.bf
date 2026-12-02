@@ -21,9 +21,50 @@ public static class CompoundTests
 		TestRotatedOffsetAABBs();
 		TestShapeIdGenerations();
 		TestCollisionFilters();
+		TestCompoundRestsOnFloor(false);
+		TestCompoundRestsOnFloor(true);
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
+	}
+
+	// A compound dropped on the world-bounds floor (or a chain) must settle, also
+	// when it lands on a shape other than its first one.
+	private static void TestCompoundRestsOnFloor(bool chain)
+	{
+		for (int shapeSet < 2)
+			for (int angle < 8)
+			{
+				PhysicsWorld world = scope .();
+				world.SetWorldBounds(20.0f, 20.0f);
+				if (chain)
+				{
+					Vector2D[3] ground = .(.(0.0f, 2.0f), .(10.0f, 2.0f), .(20.0f, 2.0f));
+					world.AddBody(.Zero, mass: 1.0f, isStatic: true).AddChainShape(.(&ground[0], 3), false, 0.15f, 0.85f);
+				}
+
+				Rigidbody body = world.AddBody(.(10.0f, 6.0f), mass: 1.4f);
+				if (shapeSet == 0)
+				{
+					body.AddBoxShape(0.9f, 0.3f, 0.3f, 0.5f);
+					body.AddCircleShape(0.32f, 0.45f, 0.5f, .(0.55f, 0.0f));
+				}
+				else
+				{
+					body.AddBoxShape(1.0f, 0.22f, 0.2f, 0.5f);
+					body.AddCircleShape(0.3f, 0.35f, 0.5f, .(-0.55f, 0.0f));
+					body.AddCircleShape(0.3f, 0.35f, 0.5f, .(0.55f, 0.0f));
+				}
+				body.rotation = angle * Math.PI_f / 4.0f;
+
+				for (int step < 900)
+					world.Step();
+
+				float speed = body.velocity.Length;
+				float spin = Math.Abs(body.angularVelocity);
+				Check(speed < 0.05f && spin < 0.05f,
+					scope $"compound {shapeSet} at angle {angle} rests on {(chain ? "chain" : "bounds")} (speed {speed}, spin {spin}, y {body.position.y})");
+			}
 	}
 
 	private static void TestCompoundInertia()
