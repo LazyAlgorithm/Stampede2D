@@ -494,18 +494,6 @@ public class PhysicsWorld
 		}
 	}
 
-	public bool SetBodyContinuous(BodyId id, bool continuous)
-	{
-		using (syncMonitor.Enter())
-		{
-			if (!storage.IsValid(id))
-				return false;
-			int i = (int)id.index;
-			storage.flags[i] = continuous ? (storage.flags[i] | .Continuous) : (BodyFlags)((uint8)storage.flags[i] & ~(uint8)BodyFlags.Continuous);
-			return true;
-		}
-	}
-
 	public bool IsBodyValid(BodyId id)
 	{
 		using (syncMonitor.Enter())
@@ -2556,6 +2544,7 @@ public class PhysicsWorld
 			}
 
 			// 8. Integrate positions (parallel), including world-bounds clamping.
+			CaptureContinuousStart(count);
 			jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
 
 			// 9. Per-color parallel NGS position corrections.
@@ -2568,6 +2557,9 @@ public class PhysicsWorld
 					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolvePositionBlockBody, &context);
 				}
 			}
+
+			// Cut fast motion at its first time of impact (serial, see SolveContinuous).
+			SolveContinuous();
 
 			// 10. Publish impulses and the warm-start cache, evaluate sleep in
 			// parallel, refresh AABBs and render buffers, advance the tick.

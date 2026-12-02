@@ -79,9 +79,9 @@ public static class BodyStatusTests
 		Steps(world, 1);
 		Check(Status(world, body.id) == .Dynamic, "back to Dynamic");
 
-		Check(world.SetBodyContinuous(body.id, true), "SetBodyContinuous on live body");
+		Check(world.SetContinuous(body.id, true), "SetContinuous on live body");
 		Check(Status(world, body.id) == (.Dynamic | .Continuous), "Continuous bit set");
-		world.SetBodyContinuous(body.id, false);
+		world.SetContinuous(body.id, false);
 		Check(Status(world, body.id) == .Dynamic, "Continuous bit cleared");
 
 		Steps(world, 200);

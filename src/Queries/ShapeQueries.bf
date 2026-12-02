@@ -216,9 +216,14 @@ extension PhysicsWorld
 	// of a one-sided segment or chain link, zero for every other shape.
 	private void BuildShapeProxy(int shapeIndex, int part, Vector2D origin, ref ConvexProxy proxy, out Vector2D front)
 	{
+		int body = shapes.metas[shapeIndex].bodyIndex;
+		BuildShapeProxyAt(shapeIndex, part, storage.positions[body] - origin, storage.rotations[body], ref proxy, out front);
+	}
+
+	// The same for an arbitrary body pose.
+	private void BuildShapeProxyAt(int shapeIndex, int part, Vector2D position, float rotation, ref ConvexProxy proxy, out Vector2D front)
+	{
 		var meta = ref shapes.metas[shapeIndex];
-		Vector2D position = storage.positions[meta.bodyIndex] - origin;
-		float rotation = storage.rotations[meta.bodyIndex];
 		proxy.count = 0;
 		proxy.radius = 0.0f;
 		front = .Zero;

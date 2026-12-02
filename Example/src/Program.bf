@@ -100,6 +100,9 @@ class Program
 			if (args[argIndex] == "--test-sleep-policy")
 				return SleepPolicyTests.Run();
 
+			if (args[argIndex] == "--test-ccd")
+				return ContinuousTests.Run();
+
 			if (args[argIndex] == "--test-shape-query")
 				return ShapeQueryTests.Run();
 
@@ -300,7 +303,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 30;
+		const int32 suiteCount = 31;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -373,6 +376,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-groove-ratchet-breakable ===");
 		if (JointGrooveRatchetBreakableTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: ccd ===");
+		if (ContinuousTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: joint-stress ===");

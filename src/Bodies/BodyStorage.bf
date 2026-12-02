@@ -16,7 +16,7 @@ public enum BodyFlags : uint8
 	// Per-axis position locks: that velocity component is zeroed every tick.
 	LockX = 16,
 	LockY = 32,
-	// Flagged for continuous collision (status bit only until CCD lands).
+	// Continuous collision against other dynamic bodies too (see SolveContinuous).
 	Continuous = 64
 }
 
@@ -1346,7 +1346,7 @@ public class BodyStorage
 
 	private void SetFlags(int index, bool isStatic, bool freezeRotation)
 	{
-		BodyFlags value = (BodyFlags)((uint8)flags[index] & (uint8)(BodyFlags.LockX | BodyFlags.LockY));
+		BodyFlags value = (BodyFlags)((uint8)flags[index] & (uint8)(BodyFlags.LockX | BodyFlags.LockY | BodyFlags.Continuous));
 		if (isStatic)
 			value = value | BodyFlags.IsStatic;
 		if (freezeRotation)

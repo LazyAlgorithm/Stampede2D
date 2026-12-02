@@ -475,7 +475,9 @@ Stampede2D.single.bf Whole library as one drop-in file (generated)
 ## Status and limitations
 
 - 2D only.
-- No raycasting or continuous collision detection (CCD) yet.
+- Continuous collision: fast dynamic bodies never translate through static or kinematic
+  colliders; `SetContinuous` extends this to dynamic-vs-dynamic pairs. Rotation is not swept
+  (full guarantee and limits at the top of `src/Queries/ContinuousCollision.bf`).
 - The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
   `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.
 - The API is pre-1.0 and may change.
