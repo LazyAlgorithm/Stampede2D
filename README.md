@@ -100,7 +100,7 @@ Or launch the compiled binary directly (path depends on platform and config):
 
 ### 4. Run the tests
 
-The example executable contains 21 headless test suites:
+The example executable contains 50 headless test suites:
 
 ```sh
 BeefBuild -config=Release -run -args --test-all
@@ -109,11 +109,30 @@ BeefBuild -config=Release -run -args --test-all
 ```
 
 Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
-`--test-mt-parity`, `--test-portability`, `--test-joint-stress`, `--test-density`, `--test-world-settings` or
-`--test-sleep-pile`. Run the binary with no arguments
+`--test-mt-parity`, `--test-portability`, `--test-joint-stress`, `--test-density`, `--test-world-settings`,
+`--test-showcase` or `--test-sleep-pile`. Run the binary with no arguments
 to start the interactive demo.
 
 ### Demo controls
+
+The demo is a set of scenes. `TAB` or `F1`-`F11` switches scene, `Backspace` resets the
+current one, and `--scene N` opens on scene `N` (0 is the sandbox).
+
+| Scene | Keys |
+| --- | --- |
+| `F1` Sandbox | See the table below |
+| `F2` Kinematic platforms | `Space` pause |
+| `F3` One-way platform and conveyor | `Space` relaunch, `O` toggle one-way, `C` reverse |
+| `F4` Character controller | `A`/`D` or arrows run, `Space` jump |
+| `F5` Buoyancy pool and wind | `Space` drop again, `W` toggle wind |
+| `F6` Ray and shape casts | Mouse aims, `Space` cycles the cast type |
+| `F7` 100 000-tile level | `A`/`D`/`W`/`S` pan, `Space` drops a ball at the mouse |
+| `F8` CCD bullet | `Space` fire, `C` toggle CCD and fire |
+| `F9` Material combine | `Space` reset, `M` change material values |
+| `F10` Rollback | `Space` kick, hold `R` to rewind, release to replay |
+| `F11` Debug-line overlay | `1`-`8` toggle `DebugLines` modes |
+
+Sandbox controls:
 
 | Input | Action |
 | --- | --- |
@@ -123,7 +142,7 @@ to start the interactive demo.
 | Left click empty space | Radial impulse blast |
 | `B` / `C` / `H` | Toggle AABBs / contact points / HUD |
 | `J` | Toggle joint debug rendering |
-| `T` | Toggle between automatic workers and single-thread mode |
+| `T` | Toggle between single-thread mode (the default) and automatic workers |
 | `X` | Clear spawned bodies |
 
 ## Using it in your own project

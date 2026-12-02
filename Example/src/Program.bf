@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
+using System.Threading;
 using RaylibBeef;
 using Stampede2D;
 using Stampede2D.Bodies;
@@ -16,6 +18,9 @@ class Program
 	{
 		for (int32 argIndex = 0; argIndex < args.Count; argIndex++)
 		{
+			if (args[argIndex] == "--test-showcase")
+				return ShowcaseTests.Run();
+
 			if (args[argIndex] == "--test-collider-frame")
 				return ColliderFrameTests.Run();
 
@@ -177,151 +182,254 @@ class Program
 				return WorldSettingsTests.Run();
 		}
 
-		const int32 screenWidth = 1500;
-		const int32 screenHeight = 900;
-		const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+		// `--scene N` opens the demo on that scene (0 = sandbox, as F1).
+		int first = 0;
+		for (int i < args.Count - 1)
+			if (args[i] == "--scene" && int.Parse(args[i + 1]) case .Ok(let value))
+				first = Math.Clamp(value, 0, SceneCount - 1);
+		RunShowcase(first);
+		return 0;
+	}
+
+	public const int SceneCount = 11;
+
+	public static ShowcaseScene CreateScene(int index)
+	{
+		switch (index)
+		{
+		case 1: return new PlatformScene();
+		case 2: return new OneWayScene();
+		case 3: return new CharacterScene();
+		case 4: return new FluidWindScene();
+		case 5: return new QueryScene();
+		case 6: return new TileScene();
+		case 7: return new BulletScene();
+		case 8: return new MaterialScene();
+		case 9: return new RollbackScene();
+		case 10: return new DebugLineScene();
+		default: return new SandboxScene();
+		}
+	}
+
+	private static void RunShowcase(int firstScene)
+	{
+		const int32 screenHeight = ShowcaseScene.ScreenHeight;
 
 		SetConfigFlags(.FLAG_MSAA_4X_HINT);
-		InitWindow(screenWidth, screenHeight, scope $"Raylib Beef {RAYLIB_VERSION_MAJOR}.{RAYLIB_VERSION_MINOR}.{RAYLIB_VERSION_PATCH}");
-		SetTargetFPS(60);
+		InitWindow(ShowcaseScene.ScreenWidth, screenHeight, scope $"Raylib Beef {RAYLIB_VERSION_MAJOR}.{RAYLIB_VERSION_MINOR}.{RAYLIB_VERSION_PATCH}");
 		InitAudioDevice();
 
-		PhysicsWorld world = scope .();
-		world.SetWorldBounds(screenWidth / pixelsPerMeter, screenHeight / pixelsPerMeter);
-
-		// Draw order is insertion order: terrain, static geometry, the sensor, then
-		// the dynamic showcase bodies and interactive spawns.
-		List<Visualizer> sceneVisualizers = scope .();
-		List<Visualizer> spawnedVisualizers = scope .();
-		DebugOverlay overlay = scope .(screenWidth, screenHeight);
-		JointVisualizer jointVisualizer = scope .(world, screenHeight);
-		JointId dragJoint = JointId.Invalid;
-		int32 spawnSequence = 0;
-
-		// Chain terrain: one static chain body with several shallow slopes. The
-		// ghost-vertex narrowphase keeps bodies from snagging on the seams.
-		List<Vector2D> terrainVertices = scope .();
-		terrainVertices.Add(.(0.0f, 2.8f));
-		terrainVertices.Add(.(3.0f, 2.3f));
-		terrainVertices.Add(.(6.0f, 1.6f));
-		terrainVertices.Add(.(9.0f, 2.0f));
-		terrainVertices.Add(.(12.0f, 1.4f));
-		terrainVertices.Add(.(15.0f, 2.1f));
-		terrainVertices.Add(.(18.0f, 1.5f));
-		terrainVertices.Add(.(21.0f, 2.4f));
-		terrainVertices.Add(.(24.0f, 2.9f));
-
-		Rigidbody terrainBody = world.AddBody(.Zero, mass: 1.0f, isStatic: true);
-		terrainBody.AddChainShape(terrainVertices, false, 0.15f, 0.85f);
-		sceneVisualizers.Add(new TerrainChain(world, terrainBody, terrainVertices, false, DARKBROWN, screenHeight));
-
-		// Segment colliders: two one-sided slides. Their surfaces face up because
-		// vertices are authored left-to-right.
-		Rigidbody leftSlideBody = world.AddBody(.(4.0f, 7.0f), mass: 1.0f, isStatic: true);
-		leftSlideBody.rotation = 0.35f;
-		leftSlideBody.AddSegmentShape(.(-2.4f, 0.0f), .(2.4f, 0.0f), 0.1f, 0.7f);
-		sceneVisualizers.Add(new TerrainSegment(world, leftSlideBody, .(-2.4f, 0.0f), .(2.4f, 0.0f), BROWN, screenHeight));
-
-		Rigidbody rightSlideBody = world.AddBody(.(19.5f, 8.0f), mass: 1.0f, isStatic: true);
-		rightSlideBody.rotation = -0.4f;
-		rightSlideBody.AddSegmentShape(.(-2.0f, 0.0f), .(2.0f, 0.0f), 0.1f, 0.7f);
-		sceneVisualizers.Add(new TerrainSegment(world, rightSlideBody, .(-2.0f, 0.0f), .(2.0f, 0.0f), BROWN, screenHeight));
-
-		// Static Box platform and ramp.
-		Rigidbody platformBody = world.AddBody(.(12.0f, 5.0f), mass: 1.0f, isStatic: true);
-		platformBody.AddBoxShape(4.0f, 0.4f, 0.1f, 0.7f);
-		sceneVisualizers.Add(new Box(world, platformBody, 4.0f * pixelsPerMeter, 0.4f * pixelsPerMeter, DARKGRAY, screenHeight));
-
-		Rigidbody rampBody = world.AddBody(.(7.5f, 9.5f), mass: 1.0f, isStatic: true);
-		rampBody.rotation = 0.3f;
-		rampBody.AddBoxShape(3.0f, 0.35f, 0.1f, 0.6f);
-		sceneVisualizers.Add(new Box(world, rampBody, 3.0f * pixelsPerMeter, 0.35f * pixelsPerMeter, DARKGRAY, screenHeight));
-
-		// Static sensor volume straddling the resting stack. It never deflects the
-		// boxes, but their persistent overlap keeps live sensor events in the HUD.
-		Rigidbody sensorBody = world.AddBody(.(11.0f, 6.8f), mass: 1.0f, isStatic: true);
-		ShapeId sensorShape = sensorBody.AddBoxShape(2.6f, 2.2f, 0.0f, 0.4f);
-		world.SetShapeSensor(sensorShape, true);
-		sceneVisualizers.Add(new Box(world, sensorBody, 2.6f * pixelsPerMeter, 2.2f * pixelsPerMeter, SKYBLUE, screenHeight, .Zero, true));
-
-		// Dynamic circle showcase.
-		Rigidbody ballA = world.AddBody(.(2.0f, 13.0f), mass: 1.0f);
-		ballA.SetCircleShape(0.4f, 0.62f, 0.45f);
-		ballA.velocity = .(1.8f, -1.0f);
-		ballA.angularVelocity = 1.5f;
-		sceneVisualizers.Add(new Circle(world, ballA, 0.4f, ORANGE, screenHeight));
-
-		Rigidbody ballB = world.AddBody(.(16.0f, 12.5f), mass: 0.8f);
-		ballB.SetCircleShape(0.32f, 0.5f, 0.4f);
-		sceneVisualizers.Add(new Circle(world, ballB, 0.32f, MAROON, screenHeight));
-
-		// Dynamic Box showcase.
-		Rigidbody squareA = world.AddBody(.(6.0f, 12.0f), mass: 1.2f);
-		squareA.AddBoxShape(0.9f, 0.55f, 0.25f, 0.55f);
-		squareA.rotation = 0.5f;
-		sceneVisualizers.Add(new Box(world, squareA, 0.9f * pixelsPerMeter, 0.55f * pixelsPerMeter, BLUE, screenHeight));
-
-		// Dynamic Capsule showcase.
-		Rigidbody capsuleBody = world.AddBody(.(9.0f, 12.5f), mass: 1.0f);
-		capsuleBody.AddCapsuleShape(0.45f, 0.25f, 0.3f, 0.5f);
-		capsuleBody.rotation = 0.35f;
-		sceneVisualizers.Add(new Capsule(world, capsuleBody, 0.45f, 0.25f, GREEN, screenHeight));
-
-		// Dynamic Polygon showcase (regular hexagon).
-		Vector2D[6] hexagon = .(
-			.(0.45f, 0.0f),
-			.(0.225f, 0.39f),
-			.(-0.225f, 0.39f),
-			.(-0.45f, 0.0f),
-			.(-0.225f, -0.39f),
-			.(0.225f, -0.39f));
-		Rigidbody polygonBody = world.AddBody(.(18.0f, 13.5f), mass: 1.0f);
-		polygonBody.AddPolygonShape(Span<Vector2D>(&hexagon[0], 6), 0.35f, 0.5f);
-		polygonBody.rotation = 0.2f;
-		sceneVisualizers.Add(new Polygon(world, polygonBody, Span<Vector2D>(&hexagon[0], 6), VIOLET, screenHeight));
-
-		// A small resting stack on the platform.
-		for (int32 stackIndex = 0; stackIndex < 4; stackIndex++)
-		{
-			float stackY = 5.55f + 0.55f * (float)stackIndex;
-			Rigidbody stackedBody = world.AddBody(.(11.0f, stackY), mass: 1.0f);
-			stackedBody.AddBoxShape(0.5f, 0.5f, 0.05f, 0.6f);
-			sceneVisualizers.Add(new Box(world, stackedBody, 0.5f * pixelsPerMeter, 0.5f * pixelsPerMeter, PURPLE, screenHeight));
-		}
-
-		// Compound body 1: a box handle with an offset circle head. Two visualizers
-		// share the same Rigidbody, so only the first one owns (and destroys) it.
-		Rigidbody hammerBody = world.AddBody(.(21.0f, 13.0f), mass: 1.4f);
-		hammerBody.AddBoxShape(0.9f, 0.3f, 0.3f, 0.5f);
-		hammerBody.AddCircleShape(0.32f, 0.45f, 0.5f, .(0.55f, 0.0f));
-		hammerBody.rotation = 0.25f;
-		hammerBody.angularVelocity = 0.6f;
-		sceneVisualizers.Add(new Box(world, hammerBody, 0.9f * pixelsPerMeter, 0.3f * pixelsPerMeter, GOLD, screenHeight));
-		sceneVisualizers.Add(new Circle(world, hammerBody, 0.32f, MAROON, screenHeight, .(0.55f, 0.0f), false, false));
-
-		// Compound body 2: a bar with two offset circular weights.
-		Rigidbody dumbbellBody = world.AddBody(.(4.0f, 15.0f), mass: 2.0f);
-		dumbbellBody.AddBoxShape(1.0f, 0.22f, 0.2f, 0.5f);
-		dumbbellBody.AddCircleShape(0.3f, 0.35f, 0.5f, .(-0.55f, 0.0f));
-		dumbbellBody.AddCircleShape(0.3f, 0.35f, 0.5f, .(0.55f, 0.0f));
-		dumbbellBody.rotation = -0.15f;
-		sceneVisualizers.Add(new Box(world, dumbbellBody, 1.0f * pixelsPerMeter, 0.22f * pixelsPerMeter, LIGHTGRAY, screenHeight));
-		sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(-0.55f, 0.0f), false, false));
-		sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(0.55f, 0.0f), false, false));
-
-		BuildJointShowcase(world, sceneVisualizers, screenHeight);
-
-		world.Simulate();
+		int sceneIndex = firstScene;
+		ShowcaseScene scene = CreateScene(sceneIndex);
+		FixedStepAccumulator clock = .();
+		Stopwatch frameTimer = scope .(true);
 
 		while (!WindowShouldClose())
 		{
-			HandleInput(world, spawnedVisualizers, overlay, jointVisualizer, ref dragJoint, ref spawnSequence, screenHeight);
+			int next = sceneIndex;
+			bool reload = IsKeyPressed(.KEY_BACKSPACE);
+			if (IsKeyPressed(.KEY_TAB))
+				next = (sceneIndex + 1) % SceneCount;
+			// F1..F11 jump straight to a scene.
+			for (int i < SceneCount)
+				if (IsKeyPressed((.)((int)KeyboardKey.KEY_F1 + i)))
+					next = i;
+			if (next != sceneIndex || reload)
+			{
+				sceneIndex = next;
+				delete scene;
+				scene = CreateScene(sceneIndex);
+				clock.Reset();
+			}
 
-			float alpha = world.Alpha;
+			scene.mouse = scene.ToWorld(GetMouseX(), GetMouseY());
+			scene.move = (IsKeyDown(.KEY_D) || IsKeyDown(.KEY_RIGHT) ? 1.0f : 0.0f)
+				- (IsKeyDown(.KEY_A) || IsKeyDown(.KEY_LEFT) ? 1.0f : 0.0f);
+			scene.rewind = IsKeyDown(.KEY_R);
+			for (int32 key = GetKeyPressed(); key != 0; key = GetKeyPressed())
+				if (key < 128)
+					scene.Press((char8)key);
+			scene.Interact();
+
+			for (int32 i < clock.Advance(GetFrameTime()))
+				scene.Tick();
 
 			BeginDrawing();
 			ClearBackground(RAYWHITE);
+			scene.Draw(clock.Alpha);
 
+			// The sandbox draws its own HUD.
+			if (sceneIndex != 0)
+			{
+				String status = scope .();
+				scene.Status(status);
+				DrawText(scope $"{scene.Name}", 16, 12, 24, BLACK);
+				DrawText(scope $"{scene.Help}", 16, 42, 18, DARKGRAY);
+				DrawText(scope $"{status}", 16, 66, 18, MAROON);
+			}
+			DrawText("[TAB / F1-F11] scene   [Backspace] reset", 16, screenHeight - 24, 18, GRAY);
+			EndDrawing();
+
+			// Not SetTargetFPS: raylib busy-waits part of every frame, which alone
+			// costs about 5% of a core.
+			Thread.Sleep((int32)Math.Max(16 - frameTimer.ElapsedMilliseconds, 1));
+			frameTimer.Restart();
+		}
+
+		delete scene;
+		CloseAudioDevice();
+		CloseWindow();
+	}
+
+	// The original free-play scene: every shape and joint type, spawning and dragging.
+	private class SandboxScene : ShowcaseScene
+	{
+		private const float pixelsPerMeter = Visualizer.PixelsPerMeter;
+		private const int32 screenHeight = ShowcaseScene.ScreenHeight;
+
+		private List<Visualizer> sceneVisualizers = new .() ~ delete _;
+		private List<Visualizer> spawnedVisualizers = new .() ~ delete _;
+		private DebugOverlay overlay = new .(ShowcaseScene.ScreenWidth, screenHeight) ~ delete _;
+		private JointVisualizer jointVisualizer ~ delete _;
+		private JointId dragJoint = JointId.Invalid;
+		private int32 spawnSequence = 0;
+
+		public this()
+		{
+			world.SetWorldBounds(ShowcaseScene.ScreenWidth / pixelsPerMeter, screenHeight / pixelsPerMeter);
+			jointVisualizer = new .(world, screenHeight);
+
+			// Chain terrain: one static chain body with several shallow slopes. The
+			// ghost-vertex narrowphase keeps bodies from snagging on the seams.
+			List<Vector2D> terrainVertices = scope .();
+			terrainVertices.Add(.(0.0f, 2.8f));
+			terrainVertices.Add(.(3.0f, 2.3f));
+			terrainVertices.Add(.(6.0f, 1.6f));
+			terrainVertices.Add(.(9.0f, 2.0f));
+			terrainVertices.Add(.(12.0f, 1.4f));
+			terrainVertices.Add(.(15.0f, 2.1f));
+			terrainVertices.Add(.(18.0f, 1.5f));
+			terrainVertices.Add(.(21.0f, 2.4f));
+			terrainVertices.Add(.(24.0f, 2.9f));
+
+			Rigidbody terrainBody = world.AddBody(.Zero, mass: 1.0f, isStatic: true);
+			terrainBody.AddChainShape(terrainVertices, false, 0.15f, 0.85f);
+			sceneVisualizers.Add(new TerrainChain(world, terrainBody, terrainVertices, false, DARKBROWN, screenHeight));
+
+			// Segment colliders: two one-sided slides. Their surfaces face up because
+			// vertices are authored left-to-right.
+			Rigidbody leftSlideBody = world.AddBody(.(4.0f, 7.0f), mass: 1.0f, isStatic: true);
+			leftSlideBody.rotation = 0.35f;
+			leftSlideBody.AddSegmentShape(.(-2.4f, 0.0f), .(2.4f, 0.0f), 0.1f, 0.7f);
+			sceneVisualizers.Add(new TerrainSegment(world, leftSlideBody, .(-2.4f, 0.0f), .(2.4f, 0.0f), BROWN, screenHeight));
+
+			Rigidbody rightSlideBody = world.AddBody(.(19.5f, 8.0f), mass: 1.0f, isStatic: true);
+			rightSlideBody.rotation = -0.4f;
+			rightSlideBody.AddSegmentShape(.(-2.0f, 0.0f), .(2.0f, 0.0f), 0.1f, 0.7f);
+			sceneVisualizers.Add(new TerrainSegment(world, rightSlideBody, .(-2.0f, 0.0f), .(2.0f, 0.0f), BROWN, screenHeight));
+
+			// Static Box platform and ramp.
+			Rigidbody platformBody = world.AddBody(.(12.0f, 5.0f), mass: 1.0f, isStatic: true);
+			platformBody.AddBoxShape(4.0f, 0.4f, 0.1f, 0.7f);
+			sceneVisualizers.Add(new Box(world, platformBody, 4.0f * pixelsPerMeter, 0.4f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+			Rigidbody rampBody = world.AddBody(.(7.5f, 9.5f), mass: 1.0f, isStatic: true);
+			rampBody.rotation = 0.3f;
+			rampBody.AddBoxShape(3.0f, 0.35f, 0.1f, 0.6f);
+			sceneVisualizers.Add(new Box(world, rampBody, 3.0f * pixelsPerMeter, 0.35f * pixelsPerMeter, DARKGRAY, screenHeight));
+
+			// Static sensor volume straddling the resting stack. It never deflects the
+			// boxes, but their persistent overlap keeps live sensor events in the HUD.
+			Rigidbody sensorBody = world.AddBody(.(11.0f, 6.8f), mass: 1.0f, isStatic: true);
+			ShapeId sensorShape = sensorBody.AddBoxShape(2.6f, 2.2f, 0.0f, 0.4f);
+			world.SetShapeSensor(sensorShape, true);
+			sceneVisualizers.Add(new Box(world, sensorBody, 2.6f * pixelsPerMeter, 2.2f * pixelsPerMeter, SKYBLUE, screenHeight, .Zero, true));
+
+			// Dynamic circle showcase.
+			Rigidbody ballA = world.AddBody(.(2.0f, 13.0f), mass: 1.0f);
+			ballA.SetCircleShape(0.4f, 0.62f, 0.45f);
+			ballA.velocity = .(1.8f, -1.0f);
+			ballA.angularVelocity = 1.5f;
+			sceneVisualizers.Add(new Circle(world, ballA, 0.4f, ORANGE, screenHeight));
+
+			Rigidbody ballB = world.AddBody(.(16.0f, 12.5f), mass: 0.8f);
+			ballB.SetCircleShape(0.32f, 0.5f, 0.4f);
+			sceneVisualizers.Add(new Circle(world, ballB, 0.32f, MAROON, screenHeight));
+
+			// Dynamic Box showcase.
+			Rigidbody squareA = world.AddBody(.(6.0f, 12.0f), mass: 1.2f);
+			squareA.AddBoxShape(0.9f, 0.55f, 0.25f, 0.55f);
+			squareA.rotation = 0.5f;
+			sceneVisualizers.Add(new Box(world, squareA, 0.9f * pixelsPerMeter, 0.55f * pixelsPerMeter, BLUE, screenHeight));
+
+			// Dynamic Capsule showcase.
+			Rigidbody capsuleBody = world.AddBody(.(9.0f, 12.5f), mass: 1.0f);
+			capsuleBody.AddCapsuleShape(0.45f, 0.25f, 0.3f, 0.5f);
+			capsuleBody.rotation = 0.35f;
+			sceneVisualizers.Add(new Capsule(world, capsuleBody, 0.45f, 0.25f, GREEN, screenHeight));
+
+			// Dynamic Polygon showcase (regular hexagon).
+			Vector2D[6] hexagon = .(
+				.(0.45f, 0.0f),
+				.(0.225f, 0.39f),
+				.(-0.225f, 0.39f),
+				.(-0.45f, 0.0f),
+				.(-0.225f, -0.39f),
+				.(0.225f, -0.39f));
+			Rigidbody polygonBody = world.AddBody(.(18.0f, 13.5f), mass: 1.0f);
+			polygonBody.AddPolygonShape(Span<Vector2D>(&hexagon[0], 6), 0.35f, 0.5f);
+			polygonBody.rotation = 0.2f;
+			sceneVisualizers.Add(new Polygon(world, polygonBody, Span<Vector2D>(&hexagon[0], 6), VIOLET, screenHeight));
+
+			// A small resting stack on the platform.
+			for (int32 stackIndex = 0; stackIndex < 4; stackIndex++)
+			{
+				float stackY = 5.55f + 0.55f * (float)stackIndex;
+				Rigidbody stackedBody = world.AddBody(.(11.0f, stackY), mass: 1.0f);
+				stackedBody.AddBoxShape(0.5f, 0.5f, 0.05f, 0.6f);
+				sceneVisualizers.Add(new Box(world, stackedBody, 0.5f * pixelsPerMeter, 0.5f * pixelsPerMeter, PURPLE, screenHeight));
+			}
+
+			// Compound body 1: a box handle with an offset circle head. Two visualizers
+			// share the same Rigidbody, so only the first one owns (and destroys) it.
+			Rigidbody hammerBody = world.AddBody(.(21.0f, 13.0f), mass: 1.4f);
+			hammerBody.AddBoxShape(0.9f, 0.3f, 0.3f, 0.5f);
+			hammerBody.AddCircleShape(0.32f, 0.45f, 0.5f, .(0.55f, 0.0f));
+			hammerBody.rotation = 0.25f;
+			hammerBody.angularVelocity = 0.6f;
+			sceneVisualizers.Add(new Box(world, hammerBody, 0.9f * pixelsPerMeter, 0.3f * pixelsPerMeter, GOLD, screenHeight));
+			sceneVisualizers.Add(new Circle(world, hammerBody, 0.32f, MAROON, screenHeight, .(0.55f, 0.0f), false, false));
+
+			// Compound body 2: a bar with two offset circular weights.
+			Rigidbody dumbbellBody = world.AddBody(.(4.0f, 15.0f), mass: 2.0f);
+			dumbbellBody.AddBoxShape(1.0f, 0.22f, 0.2f, 0.5f);
+			dumbbellBody.AddCircleShape(0.3f, 0.35f, 0.5f, .(-0.55f, 0.0f));
+			dumbbellBody.AddCircleShape(0.3f, 0.35f, 0.5f, .(0.55f, 0.0f));
+			dumbbellBody.rotation = -0.15f;
+			sceneVisualizers.Add(new Box(world, dumbbellBody, 1.0f * pixelsPerMeter, 0.22f * pixelsPerMeter, LIGHTGRAY, screenHeight));
+			sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(-0.55f, 0.0f), false, false));
+			sceneVisualizers.Add(new Circle(world, dumbbellBody, 0.3f, RED, screenHeight, .(0.55f, 0.0f), false, false));
+
+			BuildJointShowcase(world, sceneVisualizers, screenHeight);
+		}
+
+		// Visualizers destroy their bodies, so they go before the world does.
+		public ~this()
+		{
+			ClearVisualizers(spawnedVisualizers);
+			ClearVisualizers(sceneVisualizers);
+		}
+
+		public override StringView Name => "Sandbox";
+		public override StringView Help => "";
+
+		public override void Interact()
+		{
+			HandleInput(world, spawnedVisualizers, overlay, jointVisualizer, ref dragJoint, ref spawnSequence, screenHeight);
+		}
+
+		public override void Draw(float alpha)
+		{
 			for (Visualizer visualizer in sceneVisualizers)
 				visualizer.Draw(alpha);
 			for (Visualizer visualizer in spawnedVisualizers)
@@ -329,28 +437,14 @@ class Program
 
 			jointVisualizer.Draw(alpha);
 			overlay.Draw(world, alpha);
-
-			EndDrawing();
 		}
-
-		world.Stop();
-
-		// Destroy every visualizer before the world leaves scope. Compound-shape
-		// visualizers that do not own their body just drop their reference.
-		ClearVisualizers(spawnedVisualizers);
-		ClearVisualizers(sceneVisualizers);
-
-		CloseAudioDevice();
-		CloseWindow();
-
-		return 0;
 	}
 
 	// Headless CI entry point: every suite runs in process order and the process
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 49;
+		const int32 suiteCount = 50;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -547,6 +641,10 @@ class Program
 
 		Console.WriteLine("=== test-all: solver-quality ===");
 		if (SolverQualityTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: showcase ===");
+		if (ShowcaseTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
