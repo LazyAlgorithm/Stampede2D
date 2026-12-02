@@ -43,6 +43,7 @@ public static class BroadphaseTreeTests
 	private static void TestPairParity()
 	{
 		PhysicsWorld sap = scope .(0);
+		sap.broadphaseKind = .SAP;
 		PhysicsWorld tree = scope .(0);
 		tree.broadphaseKind = .Tree;
 		DeterminismTests.BuildStressScene(sap, scope .(), DeterminismTests.StressBodyCount);

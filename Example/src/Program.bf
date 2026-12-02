@@ -18,6 +18,9 @@ class Program
 	{
 		for (int32 argIndex = 0; argIndex < args.Count; argIndex++)
 		{
+			if (args[argIndex] == "--bench")
+				return Benchmarks.Run();
+
 			if (args[argIndex] == "--test-showcase")
 				return ShowcaseTests.Run();
 

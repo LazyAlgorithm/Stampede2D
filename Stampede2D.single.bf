@@ -21130,8 +21130,9 @@ public class PhysicsWorld
 	private BroadphaseTree treeBroadphase = new .() ~ delete _;
 
 	// Selects the pair generator. Both emit identical ascending pairKey lists, so
-	// the choice never changes simulation results; SAP stays the default.
-	public BroadphaseKind broadphaseKind = .SAP;
+	// the choice never changes simulation results. Tree is the default: SAP is far
+	// slower on large worlds (docs/benchmarks.md).
+	public BroadphaseKind broadphaseKind = .Tree;
 
 	// Tree used for AABB/ray/shape candidate queries; maintained while
 	// broadphaseKind == .Tree.
