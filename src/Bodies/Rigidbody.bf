@@ -208,6 +208,34 @@ public struct Rigidbody
 		}
 	}
 
+	public BodyMotion motion
+	{
+		get
+		{
+			BodyMotion result = .Static;
+			if (world != null)
+				world.TryGetMotion(id, out result);
+			return result;
+		}
+		set
+		{
+			if (world != null)
+				world.SetMotion(id, value);
+		}
+	}
+
+	public void SetKinematicTarget(Vector2D position, float rotation)
+	{
+		if (world != null)
+			world.SetKinematicTarget(id, position, rotation);
+	}
+
+	public void SetStepTarget(Vector2D position, float rotation)
+	{
+		if (world != null)
+			world.SetStepTarget(id, position, rotation);
+	}
+
 	public bool isStatic
 	{
 		get => world != null && world.IsStatic(id);

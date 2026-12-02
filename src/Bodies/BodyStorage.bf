@@ -749,6 +749,21 @@ public class BodyStorage
 		hasTargets[index] = true;
 		targetPositions[index] = position;
 		targetRotations[index] = rotation;
+		WakeBody(index);
+		return true;
+	}
+
+	// Step motion: same target data on a dynamic body.
+	public bool SetStepTarget(BodyId id, Vector2D position, float rotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || motions[index] != .Dynamic)
+			return false;
+
+		hasTargets[index] = true;
+		targetPositions[index] = position;
+		targetRotations[index] = rotation;
+		WakeBody(index);
 		return true;
 	}
 

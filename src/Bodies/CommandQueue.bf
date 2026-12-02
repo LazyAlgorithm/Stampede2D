@@ -63,7 +63,8 @@ public enum PhysicsCommandType : uint8
 	SetMassFromDensity,
 	SetShapeDensity,
 	SetMotion,
-	SetKinematicTarget
+	SetKinematicTarget,
+	SetStepTarget
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -236,6 +237,13 @@ public struct PhysicsCommand
 		command.scalar = rotation;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetStepTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = SetKinematicTarget(body, position, rotation, targetTick, sequenceId);
+		command.type = .SetStepTarget;
 		return command;
 	}
 

@@ -1740,6 +1740,14 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation));
 	}
 
+	// Step motion: a dynamic body driven to a pose, velocity derived from the delta,
+	// contacts still reported.
+	public void SetStepTarget(BodyId id, Vector2D position, float rotation)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetStepTarget(id, position, rotation));
+	}
+
 	public void SetFreezeRotation(BodyId id, bool freezeRotation)
 	{
 		using (syncMonitor.Enter())
@@ -2339,6 +2347,12 @@ public class PhysicsWorld
 			uint64 pairKey = context.pairs[pairIndex];
 			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
 			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+			// Kinematic bodies never collide with static or other kinematic bodies.
+			bool kinematicA = storage.motions[indexA] == .Kinematic;
+			bool kinematicB = storage.motions[indexB] == .Kinematic;
+			if ((kinematicA && (kinematicB || storage.flags[indexB].HasFlag(.IsStatic)))
+				|| (kinematicB && storage.flags[indexA].HasFlag(.IsStatic)))
+				continue;
 			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
 		}
 	}
@@ -2431,13 +2445,17 @@ public class PhysicsWorld
 		storage.prevPositions[index] = storage.positions[index];
 		storage.prevRotations[index] = storage.rotations[index];
 
-		if (storage.motions[index] == .Kinematic)
+		// Kinematic: no dynamics. Step motion (dynamic with a target): no gravity or
+		// forces either. A target sets the velocity that lands exactly on it.
+		bool driven = storage.hasTargets[index];
+		if (storage.motions[index] == .Kinematic || driven)
 		{
-			// No dynamics: a target sets the velocity that lands exactly on it.
-			if (storage.hasTargets[index])
+			if (driven)
 			{
 				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * (1.0f / context.deltaTime);
 				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * (1.0f / context.deltaTime);
+				storage.forces[index] = .Zero;
+				storage.torques[index] = 0.0f;
 			}
 			return;
 		}
@@ -2490,7 +2508,7 @@ public class PhysicsWorld
 		if (!flags.HasFlag(.FreezeRotation))
 			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;
 
-		if (storage.motions[index] == .Kinematic)
+		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{
 			// Land exactly on the target; velocity stays so contacts see the motion.
 			if (storage.hasTargets[index])
@@ -2939,6 +2957,8 @@ public class PhysicsWorld
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
 		case .SetKinematicTarget:
 			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
+		case .SetStepTarget:
+			storage.SetStepTarget(command.body, command.vector, command.scalar);
 		case .SetFreezeRotation:
 			storage.SetFreezeRotation(command.body, command.boolValue);
 		case .SetLinearDamping:
