@@ -20,6 +20,8 @@ public struct ShapeMeta
 	public uint32 generation;
 	public bool active;
 	public bool isSensor;
+	public CombineRule frictionCombine;
+	public CombineRule restitutionCombine;
 
 	// Mass per unit area. A body in Density mass mode derives its total mass from
 	// the sum of area * density; an explicit-mass body uses density only to weigh
@@ -297,6 +299,77 @@ public class ShapeStorage
 			return false;
 
 		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	// Live material/filter setters. Each validates, returns false for a stale
+	// handle or invalid value, and reports through `changed` whether anything
+	// actually differed (callers wake the body only on a real change).
+	public bool SetFriction(ShapeId id, float value, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || !(value >= 0.0f && value < float.MaxValue))
+			return false;
+		changed = metas[metaIndex].friction != value;
+		metas[metaIndex].friction = value;
+		return true;
+	}
+
+	public bool SetRestitution(ShapeId id, float value, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || !(value >= 0.0f && value < float.MaxValue))
+			return false;
+		changed = metas[metaIndex].restitution != value;
+		metas[metaIndex].restitution = value;
+		return true;
+	}
+
+	public bool SetFilter(ShapeId id, CollisionFilter filter, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		CollisionFilter normalized = filter.Normalized;
+		var old = ref metas[metaIndex].filter;
+		changed = old.categoryBits != normalized.categoryBits || old.maskBits != normalized.maskBits || old.groupIndex != normalized.groupIndex;
+		old = normalized;
+		return true;
+	}
+
+	public bool SetSensor(ShapeId id, bool isSensor, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		changed = metas[metaIndex].isSensor != isSensor;
+		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	public bool SetFrictionCombine(ShapeId id, CombineRule rule, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || (uint8)rule > (uint8)CombineRule.Maximum)
+			return false;
+		changed = metas[metaIndex].frictionCombine != rule;
+		metas[metaIndex].frictionCombine = rule;
+		return true;
+	}
+
+	public bool SetRestitutionCombine(ShapeId id, CombineRule rule, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || (uint8)rule > (uint8)CombineRule.Maximum)
+			return false;
+		changed = metas[metaIndex].restitutionCombine != rule;
+		metas[metaIndex].restitutionCombine = rule;
 		return true;
 	}
 
@@ -676,6 +749,8 @@ public class ShapeStorage
 		meta.poolIndex = -1;
 		meta.active = true;
 		meta.isSensor = false;
+		meta.frictionCombine = .Average;
+		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
 		meta.generation++;
 		if (meta.generation == 0)

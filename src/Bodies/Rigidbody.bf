@@ -517,6 +517,33 @@ public struct Rigidbody
 		return world != null && world.SetShapeSensor(shapeId, isSensor);
 	}
 
+	public bool SetShapeFriction(ShapeId shapeId, float value) => world != null && world.SetShapeFriction(shapeId, value);
+
+	// Sets every collider of this body.
+	public bool SetFriction(float value) => world != null && world.SetBodyFriction(id, value);
+
+	public bool SetShapeRestitution(ShapeId shapeId, float value) => world != null && world.SetShapeRestitution(shapeId, value);
+
+	// Sets every collider of this body.
+	public bool SetRestitution(float value) => world != null && world.SetBodyRestitution(id, value);
+
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter) => world != null && world.SetShapeCollisionFilter(shapeId, filter);
+
+	// Sets every collider of this body.
+	public bool SetCollisionFilter(CollisionFilter filter) => world != null && world.SetBodyCollisionFilter(id, filter);
+
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule) => world != null && world.SetShapeFrictionCombine(shapeId, rule);
+
+	// Sets every collider of this body.
+	public bool SetFrictionCombine(CombineRule rule) => world != null && world.SetBodyFrictionCombine(id, rule);
+
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule) => world != null && world.SetShapeRestitutionCombine(shapeId, rule);
+
+	// Sets every collider of this body.
+	public bool SetRestitutionCombine(CombineRule rule) => world != null && world.SetBodyRestitutionCombine(id, rule);
+
+	public bool SetSensor(bool isSensor) => world != null && world.SetBodySensor(id, isSensor);
+
 	// Per-shape mass density. The change is queued and applied on the next step,
 	// where the owning body's mass properties are recalculated.
 	public bool SetShapeDensity(ShapeId shapeId, float density)

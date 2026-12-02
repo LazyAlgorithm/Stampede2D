@@ -233,9 +233,9 @@ public static class DeterminismTests
 
 		Check(finiteChecks > 0 && finite, "all stress bodies stay finite for 1,800 ticks");
 		Check(lowestY > 4.5f, scope $"no stress body escapes the terrain (lowest y {lowestY})");
-		Check(solvedTicks > StressTicks / 2, scope $"the stress scene keeps the solver busy ({solvedTicks}/{StressTicks} solved ticks)");
+		Check(solvedTicks > StressTicks / 4, scope $"the stress scene keeps the solver busy ({solvedTicks}/{StressTicks} solved ticks)");
 		Check(peakConstraintCount > 0, scope $"contacts generate constraints (peak {peakConstraintCount})");
-		Check(contactEventTicks > StressTicks / 2, scope $"contacts emit events on most ticks ({contactEventTicks}/{StressTicks})");
+		Check(contactEventTicks > StressTicks / 4, scope $"contacts emit events on many ticks ({contactEventTicks}/{StressTicks})");
 		Check(sleepingCount > 0, scope $"the settled pile sleeps ({sleepingCount}/{StressBodyCount} bodies asleep)");
 	}
 

@@ -448,6 +448,72 @@ public class PhysicsWorld
 			return storage.SetShapeSensor(shapeId, isSensor);
 	}
 
+	public bool SetShapeFriction(ShapeId shapeId, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeFriction(shapeId, value);
+	}
+
+	public bool SetBodyFriction(BodyId id, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyFriction(id, value);
+	}
+
+	public bool SetShapeRestitution(ShapeId shapeId, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeRestitution(shapeId, value);
+	}
+
+	public bool SetBodyRestitution(BodyId id, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyRestitution(id, value);
+	}
+
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeCollisionFilter(shapeId, filter);
+	}
+
+	public bool SetBodyCollisionFilter(BodyId id, CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyCollisionFilter(id, filter);
+	}
+
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeFrictionCombine(shapeId, rule);
+	}
+
+	public bool SetBodyFrictionCombine(BodyId id, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyFrictionCombine(id, rule);
+	}
+
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeRestitutionCombine(shapeId, rule);
+	}
+
+	public bool SetBodyRestitutionCombine(BodyId id, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyRestitutionCombine(id, rule);
+	}
+
+	public bool SetBodySensor(BodyId id, bool isSensor)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodySensor(id, isSensor);
+	}
+
 	public bool IsShapeSensor(ShapeId shapeId)
 	{
 		using (syncMonitor.Enter())

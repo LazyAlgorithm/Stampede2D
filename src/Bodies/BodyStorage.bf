@@ -365,9 +365,77 @@ public class BodyStorage
 	}
 
 	// Sensor shapes generate overlap events but are skipped by the solver.
-	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor) => ApplyShapeSetting(shapeId, .Sensor, 0.0f, default, isSensor, .Average);
+	public bool SetShapeFriction(ShapeId shapeId, float value) => ApplyShapeSetting(shapeId, .Friction, value, default, false, .Average);
+	public bool SetShapeRestitution(ShapeId shapeId, float value) => ApplyShapeSetting(shapeId, .Restitution, value, default, false, .Average);
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter) => ApplyShapeSetting(shapeId, .Filter, 0.0f, filter, false, .Average);
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule) => ApplyShapeSetting(shapeId, .FrictionCombine, 0.0f, default, false, rule);
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule) => ApplyShapeSetting(shapeId, .RestitutionCombine, 0.0f, default, false, rule);
+
+	// Per-body variants set every collider of the body. All-or-nothing on validity
+	// (the value is checked on the first collider); a body with no colliders or a
+	// stale id returns false.
+	public bool SetBodyFriction(BodyId id, float value) => ApplyBodySetting(id, .Friction, value, default, false, .Average);
+	public bool SetBodyRestitution(BodyId id, float value) => ApplyBodySetting(id, .Restitution, value, default, false, .Average);
+	public bool SetBodyCollisionFilter(BodyId id, CollisionFilter filter) => ApplyBodySetting(id, .Filter, 0.0f, filter, false, .Average);
+	public bool SetBodySensor(BodyId id, bool isSensor) => ApplyBodySetting(id, .Sensor, 0.0f, default, isSensor, .Average);
+	public bool SetBodyFrictionCombine(BodyId id, CombineRule rule) => ApplyBodySetting(id, .FrictionCombine, 0.0f, default, false, rule);
+	public bool SetBodyRestitutionCombine(BodyId id, CombineRule rule) => ApplyBodySetting(id, .RestitutionCombine, 0.0f, default, false, rule);
+
+	private enum ShapeProp { Friction, Restitution, Filter, Sensor, FrictionCombine, RestitutionCombine }
+
+	// Pairs are rebuilt from storage every step, so a changed value only needs
+	// the owner awake; a same-value call touches nothing (sleep state, timers).
+	private bool ApplyShapeSetting(ShapeId shapeId, ShapeProp prop, float f, CollisionFilter filter, bool flag, CombineRule rule)
 	{
-		return shapes.SetSensor(shapeId, isSensor);
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+
+		bool changed;
+		bool ok;
+		switch (prop)
+		{
+		case .Friction: ok = shapes.SetFriction(shapeId, f, out changed);
+		case .Restitution: ok = shapes.SetRestitution(shapeId, f, out changed);
+		case .Filter: ok = shapes.SetFilter(shapeId, filter, out changed);
+		case .Sensor: ok = shapes.SetSensor(shapeId, flag, out changed);
+		case .FrictionCombine: ok = shapes.SetFrictionCombine(shapeId, rule, out changed);
+		case .RestitutionCombine: ok = shapes.SetRestitutionCombine(shapeId, rule, out changed);
+		}
+		if (ok && changed && bodyIndex >= 0 && bodyIndex < active.Count && active[bodyIndex])
+			WakeBody(bodyIndex);
+		return ok;
+	}
+
+	private bool ApplyBodySetting(BodyId id, ShapeProp prop, float f, CollisionFilter filter, bool flag, CombineRule rule)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+
+		bool any = false;
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+		{
+			ShapeId shapeId = .((uint32)shapeIndex, shapes.metas[shapeIndex].generation);
+			if (!ApplyShapeSetting(shapeId, prop, f, filter, flag, rule))
+				return false;
+			any = true;
+		}
+		return any;
+	}
+
+	public CombineRule GetFrictionCombine(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		return shapeIndex >= 0 ? shapes.metas[shapeIndex].frictionCombine : .Average;
+	}
+
+	public CombineRule GetRestitutionCombine(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		return shapeIndex >= 0 ? shapes.metas[shapeIndex].restitutionCombine : .Average;
 	}
 
 	public bool IsShapeSensor(ShapeId shapeId)

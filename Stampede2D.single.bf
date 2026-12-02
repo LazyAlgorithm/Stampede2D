@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (51 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (52 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -464,9 +464,77 @@ public class BodyStorage
 	}
 
 	// Sensor shapes generate overlap events but are skipped by the solver.
-	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor) => ApplyShapeSetting(shapeId, .Sensor, 0.0f, default, isSensor, .Average);
+	public bool SetShapeFriction(ShapeId shapeId, float value) => ApplyShapeSetting(shapeId, .Friction, value, default, false, .Average);
+	public bool SetShapeRestitution(ShapeId shapeId, float value) => ApplyShapeSetting(shapeId, .Restitution, value, default, false, .Average);
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter) => ApplyShapeSetting(shapeId, .Filter, 0.0f, filter, false, .Average);
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule) => ApplyShapeSetting(shapeId, .FrictionCombine, 0.0f, default, false, rule);
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule) => ApplyShapeSetting(shapeId, .RestitutionCombine, 0.0f, default, false, rule);
+
+	// Per-body variants set every collider of the body. All-or-nothing on validity
+	// (the value is checked on the first collider); a body with no colliders or a
+	// stale id returns false.
+	public bool SetBodyFriction(BodyId id, float value) => ApplyBodySetting(id, .Friction, value, default, false, .Average);
+	public bool SetBodyRestitution(BodyId id, float value) => ApplyBodySetting(id, .Restitution, value, default, false, .Average);
+	public bool SetBodyCollisionFilter(BodyId id, CollisionFilter filter) => ApplyBodySetting(id, .Filter, 0.0f, filter, false, .Average);
+	public bool SetBodySensor(BodyId id, bool isSensor) => ApplyBodySetting(id, .Sensor, 0.0f, default, isSensor, .Average);
+	public bool SetBodyFrictionCombine(BodyId id, CombineRule rule) => ApplyBodySetting(id, .FrictionCombine, 0.0f, default, false, rule);
+	public bool SetBodyRestitutionCombine(BodyId id, CombineRule rule) => ApplyBodySetting(id, .RestitutionCombine, 0.0f, default, false, rule);
+
+	private enum ShapeProp { Friction, Restitution, Filter, Sensor, FrictionCombine, RestitutionCombine }
+
+	// Pairs are rebuilt from storage every step, so a changed value only needs
+	// the owner awake; a same-value call touches nothing (sleep state, timers).
+	private bool ApplyShapeSetting(ShapeId shapeId, ShapeProp prop, float f, CollisionFilter filter, bool flag, CombineRule rule)
 	{
-		return shapes.SetSensor(shapeId, isSensor);
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+
+		bool changed;
+		bool ok;
+		switch (prop)
+		{
+		case .Friction: ok = shapes.SetFriction(shapeId, f, out changed);
+		case .Restitution: ok = shapes.SetRestitution(shapeId, f, out changed);
+		case .Filter: ok = shapes.SetFilter(shapeId, filter, out changed);
+		case .Sensor: ok = shapes.SetSensor(shapeId, flag, out changed);
+		case .FrictionCombine: ok = shapes.SetFrictionCombine(shapeId, rule, out changed);
+		case .RestitutionCombine: ok = shapes.SetRestitutionCombine(shapeId, rule, out changed);
+		}
+		if (ok && changed && bodyIndex >= 0 && bodyIndex < active.Count && active[bodyIndex])
+			WakeBody(bodyIndex);
+		return ok;
+	}
+
+	private bool ApplyBodySetting(BodyId id, ShapeProp prop, float f, CollisionFilter filter, bool flag, CombineRule rule)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+
+		bool any = false;
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+		{
+			ShapeId shapeId = .((uint32)shapeIndex, shapes.metas[shapeIndex].generation);
+			if (!ApplyShapeSetting(shapeId, prop, f, filter, flag, rule))
+				return false;
+			any = true;
+		}
+		return any;
+	}
+
+	public CombineRule GetFrictionCombine(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		return shapeIndex >= 0 ? shapes.metas[shapeIndex].frictionCombine : .Average;
+	}
+
+	public CombineRule GetRestitutionCombine(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		return shapeIndex >= 0 ? shapes.metas[shapeIndex].restitutionCombine : .Average;
 	}
 
 	public bool IsShapeSensor(ShapeId shapeId)
@@ -2673,6 +2741,33 @@ public struct Rigidbody
 		return world != null && world.SetShapeSensor(shapeId, isSensor);
 	}
 
+	public bool SetShapeFriction(ShapeId shapeId, float value) => world != null && world.SetShapeFriction(shapeId, value);
+
+	// Sets every collider of this body.
+	public bool SetFriction(float value) => world != null && world.SetBodyFriction(id, value);
+
+	public bool SetShapeRestitution(ShapeId shapeId, float value) => world != null && world.SetShapeRestitution(shapeId, value);
+
+	// Sets every collider of this body.
+	public bool SetRestitution(float value) => world != null && world.SetBodyRestitution(id, value);
+
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter) => world != null && world.SetShapeCollisionFilter(shapeId, filter);
+
+	// Sets every collider of this body.
+	public bool SetCollisionFilter(CollisionFilter filter) => world != null && world.SetBodyCollisionFilter(id, filter);
+
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule) => world != null && world.SetShapeFrictionCombine(shapeId, rule);
+
+	// Sets every collider of this body.
+	public bool SetFrictionCombine(CombineRule rule) => world != null && world.SetBodyFrictionCombine(id, rule);
+
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule) => world != null && world.SetShapeRestitutionCombine(shapeId, rule);
+
+	// Sets every collider of this body.
+	public bool SetRestitutionCombine(CombineRule rule) => world != null && world.SetBodyRestitutionCombine(id, rule);
+
+	public bool SetSensor(bool isSensor) => world != null && world.SetBodySensor(id, isSensor);
+
 	// Per-shape mass density. The change is queued and applied on the next step,
 	// where the owning body's mass properties are recalculated.
 	public bool SetShapeDensity(ShapeId shapeId, float density)
@@ -3270,6 +3365,38 @@ public struct CollisionFilter
 
 
 // ---------------------------------------------------------------------------
+// src/Colliders/CombineRule.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// How two colliders' friction (or restitution) merge into one pair value. When
+// the two sides disagree the higher-priority rule wins: Maximum > Multiply >
+// Minimum > Average (the enum order below is the priority order).
+public enum CombineRule : uint8
+{
+	Average,
+	Minimum,
+	Multiply,
+	Maximum
+}
+
+public static class CombineRules
+{
+	public static float Combine(float a, CombineRule ruleA, float b, CombineRule ruleB)
+	{
+		CombineRule rule = (uint8)ruleA >= (uint8)ruleB ? ruleA : ruleB;
+		switch (rule)
+		{
+		case .Minimum: return a < b ? a : b;
+		case .Multiply: return a * b;
+		case .Maximum: return a > b ? a : b;
+		default: return (a + b) * 0.5f;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Colliders/PolygonShape.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Colliders;
@@ -3582,6 +3709,8 @@ public struct ShapeMeta
 	public uint32 generation;
 	public bool active;
 	public bool isSensor;
+	public CombineRule frictionCombine;
+	public CombineRule restitutionCombine;
 
 	// Mass per unit area. A body in Density mass mode derives its total mass from
 	// the sum of area * density; an explicit-mass body uses density only to weigh
@@ -3859,6 +3988,77 @@ public class ShapeStorage
 			return false;
 
 		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	// Live material/filter setters. Each validates, returns false for a stale
+	// handle or invalid value, and reports through `changed` whether anything
+	// actually differed (callers wake the body only on a real change).
+	public bool SetFriction(ShapeId id, float value, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || !(value >= 0.0f && value < float.MaxValue))
+			return false;
+		changed = metas[metaIndex].friction != value;
+		metas[metaIndex].friction = value;
+		return true;
+	}
+
+	public bool SetRestitution(ShapeId id, float value, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || !(value >= 0.0f && value < float.MaxValue))
+			return false;
+		changed = metas[metaIndex].restitution != value;
+		metas[metaIndex].restitution = value;
+		return true;
+	}
+
+	public bool SetFilter(ShapeId id, CollisionFilter filter, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		CollisionFilter normalized = filter.Normalized;
+		var old = ref metas[metaIndex].filter;
+		changed = old.categoryBits != normalized.categoryBits || old.maskBits != normalized.maskBits || old.groupIndex != normalized.groupIndex;
+		old = normalized;
+		return true;
+	}
+
+	public bool SetSensor(ShapeId id, bool isSensor, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		changed = metas[metaIndex].isSensor != isSensor;
+		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	public bool SetFrictionCombine(ShapeId id, CombineRule rule, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || (uint8)rule > (uint8)CombineRule.Maximum)
+			return false;
+		changed = metas[metaIndex].frictionCombine != rule;
+		metas[metaIndex].frictionCombine = rule;
+		return true;
+	}
+
+	public bool SetRestitutionCombine(ShapeId id, CombineRule rule, out bool changed)
+	{
+		changed = false;
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex) || (uint8)rule > (uint8)CombineRule.Maximum)
+			return false;
+		changed = metas[metaIndex].restitutionCombine != rule;
+		metas[metaIndex].restitutionCombine = rule;
 		return true;
 	}
 
@@ -4238,6 +4438,8 @@ public class ShapeStorage
 		meta.poolIndex = -1;
 		meta.active = true;
 		meta.isSensor = false;
+		meta.frictionCombine = .Average;
+		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
 		meta.generation++;
 		if (meta.generation == 0)
@@ -8043,8 +8245,8 @@ public class ImpulseSolver
 		Vector2D normal = manifold.normal;
 		Vector2D tangent = normal.Perp;
 
-		float friction = Math.Sqrt(storage.GetFriction(indexA) * storage.GetFriction(indexB));
-		float restitution = Math.Min(storage.GetRestitution(indexA), storage.GetRestitution(indexB));
+		float friction = CombineRules.Combine(storage.GetFriction(indexA), storage.GetFrictionCombine(indexA), storage.GetFriction(indexB), storage.GetFrictionCombine(indexB));
+		float restitution = CombineRules.Combine(storage.GetRestitution(indexA), storage.GetRestitutionCombine(indexA), storage.GetRestitution(indexB), storage.GetRestitutionCombine(indexB));
 
 		// Rolling resistance follows the dynamic body's angular drag, so setting
 		// that drag to zero leaves the body free to spin. It applies where a round
@@ -17724,6 +17926,72 @@ public class PhysicsWorld
 			return storage.SetShapeSensor(shapeId, isSensor);
 	}
 
+	public bool SetShapeFriction(ShapeId shapeId, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeFriction(shapeId, value);
+	}
+
+	public bool SetBodyFriction(BodyId id, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyFriction(id, value);
+	}
+
+	public bool SetShapeRestitution(ShapeId shapeId, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeRestitution(shapeId, value);
+	}
+
+	public bool SetBodyRestitution(BodyId id, float value)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyRestitution(id, value);
+	}
+
+	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeCollisionFilter(shapeId, filter);
+	}
+
+	public bool SetBodyCollisionFilter(BodyId id, CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyCollisionFilter(id, filter);
+	}
+
+	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeFrictionCombine(shapeId, rule);
+	}
+
+	public bool SetBodyFrictionCombine(BodyId id, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyFrictionCombine(id, rule);
+	}
+
+	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeRestitutionCombine(shapeId, rule);
+	}
+
+	public bool SetBodyRestitutionCombine(BodyId id, CombineRule rule)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodyRestitutionCombine(id, rule);
+	}
+
+	public bool SetBodySensor(BodyId id, bool isSensor)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetBodySensor(id, isSensor);
+	}
+
 	public bool IsShapeSensor(ShapeId shapeId)
 	{
 		using (syncMonitor.Enter())
@@ -20453,7 +20721,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 14;
+	public const uint32 FormatVersion = 15;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -20592,6 +20860,8 @@ public static class PhysicsSnapshot
 			writer.WriteBool(meta.isSensor);
 			writer.WriteI32(meta.colliderIndex);
 			writer.WriteFloat(meta.localRotation);
+			writer.WriteI32((int32)meta.frictionCombine);
+			writer.WriteI32((int32)meta.restitutionCombine);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -21247,6 +21517,8 @@ public static class PhysicsSnapshot
 			bool isSensor;
 			int colliderIndex;
 			float localRotation;
+			int frictionCombine;
+			int restitutionCombine;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -21278,8 +21550,16 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out localRotation))
 				return false;
+			if (!reader.ReadI32(out frictionCombine))
+				return false;
+			if (!reader.ReadI32(out restitutionCombine))
+				return false;
+			if (frictionCombine < 0 || frictionCombine > 3 || restitutionCombine < 0 || restitutionCombine > 3)
+				return false;
 
 			var meta = ref shapes.metas[i];
+			meta.frictionCombine = (CombineRule)frictionCombine;
+			meta.restitutionCombine = (CombineRule)restitutionCombine;
 			meta.colliderIndex = colliderIndex;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
@@ -23039,6 +23319,12 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.isSensor ? (uint8)1 : (uint8)0);
+			// Hashed only when non-default so worlds that never set a rule keep their hash.
+			if (meta.frictionCombine != .Average || meta.restitutionCombine != .Average)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.frictionCombine);
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.restitutionCombine);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);

@@ -537,6 +537,12 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.isSensor ? (uint8)1 : (uint8)0);
+			// Hashed only when non-default so worlds that never set a rule keep their hash.
+			if (meta.frictionCombine != .Average || meta.restitutionCombine != .Average)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.frictionCombine);
+				hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.restitutionCombine);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);
