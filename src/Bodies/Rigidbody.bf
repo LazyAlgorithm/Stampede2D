@@ -101,6 +101,27 @@ public struct Rigidbody
 		}
 	}
 
+	// True while the body derives its total mass from the attached shapes'
+	// area * density. Assigning mass (the property above) switches it off.
+	public bool usesDensityMass
+	{
+		get
+		{
+			MassMode mode;
+			if (world != null && world.TryGetMassMode(id, out mode))
+				return mode == .Density;
+			return false;
+		}
+	}
+
+	// Switches the body to density-derived mass and recalculates its mass,
+	// center of mass and inertia from the attached shapes.
+	public void SetMassFromDensity()
+	{
+		if (world != null)
+			world.SetMassFromDensity(id);
+	}
+
 	// Compound rotational inertia about the body origin.
 	public float inertia
 	{
@@ -138,6 +159,20 @@ public struct Rigidbody
 		{
 			if (world != null)
 				world.SetGravityScale(id, value);
+		}
+	}
+
+	// Alias for gravityScale: this body's multiplier on the world gravity vector.
+	// Zero makes the body weightless; negative values flip it.
+	public float gravityMultiplier
+	{
+		get
+		{
+			return gravityScale;
+		}
+		set
+		{
+			gravityScale = value;
 		}
 	}
 
@@ -202,57 +237,57 @@ public struct Rigidbody
 		return .(.Zero, .Zero);
 	}
 
-	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero)
+	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		if (world != null)
-			world.SetCircleShape(id, radius, restitution, friction, offset);
+			world.SetCircleShape(id, radius, restitution, friction, offset, density);
 	}
 
-	public void SetBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
+	public void SetBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		if (world != null)
-			world.SetBoxShape(id, width, height, restitution, friction, offset);
+			world.SetBoxShape(id, width, height, restitution, friction, offset, density);
 	}
 
-	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddCircleShape(id, radius, restitution, friction, offset, filter);
+			return world.AddCircleShape(id, radius, restitution, friction, offset, filter, density);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter);
+			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter, density);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddCapsuleShape(id, halfLength, radius, restitution, friction, offset, filter);
+			return world.AddCapsuleShape(id, halfLength, radius, restitution, friction, offset, filter, density);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddPolygonShape(id, vertices, restitution, friction, filter);
+			return world.AddPolygonShape(id, vertices, restitution, friction, filter, density);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter);
+			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density);
 		return ShapeId.Invalid;
 	}
 
-	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		if (world != null)
-			return world.AddChainShape(id, vertices, loop, restitution, friction, filter);
+			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
 		return ShapeId.Invalid;
 	}
 
@@ -452,6 +487,22 @@ public struct Rigidbody
 	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
 	{
 		return world != null && world.SetShapeSensor(shapeId, isSensor);
+	}
+
+	// Per-shape mass density. The change is queued and applied on the next step,
+	// where the owning body's mass properties are recalculated.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		return world != null && world.SetShapeDensity(shapeId, density);
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		if (world != null)
+			return world.TryGetShapeDensity(shapeId, out density);
+
+		density = 1.0f;
+		return false;
 	}
 
 	public void ApplyForce(Vector2D force)

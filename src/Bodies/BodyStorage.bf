@@ -13,6 +13,26 @@ public enum BodyFlags : uint8
 	IsSleeping = 4
 }
 
+// How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
+// and shares it across shapes by area * density. Density derives the total mass
+// from the attached shapes (sum of area * density), Box2D-style; SetMass switches
+// the body back to Explicit so a hand-picked mass is never overwritten.
+public enum MassMode : uint8
+{
+	Explicit = 0,
+	Density = 1
+}
+
+// Motion model. Static/Dynamic mirror BodyFlags.IsStatic (kept as a compatibility
+// view); Kinematic bodies have infinite mass, ignore forces and contacts, and are
+// moved only by velocity or by a kinematic target.
+public enum BodyMotion : uint8
+{
+	Static = 0,
+	Kinematic = 1,
+	Dynamic = 2
+}
+
 public struct BodyTransform
 {
 	public Vector2D position;
@@ -53,6 +73,11 @@ public class BodyStorage
 	public List<float> sleepTimers = new .() ~ delete _;
 	public List<AABB> bodyAABBs = new .() ~ delete _;
 	public List<BodyFlags> flags = new .() ~ delete _;
+	public List<MassMode> massModes = new .() ~ delete _;
+	public List<BodyMotion> motions = new .() ~ delete _;
+	public List<bool> hasTargets = new .() ~ delete _;
+	public List<Vector2D> targetPositions = new .() ~ delete _;
+	public List<float> targetRotations = new .() ~ delete _;
 	public List<ColliderType> colliderTypes = new .() ~ delete _;
 	public List<uint32> generations = new .() ~ delete _;
 	public List<bool> active = new .() ~ delete _;
@@ -73,7 +98,7 @@ public class BodyStorage
 		this.shapes = shapes;
 	}
 
-	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation)
+	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation, bool computeMassFromDensity = false)
 	{
 		int index = AllocateSlot();
 
@@ -101,6 +126,11 @@ public class BodyStorage
 		flags[index] = isStatic ? BodyFlags.IsStatic : BodyFlags.None;
 		if (freezeRotation)
 			flags[index] = flags[index] | BodyFlags.FreezeRotation;
+		massModes[index] = computeMassFromDensity ? .Density : .Explicit;
+		motions[index] = isStatic ? .Static : .Dynamic;
+		hasTargets[index] = false;
+		targetPositions[index] = position;
+		targetRotations[index] = 0.0f;
 		colliderTypes[index] = .None;
 		firstJointIndices[index] = -1;
 		frontBuffer[index] = .(position, 0.0f);
@@ -127,65 +157,65 @@ public class BodyStorage
 	}
 
 	// Legacy single-shape API: replaces every shape on the body with one circle.
-	public void SetCircleShape(BodyId id, CircleShape shape)
+	public void SetCircleShape(BodyId id, CircleShape shape, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
 
 		shapes.RemoveShapesOfBody(index);
-		shapes.AddCircle(index, shape, CollisionFilter.Default);
+		shapes.AddCircle(index, shape, CollisionFilter.Default, density);
 		AfterShapesChanged(index);
 	}
 
 	// Legacy single-shape API: replaces every shape on the body with one box.
-	public void SetBoxShape(BodyId id, BoxShape shape)
+	public void SetBoxShape(BodyId id, BoxShape shape, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
 
 		shapes.RemoveShapesOfBody(index);
-		shapes.AddBox(index, shape, CollisionFilter.Default);
+		shapes.AddBox(index, shape, CollisionFilter.Default, density);
 		AfterShapesChanged(index);
 	}
 
-	public ShapeId AddCircleShape(BodyId id, CircleShape shape, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCircleShape(BodyId id, CircleShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddCircle(index, shape, filter);
-		AfterShapesChanged(index);
-		return shapeId;
-	}
-
-	public ShapeId AddBoxShape(BodyId id, BoxShape shape, CollisionFilter filter = CollisionFilter.Default)
-	{
-		int index;
-		if (!TryGetIndex(id, out index))
-			return ShapeId.Invalid;
-
-		ShapeId shapeId = shapes.AddBox(index, shape, filter);
+		ShapeId shapeId = shapes.AddCircle(index, shape, filter, density);
 		AfterShapesChanged(index);
 		return shapeId;
 	}
 
-	public ShapeId AddCapsuleShape(BodyId id, CapsuleShape shape, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddBoxShape(BodyId id, BoxShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddCapsule(index, shape, filter);
+		ShapeId shapeId = shapes.AddBox(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddCapsuleShape(BodyId id, CapsuleShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddCapsule(index, shape, filter, density);
 		AfterShapesChanged(index);
 		return shapeId;
 	}
 
 	// Validates the vertex list first; invalid polygons (too few/many vertices,
 	// non-convex, collinear, duplicated) leave the body untouched.
-	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
@@ -195,29 +225,29 @@ public class BodyStorage
 		if (!PolygonShape.TryCreate(vertices, out shape, restitution, friction))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddPolygon(index, shape, filter);
+		ShapeId shapeId = shapes.AddPolygon(index, shape, filter, density);
 		AfterShapesChanged(index);
 		return shapeId;
 	}
 
-	public ShapeId AddSegmentShape(BodyId id, SegmentShape shape, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddSegmentShape(BodyId id, SegmentShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddSegment(index, shape, filter);
+		ShapeId shapeId = shapes.AddSegment(index, shape, filter, density);
 		AfterShapesChanged(index);
 		return shapeId;
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		int index;
 		if (!TryGetIndex(id, out index))
 			return ShapeId.Invalid;
 
-		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter);
+		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density);
 		if (!shapeId.IsValid)
 			return ShapeId.Invalid;
 
@@ -367,6 +397,8 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Explicit mass assignment. This also leaves Density mode, so later shape
+	// edits keep the chosen mass instead of recomputing it from area * density.
 	public void SetMass(BodyId id, float mass)
 	{
 		int index;
@@ -374,8 +406,59 @@ public class BodyStorage
 			return;
 
 		masses[index] = mass;
+		massModes[index] = .Explicit;
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
+	}
+
+	// Switches the body to Density mode and recomputes its mass, centroid and
+	// inertia from the attached shapes' area * density.
+	public void SetMassFromDensity(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		massModes[index] = .Density;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public bool TryGetMassMode(BodyId id, out MassMode mode)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			mode = .Explicit;
+			return false;
+		}
+		mode = massModes[index];
+		return true;
+	}
+
+	// Per-shape density changes the body's mass properties in both modes: it
+	// re-weights an explicit mass, and re-derives a Density-mode mass.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+		if (bodyIndex < 0 || bodyIndex >= active.Count || !active[bodyIndex])
+			return false;
+
+		if (!shapes.SetDensity(shapeId, density))
+			return false;
+
+		RecalculateMassData(bodyIndex);
+		ResetSleepTimer(bodyIndex);
+		return true;
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		return shapes.TryGetDensity(shapeId, out density);
 	}
 
 	public void SetGravityScale(BodyId id, float gravityScale)
@@ -440,7 +523,7 @@ public class BodyStorage
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		forces[index] += force;
@@ -452,7 +535,7 @@ public class BodyStorage
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		torques[index] += torque;
@@ -464,7 +547,7 @@ public class BodyStorage
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		Vector2D lever = worldPoint - positions[index];
@@ -490,7 +573,7 @@ public class BodyStorage
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		velocities[index] += impulse * invMasses[index];
@@ -502,7 +585,7 @@ public class BodyStorage
 		int index;
 		if (!TryGetIndex(id, out index))
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		angularVelocities[index] += angularImpulse * invInertias[index];
@@ -545,7 +628,7 @@ public class BodyStorage
 	{
 		if (index < 0 || index >= generations.Count || !active[index])
 			return;
-		if (flags[index].HasFlag(.IsStatic))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
 		flags[index] = (BodyFlags)((uint8)flags[index] | (uint8)BodyFlags.IsSleeping);
@@ -595,7 +678,7 @@ public class BodyStorage
 	{
 		if (index < 0 || index >= generations.Count || !active[index])
 			return;
-		if (flags[index].HasFlag(.IsStatic) || flags[index].HasFlag(.IsSleeping))
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic || flags[index].HasFlag(.IsSleeping))
 			return;
 
 		float linearToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
@@ -627,7 +710,58 @@ public class BodyStorage
 		if (!TryGetIndex(id, out index))
 			return;
 
-		SetFlags(index, isStatic, flags[index].HasFlag(.FreezeRotation));
+		ApplyMotion(index, isStatic ? .Static : .Dynamic);
+	}
+
+	// Tallow-style transition: same type is a no-op; otherwise velocity, angular
+	// velocity, forces, torque and the target are cleared while pose, identity,
+	// shapes and joints are kept. Dynamic recomputes mass/inertia.
+	public bool SetMotion(BodyId id, BodyMotion motion)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		ApplyMotion(index, motion);
+		return true;
+	}
+
+	public bool TryGetMotion(BodyId id, out BodyMotion motion)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			motion = .Static;
+			return false;
+		}
+		motion = motions[index];
+		return true;
+	}
+
+	// Only kinematic bodies accept a target; it is consumed each step until reached.
+	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || motions[index] != .Kinematic)
+			return false;
+
+		hasTargets[index] = true;
+		targetPositions[index] = position;
+		targetRotations[index] = rotation;
+		return true;
+	}
+
+	private void ApplyMotion(int index, BodyMotion motion)
+	{
+		if (motions[index] == motion)
+			return;
+
+		motions[index] = motion;
+		SetFlags(index, motion == .Static, flags[index].HasFlag(.FreezeRotation));
+		velocities[index] = .Zero;
+		angularVelocities[index] = 0.0f;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		hasTargets[index] = false;
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
 	}
@@ -885,32 +1019,38 @@ public class BodyStorage
 		flags[index] = value;
 	}
 
-	// Compound mass properties. The body mass is distributed over the shapes by
-	// area, the body-local centroid is the mass-weighted average of the shape
-	// centroids, and inertia is taken about the body origin with the parallel
-	// axis theorem: I = sum(I_cm + m * |d|^2).
+	// Compound mass properties. In Density mode the total mass is the sum of each
+	// shape's area * density; in Explicit mode it is the mass passed to Create or
+	// SetMass. Either way every shape receives a share proportional to
+	// area * density, the body-local centroid is the mass-weighted average of the
+	// shape centroids, and inertia is taken about the body origin with the
+	// parallel axis theorem: I = sum(I_cm + m * |d|^2).
 	public void RecalculateMassData(int index)
 	{
 		bool isStatic = flags[index].HasFlag(.IsStatic);
 		bool freezeRotation = flags[index].HasFlag(.FreezeRotation);
-		float mass = masses[index];
+		bool densityMode = massModes[index] == .Density;
 
 		int firstShapeIndex = shapes.GetFirstShapeIndex(index);
-		float totalArea = 0.0f;
+		float totalWeight = 0.0f;
 		for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
-			totalArea += shapes.GetShapeArea(shapeIndex);
+			totalWeight += shapes.GetShapeMassWeight(shapeIndex);
+
+		float mass = densityMode ? totalWeight : masses[index];
+		if (densityMode)
+			masses[index] = mass;
 
 		float inertia = 0.0f;
 		Vector2D centerOfMass = .Zero;
 
-		if (mass > 0.0f && totalArea > 0.0f)
+		if (mass > 0.0f && totalWeight > 0.0f)
 		{
 			float weightedX = 0.0f;
 			float weightedY = 0.0f;
 
 			for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
 			{
-				float shapeMass = mass * shapes.GetShapeArea(shapeIndex) / totalArea;
+				float shapeMass = mass * shapes.GetShapeMassWeight(shapeIndex) / totalWeight;
 				Vector2D centroid = shapes.GetShapeCentroid(shapeIndex);
 
 				weightedX += centroid.x * shapeMass;
@@ -924,7 +1064,7 @@ public class BodyStorage
 		inertias[index] = inertia;
 		centersOfMass[index] = centerOfMass;
 
-		if (isStatic || mass <= 0.0f)
+		if (isStatic || motions[index] == .Kinematic || mass <= 0.0f)
 		{
 			invMasses[index] = 0.0f;
 			invInertias[index] = 0.0f;
@@ -974,6 +1114,11 @@ public class BodyStorage
 		sleepTimers.Resize(count);
 		bodyAABBs.Resize(count);
 		flags.Resize(count);
+		massModes.Resize(count);
+		motions.Resize(count);
+		hasTargets.Resize(count);
+		targetPositions.Resize(count);
+		targetRotations.Resize(count);
 		colliderTypes.Resize(count);
 		generations.Resize(count);
 		active.Resize(count);
@@ -1021,6 +1166,11 @@ public class BodyStorage
 			sleepTimers.Add(0.0f);
 			bodyAABBs.Add(.(.Zero, .Zero));
 			flags.Add(.None);
+			massModes.Add(.Explicit);
+			motions.Add(.Dynamic);
+			hasTargets.Add(false);
+			targetPositions.Add(.Zero);
+			targetRotations.Add(0.0f);
 			colliderTypes.Add(.None);
 			generations.Add(0);
 			active.Add(false);

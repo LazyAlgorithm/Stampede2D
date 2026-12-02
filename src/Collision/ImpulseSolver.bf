@@ -572,7 +572,7 @@ public class ImpulseSolver
 		if (!storage.TryGetIndex(bodyId, out index))
 			return;
 
-		if (storage.flags[index].HasFlag(.IsStatic))
+		if (storage.flags[index].HasFlag(.IsStatic) || storage.motions[index] == .Kinematic)
 			return;
 
 		if (storage.colliderTypes[index] == .None)

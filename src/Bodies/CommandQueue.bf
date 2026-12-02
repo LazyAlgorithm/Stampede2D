@@ -59,7 +59,11 @@ public enum PhysicsCommandType : uint8
 	CreateGearJoint,
 	CreateGrooveJoint,
 	CreateRatchetJoint,
-	CreateGenericJoint
+	CreateGenericJoint,
+	SetMassFromDensity,
+	SetShapeDensity,
+	SetMotion,
+	SetKinematicTarget
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -169,6 +173,27 @@ public struct PhysicsCommand
 		return command;
 	}
 
+	public static PhysicsCommand SetMassFromDensity(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMassFromDensity;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetShapeDensity(ShapeId shape, float density, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetShapeDensity;
+		command.shape = shape;
+		command.scalar = density;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
 	public static PhysicsCommand SetGravityScale(BodyId body, float gravityScale, uint64 targetTick = 0, uint32 sequenceId = 0)
 	{
 		PhysicsCommand command = .();
@@ -186,6 +211,29 @@ public struct PhysicsCommand
 		command.type = .SetStatic;
 		command.body = body;
 		command.boolValue = isStatic;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetMotion(BodyId body, BodyMotion motion, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMotion;
+		command.body = body;
+		command.scalar = (float)(int)motion;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetKinematicTarget;
+		command.body = body;
+		command.vector = position;
+		command.scalar = rotation;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;

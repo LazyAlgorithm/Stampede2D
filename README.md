@@ -8,7 +8,7 @@ has no rendering or platform dependencies, so the same world can drive a game cl
 server, a lockstep netcode session or a test harness. The included `Example` project uses
 [raylib-beef](https://github.com/Starpelly/raylib-beef) for the interactive demo.
 
-> **Status: pre-1.0.** The API is used by the demo and the 19 test suites in this repository,
+> **Status: pre-1.0.** The API is used by the demo and the 21 test suites in this repository,
 > but it may still change between releases.
 
 ---
@@ -27,6 +27,8 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
   bodies** made from any mix of them.
 - **Contact pipeline** — sweep-and-prune broadphase, manifold caching, warm starting, NGS position
   correction, sensor shapes, contact events and collision layers/groups.
+- **Mass properties** — explicit body mass or per-collider density (area × density), compound
+  center of mass with parallel-axis inertia, and per-body gravity multipliers.
 - **Sleeping** — union-find sleep islands with wake-on-touch, so settled piles stay asleep and a
   single moving body does not keep waking its neighbours.
 - **16 joint types** — distance/rope/spring, revolute, prismatic, wheel, weld, friction, motor,
@@ -97,7 +99,7 @@ Or launch the compiled binary directly (path depends on platform and config):
 
 ### 4. Run the tests
 
-The example executable contains 19 headless test suites:
+The example executable contains 21 headless test suites:
 
 ```sh
 BeefBuild -config=Release -run -args --test-all
@@ -106,7 +108,8 @@ BeefBuild -config=Release -run -args --test-all
 ```
 
 Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
-`--test-mt-parity`, `--test-joint-stress` or `--test-sleep-pile`. Run the binary with no arguments
+`--test-mt-parity`, `--test-joint-stress`, `--test-density`, `--test-world-settings` or
+`--test-sleep-pile`. Run the binary with no arguments
 to start the interactive demo.
 
 ### Demo controls
@@ -144,6 +147,30 @@ using Stampede2D;
 using Stampede2D.Bodies;
 ```
 
+### Single-file distribution
+
+Beef consumes libraries as source, not as binary reference assemblies. If you want one file to drop
+into another project, use the generated amalgamation:
+
+```sh
+python3 tools/amalgamate.py
+```
+
+Copy `Stampede2D.single.bf` into your project's `src/` folder. It contains the whole library with
+the `using` directives hoisted to the top, so the same `using Stampede2D;` imports work. The file is
+generated from `src/`; run `python3 tools/amalgamate.py --check` after changing the library to
+verify it is current. Do not use the single file and the `BeefSpace.toml` project reference at the
+same time — the library would be compiled twice.
+
+### Binary libraries
+
+Beef does not link against prebuilt Beef libraries the way .NET links against DLLs: library
+projects are compiled together with their consumers, and there is no header or reference-assembly
+artefact for a prebuilt Beef binary. The public API is also Beef-native (`Span<T>`, `List<T>`,
+generics), so a C host would additionally need an opaque-handle C ABI wrapper. A shared library is
+possible in principle with a `BeefLib_Dynamic` target and `[Export]` functions, but it is not
+packaged here; use the source reference or the single file above.
+
 ## Quick start: a headless world
 
 ```beef
@@ -179,8 +206,9 @@ class Program
 ```
 
 `Step(dt)` advances the world exactly once with the delta you pass, which is what a lockstep or
-rollback client should use. For interactive apps, `world.Simulate()` starts a fixed 60 Hz loop on a
-background thread; call `world.Stop()` before disposing the world.
+rollback client should use. For interactive apps, `world.Simulate()` starts a fixed loop on a
+background thread using `world.fixedDeltaTime` (60 Hz by default); call `world.Stop()` before
+disposing the world.
 
 Positions and rotations are interpolated between the last two physics ticks for smooth rendering:
 
@@ -196,6 +224,46 @@ if (ball.TryGetRenderTransform(alpha, out position, out rotation))
 ```
 
 Beef requires `out` variables to be declared before the call, as shown above.
+
+## Mass, density and gravity
+
+A body's mass can be authored explicitly or derived from its colliders.
+
+```beef
+// Explicit mass: shared across the body's shapes by area * density.
+Rigidbody crate = world.AddBody(.(0.0f, 4.0f), mass: 8.0f);
+crate.AddBoxShape(1.0f, 1.0f);                  // density defaults to 1.0
+
+// Density-derived mass: total mass = sum(shape area * density).
+Rigidbody ball = world.AddBody(.(2.0f, 4.0f), computeMassFromDensity: true);
+ShapeId shell = ball.AddCircleShape(0.5f, density: 2.5f);
+Console.WriteLine(ball.mass);                   // pi * 0.5^2 * 2.5
+
+world.SetShapeDensity(shell, 4.0f);              // queued; applied on the next step
+ball.mass = 3.0f;                                // explicit; leaves density mode
+ball.SetMassFromDensity();                       // re-derive from the shapes
+```
+
+Density weights the compound distribution even in explicit mode: each shape receives
+`mass * area * density / sum(area * density)`, so a dense small piece pulls the center of mass
+toward itself instead of being averaged by area alone. Density zero makes a shape massless; segment
+and chain shapes have zero area, so give those bodies an explicit mass. `Rigidbody.usesDensityMass`
+reports the current mode.
+
+Gravity is per world, and every body has a multiplier on it:
+
+```beef
+world.gravity = .(0.0f, -9.81f);    // any direction; this is the default
+body.gravityMultiplier = 0.25f;     // alias of gravityScale; 0 = weightless, negative flips
+```
+
+The fixed timestep is per world as well:
+
+```beef
+world.fixedDeltaTime = 1.0f / 120.0f;  // or: world.tickRate = 120.0f
+world.Step();                           // uses the world timestep
+world.Step(1.0f / 60.0f);               // explicit delta still works
+```
 
 ## Joints
 
@@ -399,7 +467,9 @@ src/                 Core library (no external dependencies)
   Ropes/             Rope builder
   Serialization/     Snapshot format and state hasher
   Threading/         JobSystem
-Example/src/         raylib demo, visualizers and 19 headless test suites
+Example/src/         raylib demo, visualizers and 21 headless test suites
+tools/amalgamate.py  Generates the single-file distribution
+Stampede2D.single.bf Whole library as one drop-in file (generated)
 ```
 
 ## Status and limitations

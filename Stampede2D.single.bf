@@ -1,0 +1,22273 @@
+// Stampede2D - single-file amalgamation.
+// Generated from src/ (48 files) by tools/amalgamate.py. Do not edit.
+// Copy this file into another Beef project's src/ folder to use Stampede2D.
+
+using System;
+using System.Collections;
+using Stampede2D.Colliders;
+using Stampede2D.Globals;
+using Stampede2D.Joints;
+using Stampede2D.Bodies;
+using Stampede2D.Collision;
+using System.Diagnostics;
+using System.Threading;
+using Stampede2D.Serialization;
+using Stampede2D.Threading;
+
+// ---------------------------------------------------------------------------
+// src/Bodies/BodyId.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Bodies;
+
+// Lightweight handle into the SoA body storage. The generation invalidates
+// handles to slots that have since been destroyed and reused.
+public struct BodyId
+{
+	public uint32 index;
+	public uint32 generation;
+
+	public this(uint32 index, uint32 generation)
+	{
+		this.index = index;
+		this.generation = generation;
+	}
+
+	public bool IsValid => generation != 0 && index != uint32.MaxValue;
+
+	public static BodyId Invalid => .(uint32.MaxValue, 0);
+
+	public bool Equals(BodyId other)
+	{
+		return index == other.index && generation == other.generation;
+	}
+
+	public int GetHashCode()
+	{
+		uint64 hash = ((uint64)generation << 32) | (uint64)index;
+		return (int)(hash ^ (hash >> 32));
+	}
+
+	public static bool operator==(BodyId lhs, BodyId rhs)
+	{
+		return lhs.index == rhs.index && lhs.generation == rhs.generation;
+	}
+
+	public static bool operator!=(BodyId lhs, BodyId rhs)
+	{
+		return !(lhs == rhs);
+	}
+}
+
+// Lightweight handle into ShapeStorage. The index addresses the shared ShapeMeta
+// slot, while the generation invalidates handles whose shape has been removed,
+// including when that slot is later reused by an unrelated shape.
+public struct ShapeId
+{
+	public uint32 index;
+	public uint32 generation;
+
+	public this(uint32 index, uint32 generation)
+	{
+		this.index = index;
+		this.generation = generation;
+	}
+
+	public bool IsValid => generation != 0 && index != uint32.MaxValue;
+
+	public static ShapeId Invalid => .(uint32.MaxValue, 0);
+
+	public bool Equals(ShapeId other)
+	{
+		return index == other.index && generation == other.generation;
+	}
+
+	public int GetHashCode()
+	{
+		uint64 hash = ((uint64)generation << 32) | (uint64)index;
+		return (int)(hash ^ (hash >> 32));
+	}
+
+	public static bool operator==(ShapeId lhs, ShapeId rhs)
+	{
+		return lhs.index == rhs.index && lhs.generation == rhs.generation;
+	}
+
+	public static bool operator!=(ShapeId lhs, ShapeId rhs)
+	{
+		return !(lhs == rhs);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Bodies/BodyStorage.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Bodies;
+
+public enum BodyFlags : uint8
+{
+	None = 0,
+	IsStatic = 1,
+	FreezeRotation = 2,
+	IsSleeping = 4
+}
+
+// How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
+// and shares it across shapes by area * density. Density derives the total mass
+// from the attached shapes (sum of area * density), Box2D-style; SetMass switches
+// the body back to Explicit so a hand-picked mass is never overwritten.
+public enum MassMode : uint8
+{
+	Explicit = 0,
+	Density = 1
+}
+
+// Motion model. Static/Dynamic mirror BodyFlags.IsStatic (kept as a compatibility
+// view); Kinematic bodies have infinite mass, ignore forces and contacts, and are
+// moved only by velocity or by a kinematic target.
+public enum BodyMotion : uint8
+{
+	Static = 0,
+	Kinematic = 1,
+	Dynamic = 2
+}
+
+public struct BodyTransform
+{
+	public Vector2D position;
+	public float rotation;
+
+	public this(Vector2D position, float rotation)
+	{
+		this.position = position;
+		this.rotation = rotation;
+	}
+}
+
+// Structure of Arrays body storage. Slots are indexed by BodyId.index and reused
+// through a free list, so the simulation data stays contiguous and cache friendly.
+// Collider shapes live in ShapeStorage and are linked per body through an
+// intrusive shape list; this class owns the compound mass, damping, force and
+// AABB state derived from them.
+public class BodyStorage
+{
+	public ShapeStorage shapes;
+
+	public List<Vector2D> positions = new .() ~ delete _;
+	public List<Vector2D> prevPositions = new .() ~ delete _;
+	public List<Vector2D> velocities = new .() ~ delete _;
+	public List<float> rotations = new .() ~ delete _;
+	public List<float> prevRotations = new .() ~ delete _;
+	public List<float> angularVelocities = new .() ~ delete _;
+	public List<float> masses = new .() ~ delete _;
+	public List<float> invMasses = new .() ~ delete _;
+	public List<float> inertias = new .() ~ delete _;
+	public List<float> invInertias = new .() ~ delete _;
+	public List<Vector2D> centersOfMass = new .() ~ delete _;
+	public List<float> gravityScales = new .() ~ delete _;
+	public List<float> linearDampings = new .() ~ delete _;
+	public List<float> angularDampings = new .() ~ delete _;
+	public List<Vector2D> forces = new .() ~ delete _;
+	public List<float> torques = new .() ~ delete _;
+	public List<float> sleepTimers = new .() ~ delete _;
+	public List<AABB> bodyAABBs = new .() ~ delete _;
+	public List<BodyFlags> flags = new .() ~ delete _;
+	public List<MassMode> massModes = new .() ~ delete _;
+	public List<BodyMotion> motions = new .() ~ delete _;
+	public List<bool> hasTargets = new .() ~ delete _;
+	public List<Vector2D> targetPositions = new .() ~ delete _;
+	public List<float> targetRotations = new .() ~ delete _;
+	public List<ColliderType> colliderTypes = new .() ~ delete _;
+	public List<uint32> generations = new .() ~ delete _;
+	public List<bool> active = new .() ~ delete _;
+
+	// Head of the per-body intrusive joint list maintained by JointStorage
+	// (-1 when the body has no joints). JointStorage walks this list for
+	// collideConnected broadphase rejection and for sleep-island joint edges.
+	public List<int> firstJointIndices = new .() ~ delete _;
+
+	// Interpolation snapshots: backBuffer is the previous step, frontBuffer is the current step.
+	public List<BodyTransform> frontBuffer = new .() ~ delete _;
+	public List<BodyTransform> backBuffer = new .() ~ delete _;
+
+	public List<int> freeSlots = new .() ~ delete _;
+
+	public this(ShapeStorage shapes)
+	{
+		this.shapes = shapes;
+	}
+
+	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation, bool computeMassFromDensity = false)
+	{
+		int index = AllocateSlot();
+
+		shapes.RemoveShapesOfBody(index);
+
+		active[index] = true;
+		positions[index] = position;
+		prevPositions[index] = position;
+		velocities[index] = .Zero;
+		rotations[index] = 0.0f;
+		prevRotations[index] = 0.0f;
+		angularVelocities[index] = 0.0f;
+		masses[index] = mass;
+		invMasses[index] = 1.0f;
+		inertias[index] = 0.0f;
+		invInertias[index] = 0.0f;
+		centersOfMass[index] = .Zero;
+		gravityScales[index] = gravityScale;
+		linearDampings[index] = 0.0f;
+		angularDampings[index] = PhysicsSettings.DefaultAngularDamping;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		sleepTimers[index] = 0.0f;
+		bodyAABBs[index] = .(position, position);
+		flags[index] = isStatic ? BodyFlags.IsStatic : BodyFlags.None;
+		if (freezeRotation)
+			flags[index] = flags[index] | BodyFlags.FreezeRotation;
+		massModes[index] = computeMassFromDensity ? .Density : .Explicit;
+		motions[index] = isStatic ? .Static : .Dynamic;
+		hasTargets[index] = false;
+		targetPositions[index] = position;
+		targetRotations[index] = 0.0f;
+		colliderTypes[index] = .None;
+		firstJointIndices[index] = -1;
+		frontBuffer[index] = .(position, 0.0f);
+		backBuffer[index] = .(position, 0.0f);
+
+		RecalculateMassData(index);
+		return .((uint32)index, generations[index]);
+	}
+
+	public void Destroy(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		shapes.RemoveShapesOfBody(index);
+		colliderTypes[index] = .None;
+		firstJointIndices[index] = -1;
+		active[index] = false;
+		generations[index]++;
+		if (generations[index] == 0)
+			generations[index] = 1;
+		freeSlots.Add(index);
+	}
+
+	// Legacy single-shape API: replaces every shape on the body with one circle.
+	public void SetCircleShape(BodyId id, CircleShape shape, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		shapes.RemoveShapesOfBody(index);
+		shapes.AddCircle(index, shape, CollisionFilter.Default, density);
+		AfterShapesChanged(index);
+	}
+
+	// Legacy single-shape API: replaces every shape on the body with one box.
+	public void SetBoxShape(BodyId id, BoxShape shape, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		shapes.RemoveShapesOfBody(index);
+		shapes.AddBox(index, shape, CollisionFilter.Default, density);
+		AfterShapesChanged(index);
+	}
+
+	public ShapeId AddCircleShape(BodyId id, CircleShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddCircle(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddBoxShape(BodyId id, BoxShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddBox(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddCapsuleShape(BodyId id, CapsuleShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddCapsule(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	// Validates the vertex list first; invalid polygons (too few/many vertices,
+	// non-convex, collinear, duplicated) leave the body untouched.
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		PolygonShape shape;
+		if (!PolygonShape.TryCreate(vertices, out shape, restitution, friction))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddPolygon(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddSegmentShape(BodyId id, SegmentShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddSegment(index, shape, filter, density);
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		ShapeId shapeId = shapes.AddChain(index, vertices, loop, restitution, friction, filter, density);
+		if (!shapeId.IsValid)
+			return ShapeId.Invalid;
+
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public bool RemoveShape(ShapeId shapeId)
+	{
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+		if (bodyIndex < 0 || bodyIndex >= active.Count || !active[bodyIndex])
+			return false;
+
+		if (!shapes.RemoveShape(shapeId))
+			return false;
+
+		AfterShapesChanged(bodyIndex);
+		return true;
+	}
+
+	public bool RemoveShape(BodyId bodyId, ShapeId shapeId)
+	{
+		int bodyIndex;
+		if (!TryGetIndex(bodyId, out bodyIndex))
+			return false;
+
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+		if (shapes.metas[metaIndex].bodyIndex != bodyIndex)
+			return false;
+
+		return RemoveShape(shapeId);
+	}
+
+	public bool IsShapeValid(ShapeId shapeId)
+	{
+		return shapes.IsShapeValid(shapeId);
+	}
+
+	// Sensor shapes generate overlap events but are skipped by the solver.
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		return shapes.SetSensor(shapeId, isSensor);
+	}
+
+	public bool IsShapeSensor(ShapeId shapeId)
+	{
+		return shapes.IsSensor(shapeId);
+	}
+
+	public bool IsBodySensor(int index)
+	{
+		return shapes.IsFirstShapeSensor(index);
+	}
+
+	public int GetShapeCount(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return 0;
+		return shapes.GetShapeCount(index);
+	}
+
+	public int GetPrimaryShapeIndex(int index)
+	{
+		return shapes.GetFirstShapeIndex(index);
+	}
+
+	public bool TryGetPrimaryCircle(int index, out CircleShape shape)
+	{
+		return shapes.TryGetCircleAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryBox(int index, out BoxShape shape)
+	{
+		return shapes.TryGetBoxAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryCapsule(int index, out CapsuleShape shape)
+	{
+		return shapes.TryGetCapsuleAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryPolygon(int index, out PolygonShape shape)
+	{
+		return shapes.TryGetPolygonAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimarySegment(int index, out SegmentShape shape)
+	{
+		return shapes.TryGetSegmentAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public bool TryGetPrimaryChain(int index, out ChainShape shape)
+	{
+		return shapes.TryGetChainAt(shapes.GetFirstShapeIndex(index), out shape);
+	}
+
+	public void SetRotation(BodyId id, float rotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		rotations[index] = rotation;
+		prevRotations[index] = rotation;
+		frontBuffer[index] = .(positions[index], rotation);
+		backBuffer[index] = .(positions[index], rotation);
+		ResetSleepTimer(index);
+	}
+
+	public void SetPosition(BodyId id, Vector2D position)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		positions[index] = position;
+		prevPositions[index] = position;
+		frontBuffer[index] = .(position, rotations[index]);
+		backBuffer[index] = .(position, rotations[index]);
+		ResetSleepTimer(index);
+	}
+
+	public void SetVelocity(BodyId id, Vector2D velocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		velocities[index] = velocity;
+		ResetSleepTimer(index);
+	}
+
+	public void SetAngularVelocity(BodyId id, float angularVelocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		angularVelocities[index] = angularVelocity;
+		ResetSleepTimer(index);
+	}
+
+	// Explicit mass assignment. This also leaves Density mode, so later shape
+	// edits keep the chosen mass instead of recomputing it from area * density.
+	public void SetMass(BodyId id, float mass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		masses[index] = mass;
+		massModes[index] = .Explicit;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	// Switches the body to Density mode and recomputes its mass, centroid and
+	// inertia from the attached shapes' area * density.
+	public void SetMassFromDensity(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		massModes[index] = .Density;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public bool TryGetMassMode(BodyId id, out MassMode mode)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			mode = .Explicit;
+			return false;
+		}
+		mode = massModes[index];
+		return true;
+	}
+
+	// Per-shape density changes the body's mass properties in both modes: it
+	// re-weights an explicit mass, and re-derives a Density-mode mass.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		int metaIndex;
+		if (!shapes.TryGetMeta(shapeId, out metaIndex))
+			return false;
+
+		int bodyIndex = shapes.metas[metaIndex].bodyIndex;
+		if (bodyIndex < 0 || bodyIndex >= active.Count || !active[bodyIndex])
+			return false;
+
+		if (!shapes.SetDensity(shapeId, density))
+			return false;
+
+		RecalculateMassData(bodyIndex);
+		ResetSleepTimer(bodyIndex);
+		return true;
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		return shapes.TryGetDensity(shapeId, out density);
+	}
+
+	public void SetGravityScale(BodyId id, float gravityScale)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		gravityScales[index] = gravityScale;
+		ResetSleepTimer(index);
+	}
+
+	public void SetLinearDamping(BodyId id, float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		linearDampings[index] = Math.Max(0.0f, damping);
+		ResetSleepTimer(index);
+	}
+
+	public void SetAngularDamping(BodyId id, float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		angularDampings[index] = Math.Max(0.0f, damping);
+		ResetSleepTimer(index);
+	}
+
+	public bool TryGetLinearDamping(BodyId id, out float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			damping = 0.0f;
+			return false;
+		}
+
+		damping = linearDampings[index];
+		return true;
+	}
+
+	public bool TryGetAngularDamping(BodyId id, out float damping)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			damping = 0.0f;
+			return false;
+		}
+
+		damping = angularDampings[index];
+		return true;
+	}
+
+	// Force/torque accumulators are consumed and cleared by the next Step().
+	public void ApplyForce(BodyId id, Vector2D force)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		forces[index] += force;
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyTorque(BodyId id, float torque)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		torques[index] += torque;
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyForceAtPoint(BodyId id, Vector2D force, Vector2D worldPoint)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		Vector2D lever = worldPoint - positions[index];
+		forces[index] += force;
+		torques[index] += Vector2D.Cross(lever, force);
+		ResetSleepTimer(index);
+	}
+
+	public void ClearForces(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+	}
+
+	// Instant velocity changes, applied through invMass/invInertia so the
+	// resulting state is independent of how the body's mass was configured.
+	public void ApplyImpulse(BodyId id, Vector2D impulse)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		velocities[index] += impulse * invMasses[index];
+		ResetSleepTimer(index);
+	}
+
+	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		angularVelocities[index] += angularImpulse * invInertias[index];
+		ResetSleepTimer(index);
+	}
+
+	// Waking clears the sleeping flag and the rest timer. Every external mutation
+	// that can change a body's motion routes through ResetSleepTimer, which is
+	// what makes commands wake sleeping bodies.
+	public void WakeBody(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		WakeBody(index);
+	}
+
+	public void WakeBody(int index)
+	{
+		if (index < 0 || index >= generations.Count)
+			return;
+
+		if (flags[index].HasFlag(.IsSleeping))
+		{
+			flags[index] = (BodyFlags)((uint8)flags[index] & ~(uint8)BodyFlags.IsSleeping);
+
+			// Freezing kept the body on its last position; make the interpolation
+			// pair match so waking never produces a visible snap.
+			prevPositions[index] = positions[index];
+			prevRotations[index] = rotations[index];
+		}
+
+		sleepTimers[index] = 0.0f;
+	}
+
+	// Puts a dynamic body to sleep: the body keeps its transform but stops
+	// integrating, and its velocity/force accumulators are cleared so waking is
+	// always a cold start.
+	public void SleepBody(int index)
+	{
+		if (index < 0 || index >= generations.Count || !active[index])
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		flags[index] = (BodyFlags)((uint8)flags[index] | (uint8)BodyFlags.IsSleeping);
+		velocities[index] = .Zero;
+		angularVelocities[index] = 0.0f;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		prevPositions[index] = positions[index];
+		prevRotations[index] = rotations[index];
+	}
+
+	public bool IsSleeping(int index)
+	{
+		return index >= 0 && index < flags.Count
+			&& active[index]
+			&& flags[index].HasFlag(.IsSleeping);
+	}
+
+	public bool IsSleeping(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		return flags[index].HasFlag(.IsSleeping);
+	}
+
+	public bool TryGetSleepTimer(BodyId id, out float seconds)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			seconds = 0.0f;
+			return false;
+		}
+
+		seconds = sleepTimers[index];
+		return true;
+	}
+
+	// Accumulates rest time for one body. Island-level sleep in
+	// PhysicsWorld.SleepIslands() is the only place that calls SleepBody, so an
+	// entire contact island transitions at the same tick instead of one body
+	// sleeping early and being re-woken by its still-awake neighbours.
+	// Evaluated after the solver so the final velocity of the tick decides, not
+	// the pre-collision integrated velocity.
+	public void UpdateSleepTimer(int index, float deltaTime)
+	{
+		if (index < 0 || index >= generations.Count || !active[index])
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic || flags[index].HasFlag(.IsSleeping))
+			return;
+
+		float linearToleranceSq = PhysicsSettings.LinearSleepTolerance * PhysicsSettings.LinearSleepTolerance;
+		bool isResting = velocities[index].LengthSquared <= linearToleranceSq
+			&& Math.Abs(angularVelocities[index]) <= PhysicsSettings.AngularSleepTolerance;
+
+		if (isResting)
+		{
+			sleepTimers[index] += deltaTime;
+			return;
+		}
+
+		// Bleed the timer instead of erasing it: a single noisy contact tick no
+		// longer throws away all the accumulated rest, while sustained motion still
+		// drains it to zero. This lets a body that is visibly still but stuck in a
+		// low-amplitude contact churn settle instead of resetting forever.
+		float timer = sleepTimers[index] - deltaTime * PhysicsSettings.SleepTimerDecay;
+		sleepTimers[index] = timer > 0.0f ? timer : 0.0f;
+	}
+
+	public void ResetSleepTimer(int index)
+	{
+		WakeBody(index);
+	}
+
+	public void SetStatic(BodyId id, bool isStatic)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		ApplyMotion(index, isStatic ? .Static : .Dynamic);
+	}
+
+	// Tallow-style transition: same type is a no-op; otherwise velocity, angular
+	// velocity, forces, torque and the target are cleared while pose, identity,
+	// shapes and joints are kept. Dynamic recomputes mass/inertia.
+	public bool SetMotion(BodyId id, BodyMotion motion)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		ApplyMotion(index, motion);
+		return true;
+	}
+
+	public bool TryGetMotion(BodyId id, out BodyMotion motion)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			motion = .Static;
+			return false;
+		}
+		motion = motions[index];
+		return true;
+	}
+
+	// Only kinematic bodies accept a target; it is consumed each step until reached.
+	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index) || motions[index] != .Kinematic)
+			return false;
+
+		hasTargets[index] = true;
+		targetPositions[index] = position;
+		targetRotations[index] = rotation;
+		return true;
+	}
+
+	private void ApplyMotion(int index, BodyMotion motion)
+	{
+		if (motions[index] == motion)
+			return;
+
+		motions[index] = motion;
+		SetFlags(index, motion == .Static, flags[index].HasFlag(.FreezeRotation));
+		velocities[index] = .Zero;
+		angularVelocities[index] = 0.0f;
+		forces[index] = .Zero;
+		torques[index] = 0.0f;
+		hasTargets[index] = false;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public void SetFreezeRotation(BodyId id, bool freezeRotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		SetFlags(index, flags[index].HasFlag(.IsStatic), freezeRotation);
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public bool IsValid(BodyId id)
+	{
+		int index;
+		return TryGetIndex(id, out index);
+	}
+
+	public bool TryGetPosition(BodyId id, out Vector2D position)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			position = .Zero;
+			return false;
+		}
+
+		position = positions[index];
+		return true;
+	}
+
+	public bool TryGetRotation(BodyId id, out float rotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			rotation = 0.0f;
+			return false;
+		}
+
+		rotation = rotations[index];
+		return true;
+	}
+
+	public bool TryGetVelocity(BodyId id, out Vector2D velocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			velocity = .Zero;
+			return false;
+		}
+
+		velocity = velocities[index];
+		return true;
+	}
+
+	public bool TryGetAngularVelocity(BodyId id, out float angularVelocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			angularVelocity = 0.0f;
+			return false;
+		}
+
+		angularVelocity = angularVelocities[index];
+		return true;
+	}
+
+	public bool TryGetMass(BodyId id, out float mass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			mass = 0.0f;
+			return false;
+		}
+
+		mass = masses[index];
+		return true;
+	}
+
+	public bool TryGetInertia(BodyId id, out float inertia)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			inertia = 0.0f;
+			return false;
+		}
+
+		inertia = inertias[index];
+		return true;
+	}
+
+	public bool TryGetCenterOfMass(BodyId id, out Vector2D centerOfMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			centerOfMass = .Zero;
+			return false;
+		}
+
+		centerOfMass = centersOfMass[index];
+		return true;
+	}
+
+	public bool TryGetGravityScale(BodyId id, out float gravityScale)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			gravityScale = 0.0f;
+			return false;
+		}
+
+		gravityScale = gravityScales[index];
+		return true;
+	}
+
+	public bool IsStatic(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		return flags[index].HasFlag(.IsStatic);
+	}
+
+	public bool IsRotationFrozen(BodyId id)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return false;
+		return flags[index].HasFlag(.FreezeRotation);
+	}
+
+	public bool TryGetIndex(BodyId id, out int index)
+	{
+		index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= generations.Count)
+			return false;
+		if (!active[index] || generations[index] != id.generation)
+			return false;
+		return true;
+	}
+
+	public BodyId GetId(int index)
+	{
+		return .((uint32)index, generations[index]);
+	}
+
+	public bool TryGetRenderTransform(BodyId id, float alpha, out Vector2D outPos, out float outRotation)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			outPos = .Zero;
+			outRotation = 0.0f;
+			return false;
+		}
+
+		BodyTransform previous = backBuffer[index];
+		BodyTransform current = frontBuffer[index];
+		outPos = Vector2D.Lerp(previous.position, current.position, alpha);
+		outRotation = Math.Lerp(previous.rotation, current.rotation, alpha);
+		return true;
+	}
+
+	public float GetRestitution(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].restitution;
+		return 0.5f;
+	}
+
+	public float GetFriction(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].friction;
+		return 0.4f;
+	}
+
+	// Broadphase-level filter: the body collides with a body-level filter derived
+	// from its first shape. Per-shape filters still apply inside narrowphase;
+	// this is the conservative body gate the SAP sweep uses.
+	public CollisionFilter GetCollisionFilter(int index)
+	{
+		int shapeIndex = shapes.GetFirstShapeIndex(index);
+		if (shapeIndex >= 0)
+			return shapes.metas[shapeIndex].filter.Normalized;
+		return CollisionFilter.Default;
+	}
+
+	// Union of every shape's world AABB. Circle offsets rotate with the body, so
+	// rotated bodies report the true swept position of offset colliders.
+	public AABB ComputeAABB(int index)
+	{
+		Vector2D position = positions[index];
+		AABB result = .(position, position);
+		bool hasShape = false;
+
+		for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+		{
+			AABB shapeAABB;
+			if (!shapes.TryComputeShapeAABB(shapeIndex, position, rotations[index], out shapeAABB))
+				continue;
+
+			result = hasShape ? result.Combined(shapeAABB) : shapeAABB;
+			hasShape = true;
+		}
+
+		return result;
+	}
+
+	public void UpdateAABBs()
+	{
+		for (int i = 0; i < generations.Count; i++)
+		{
+			if (!active[i])
+				continue;
+			bodyAABBs[i] = ComputeAABB(i);
+		}
+	}
+
+	// Writes the current simulation state into the back buffer and swaps it to the
+	// front, leaving front = current step and back = previous step for interpolation.
+	public void PublishRenderState()
+	{
+		for (int i = 0; i < generations.Count; i++)
+		{
+			if (!active[i])
+				continue;
+			backBuffer[i] = .(positions[i], rotations[i]);
+		}
+
+		var previousFront = frontBuffer;
+		frontBuffer = backBuffer;
+		backBuffer = previousFront;
+	}
+
+	private void SetFlags(int index, bool isStatic, bool freezeRotation)
+	{
+		BodyFlags value = .None;
+		if (isStatic)
+			value = value | BodyFlags.IsStatic;
+		if (freezeRotation)
+			value = value | BodyFlags.FreezeRotation;
+		flags[index] = value;
+	}
+
+	// Compound mass properties. In Density mode the total mass is the sum of each
+	// shape's area * density; in Explicit mode it is the mass passed to Create or
+	// SetMass. Either way every shape receives a share proportional to
+	// area * density, the body-local centroid is the mass-weighted average of the
+	// shape centroids, and inertia is taken about the body origin with the
+	// parallel axis theorem: I = sum(I_cm + m * |d|^2).
+	public void RecalculateMassData(int index)
+	{
+		bool isStatic = flags[index].HasFlag(.IsStatic);
+		bool freezeRotation = flags[index].HasFlag(.FreezeRotation);
+		bool densityMode = massModes[index] == .Density;
+
+		int firstShapeIndex = shapes.GetFirstShapeIndex(index);
+		float totalWeight = 0.0f;
+		for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+			totalWeight += shapes.GetShapeMassWeight(shapeIndex);
+
+		float mass = densityMode ? totalWeight : masses[index];
+		if (densityMode)
+			masses[index] = mass;
+
+		float inertia = 0.0f;
+		Vector2D centerOfMass = .Zero;
+
+		if (mass > 0.0f && totalWeight > 0.0f)
+		{
+			float weightedX = 0.0f;
+			float weightedY = 0.0f;
+
+			for (int shapeIndex = firstShapeIndex; shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
+			{
+				float shapeMass = mass * shapes.GetShapeMassWeight(shapeIndex) / totalWeight;
+				Vector2D centroid = shapes.GetShapeCentroid(shapeIndex);
+
+				weightedX += centroid.x * shapeMass;
+				weightedY += centroid.y * shapeMass;
+				inertia += shapes.GetShapeInertia(shapeIndex, shapeMass) + shapeMass * centroid.LengthSquared;
+			}
+
+			centerOfMass = .(weightedX / mass, weightedY / mass);
+		}
+
+		inertias[index] = inertia;
+		centersOfMass[index] = centerOfMass;
+
+		if (isStatic || motions[index] == .Kinematic || mass <= 0.0f)
+		{
+			invMasses[index] = 0.0f;
+			invInertias[index] = 0.0f;
+			return;
+		}
+
+		invMasses[index] = 1.0f / mass;
+
+		if (freezeRotation || inertia <= 0.00001f)
+		{
+			invInertias[index] = 0.0f;
+			return;
+		}
+
+		invInertias[index] = 1.0f / inertia;
+	}
+
+	private void AfterShapesChanged(int index)
+	{
+		colliderTypes[index] = shapes.GetFirstShapeType(index);
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	// Snapshot restore: resizes every per-body SoA list to the given slot count.
+	// The caller overwrites the contents afterwards from the snapshot bytes.
+	public void ResizeSlotCount(int slotCount)
+	{
+		int count = slotCount < 0 ? 0 : slotCount;
+
+		positions.Resize(count);
+		prevPositions.Resize(count);
+		velocities.Resize(count);
+		rotations.Resize(count);
+		prevRotations.Resize(count);
+		angularVelocities.Resize(count);
+		masses.Resize(count);
+		invMasses.Resize(count);
+		inertias.Resize(count);
+		invInertias.Resize(count);
+		centersOfMass.Resize(count);
+		gravityScales.Resize(count);
+		linearDampings.Resize(count);
+		angularDampings.Resize(count);
+		forces.Resize(count);
+		torques.Resize(count);
+		sleepTimers.Resize(count);
+		bodyAABBs.Resize(count);
+		flags.Resize(count);
+		massModes.Resize(count);
+		motions.Resize(count);
+		hasTargets.Resize(count);
+		targetPositions.Resize(count);
+		targetRotations.Resize(count);
+		colliderTypes.Resize(count);
+		generations.Resize(count);
+		active.Resize(count);
+		firstJointIndices.Resize(count);
+		frontBuffer.Resize(count);
+		backBuffer.Resize(count);
+		shapes.EnsureBodyCapacity(count);
+	}
+
+	private int AllocateSlot()
+	{
+		int index;
+		if (freeSlots.Count > 0)
+			index = freeSlots.PopBack();
+		else
+			index = generations.Count;
+
+		EnsureSlot(index);
+		generations[index]++;
+		if (generations[index] == 0)
+			generations[index] = 1;
+		return index;
+	}
+
+	private void EnsureSlot(int index)
+	{
+		while (positions.Count <= index)
+		{
+			positions.Add(.Zero);
+			prevPositions.Add(.Zero);
+			velocities.Add(.Zero);
+			rotations.Add(0.0f);
+			prevRotations.Add(0.0f);
+			angularVelocities.Add(0.0f);
+			masses.Add(1.0f);
+			invMasses.Add(1.0f);
+			inertias.Add(0.0f);
+			invInertias.Add(0.0f);
+			centersOfMass.Add(.Zero);
+			gravityScales.Add(1.0f);
+			linearDampings.Add(0.0f);
+			angularDampings.Add(0.0f);
+			forces.Add(.Zero);
+			torques.Add(0.0f);
+			sleepTimers.Add(0.0f);
+			bodyAABBs.Add(.(.Zero, .Zero));
+			flags.Add(.None);
+			massModes.Add(.Explicit);
+			motions.Add(.Dynamic);
+			hasTargets.Add(false);
+			targetPositions.Add(.Zero);
+			targetRotations.Add(0.0f);
+			colliderTypes.Add(.None);
+			generations.Add(0);
+			active.Add(false);
+			firstJointIndices.Add(-1);
+			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
+			backBuffer.Add(BodyTransform(.Zero, 0.0f));
+		}
+
+		shapes.EnsureBodyCapacity(index + 1);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Bodies/CommandQueue.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Bodies;
+
+// Kind of mutation carried by a PhysicsCommand. Shape topology creation is not
+// queued: AddCircleShape/AddBoxShape must hand back a ShapeId to the caller, so
+// the plan lets them reserve that handle synchronously. Everything that only
+// changes simulation state, including body destruction and shape removal, goes
+// through the queue.
+public enum PhysicsCommandType : uint8
+{
+	None = 0,
+	SetPosition,
+	SetRotation,
+	SetVelocity,
+	SetAngularVelocity,
+	SetMass,
+	SetGravityScale,
+	SetStatic,
+	SetFreezeRotation,
+	SetLinearDamping,
+	SetAngularDamping,
+	ApplyForce,
+	ApplyTorque,
+	ApplyForceAtPoint,
+	ApplyImpulse,
+	ApplyAngularImpulse,
+	ClearForces,
+	WakeBody,
+	DestroyBody,
+	RemoveShape,
+	CreateJoint,
+	DestroyJoint,
+	SetJointEnabled,
+	SetJointBreakThresholds,
+	SetJointMotor,
+	SetJointLimits,
+	SetJointTarget,
+	WakeJoint,
+	CreateRevoluteJoint,
+	CreateMouseJoint,
+	CreateDampedRotarySpring,
+	CreateRotaryLimit,
+	CreateSimpleMotor,
+	CreatePrismaticJoint,
+	CreateWheelJoint,
+	SetJointSuspension,
+	CreateWeldJoint,
+	CreateFrictionJoint,
+	CreateMotorJoint,
+	SetJointWeldSoftness,
+	SetJointFrictionLimits,
+	SetJointMotorTarget,
+	SetJointMotorLimits,
+	CreatePulleyJoint,
+	CreateGearJoint,
+	CreateGrooveJoint,
+	CreateRatchetJoint,
+	CreateGenericJoint,
+	SetMassFromDensity,
+	SetShapeDensity,
+	SetMotion,
+	SetKinematicTarget
+}
+
+// One tagged external mutation. (targetTick, sequenceId) is the deterministic
+// sort key: targetTick is the first tick the command must be applied for, and
+// sequenceId is assigned by the sender in lockstep/rollback code (or by the
+// owning PhysicsWorld for local calls). Senders must keep the pair unique; that
+// is what makes shuffled network arrival orders produce the same state.
+public struct PhysicsCommand
+{
+	public PhysicsCommandType type;
+	public uint64 targetTick;
+	public uint32 sequenceId;
+	public BodyId body;
+	public ShapeId shape;
+	public JointId joint;
+	public Vector2D vector;
+	public Vector2D point;
+	public float scalar;
+	public float scalar2;
+	public bool boolValue;
+
+	// CreateJoint carries the pre-assigned id plus the full typed definition, so
+	// a lockstep peer can reproduce the joint deterministically without relying
+	// on local allocation order. Revolute/Mouse use their own typed defs so every
+	// command stays a fixed-size value that can be queued and replayed. The three
+	// angular-only types share the compact AuxJointDef payload.
+	public DistanceJointDef jointDef;
+	public RevoluteJointDef revoluteDef;
+	public PrismaticJointDef prismaticDef;
+	public WheelJointDef wheelDef;
+	public MouseJointDef mouseDef;
+	public AuxJointDef auxDef;
+	public WeldJointDef weldDef;
+	public FrictionJointDef frictionDef;
+	public MotorJointDef motorDef;
+	public PulleyJointDef pulleyDef;
+	public GearJointDef gearDef;
+	public GrooveJointDef grooveDef;
+	public RatchetJointDef ratchetDef;
+	public GenericJointDef genericDef;
+
+	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
+	{
+		if (lhs.targetTick < rhs.targetTick)
+			return -1;
+		if (lhs.targetTick > rhs.targetTick)
+			return 1;
+		if (lhs.sequenceId < rhs.sequenceId)
+			return -1;
+		if (lhs.sequenceId > rhs.sequenceId)
+			return 1;
+		return 0;
+	}
+
+	public static PhysicsCommand SetPosition(BodyId body, Vector2D position, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetPosition;
+		command.body = body;
+		command.vector = position;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetRotation(BodyId body, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetRotation;
+		command.body = body;
+		command.scalar = rotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetVelocity(BodyId body, Vector2D velocity, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetVelocity;
+		command.body = body;
+		command.vector = velocity;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetAngularVelocity(BodyId body, float angularVelocity, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetAngularVelocity;
+		command.body = body;
+		command.scalar = angularVelocity;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetMass(BodyId body, float mass, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMass;
+		command.body = body;
+		command.scalar = mass;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetMassFromDensity(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMassFromDensity;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetShapeDensity(ShapeId shape, float density, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetShapeDensity;
+		command.shape = shape;
+		command.scalar = density;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetGravityScale(BodyId body, float gravityScale, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetGravityScale;
+		command.body = body;
+		command.scalar = gravityScale;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetStatic(BodyId body, bool isStatic, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetStatic;
+		command.body = body;
+		command.boolValue = isStatic;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetMotion(BodyId body, BodyMotion motion, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMotion;
+		command.body = body;
+		command.scalar = (float)(int)motion;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetKinematicTarget;
+		command.body = body;
+		command.vector = position;
+		command.scalar = rotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetFreezeRotation(BodyId body, bool freezeRotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetFreezeRotation;
+		command.body = body;
+		command.boolValue = freezeRotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetLinearDamping(BodyId body, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetLinearDamping;
+		command.body = body;
+		command.scalar = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetAngularDamping(BodyId body, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetAngularDamping;
+		command.body = body;
+		command.scalar = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyForce(BodyId body, Vector2D force, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyForce;
+		command.body = body;
+		command.vector = force;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyTorque(BodyId body, float torque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyTorque;
+		command.body = body;
+		command.scalar = torque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyForceAtPoint(BodyId body, Vector2D force, Vector2D worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyForceAtPoint;
+		command.body = body;
+		command.vector = force;
+		command.point = worldPoint;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyImpulse(BodyId body, Vector2D impulse, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyImpulse;
+		command.body = body;
+		command.vector = impulse;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyAngularImpulse(BodyId body, float angularImpulse, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ApplyAngularImpulse;
+		command.body = body;
+		command.scalar = angularImpulse;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ClearForces(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .ClearForces;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand WakeBody(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .WakeBody;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand DestroyBody(BodyId body, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .DestroyBody;
+		command.body = body;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand RemoveShape(ShapeId shape, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .RemoveShape;
+		command.shape = shape;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateJoint(DistanceJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateJoint;
+		command.joint = id;
+		command.jointDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateRevoluteJoint(RevoluteJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRevoluteJoint;
+		command.joint = id;
+		command.revoluteDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateMouseJoint(MouseJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateMouseJoint;
+		command.joint = id;
+		command.mouseDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateDampedRotarySpring(DampedRotarySpringDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateDampedRotarySpring;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromDampedRotarySpring(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateRotaryLimit(RotaryLimitDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRotaryLimit;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromRotaryLimit(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateSimpleMotor(SimpleMotorDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateSimpleMotor;
+		command.joint = id;
+		command.auxDef = AuxJointDef.FromSimpleMotor(def);
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreatePrismaticJoint(PrismaticJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreatePrismaticJoint;
+		command.joint = id;
+		command.prismaticDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateWheelJoint(WheelJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateWheelJoint;
+		command.joint = id;
+		command.wheelDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateWeldJoint(WeldJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateWeldJoint;
+		command.joint = id;
+		command.weldDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateFrictionJoint(FrictionJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateFrictionJoint;
+		command.joint = id;
+		command.frictionDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateMotorJoint(MotorJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateMotorJoint;
+		command.joint = id;
+		command.motorDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreatePulleyJoint(PulleyJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreatePulleyJoint;
+		command.joint = id;
+		command.pulleyDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Gear references travel as JointIds inside the def, so a lockstep peer
+	// resolves the same two joints without any local lookup.
+	public static PhysicsCommand CreateGearJoint(GearJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGearJoint;
+		command.joint = id;
+		command.gearDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateGrooveJoint(GrooveJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGrooveJoint;
+		command.joint = id;
+		command.grooveDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateRatchetJoint(RatchetJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateRatchetJoint;
+		command.joint = id;
+		command.ratchetDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand CreateGenericJoint(GenericJointDef def, JointId id, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .CreateGenericJoint;
+		command.joint = id;
+		command.genericDef = def;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Soft-weld tune. stiffness 0 makes the weld rigid again.
+	public static PhysicsCommand SetJointWeldSoftness(JointId joint, float stiffness, float damping, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointWeldSoftness;
+		command.joint = joint;
+		command.scalar = stiffness;
+		command.scalar2 = damping;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Friction impulse caps.
+	public static PhysicsCommand SetJointFrictionLimits(JointId joint, float maxForce, float maxTorque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointFrictionLimits;
+		command.joint = joint;
+		command.scalar = maxForce;
+		command.scalar2 = maxTorque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor pose target: linearOffset in body A's local frame, angularOffset in
+	// radians and the correction factor in [0, 1].
+	public static PhysicsCommand SetJointMotorTarget(JointId joint, Vector2D linearOffset, float angularOffset, float correctionFactor, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotorTarget;
+		command.joint = joint;
+		command.vector = linearOffset;
+		command.scalar = angularOffset;
+		command.scalar2 = correctionFactor;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor force/torque caps.
+	public static PhysicsCommand SetJointMotorLimits(JointId joint, float maxForce, float maxTorque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotorLimits;
+		command.joint = joint;
+		command.scalar = maxForce;
+		command.scalar2 = maxTorque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Wheel suspension tune. frequency 0 makes the suspension rigid.
+	public static PhysicsCommand SetJointSuspension(JointId joint, float frequency, float dampingRatio, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointSuspension;
+		command.joint = joint;
+		command.scalar = frequency;
+		command.scalar2 = dampingRatio;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand DestroyJoint(JointId joint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .DestroyJoint;
+		command.joint = joint;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointEnabled(JointId joint, bool enabled, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointEnabled;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointBreakThresholds(JointId joint, float force, float torque, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointBreakThresholds;
+		command.joint = joint;
+		command.scalar = force;
+		command.scalar2 = torque;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Motor/limit setters are part of the shared command surface. Distance
+	// joints have neither, so they only wake the connected bodies; later types
+	// consume the same payload.
+	public static PhysicsCommand SetJointMotor(JointId joint, bool enabled, float speed, float maxMagnitude, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointMotor;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.scalar = speed;
+		command.scalar2 = maxMagnitude;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointLimits(JointId joint, bool enabled, float lower, float upper, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointLimits;
+		command.joint = joint;
+		command.boolValue = enabled;
+		command.scalar = lower;
+		command.scalar2 = upper;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand SetJointTarget(JointId joint, Vector2D target, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetJointTarget;
+		command.joint = joint;
+		command.vector = target;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand WakeJoint(JointId joint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .WakeJoint;
+		command.joint = joint;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+}
+
+// Buffers external mutations until the tick they target. At the start of
+// PhysicsWorld.Step() every due command is extracted, sorted by
+// (targetTick, sequenceId) with an allocation-free stable insertion sort, and
+// applied before any physics runs. Both lists keep their capacity across ticks,
+// so draining a steady-state queue does not touch the heap.
+public class CommandQueue
+{
+	private List<PhysicsCommand> pending = new .() ~ delete _;
+	private List<PhysicsCommand> due = new .() ~ delete _;
+	private uint32 nextSequenceId = 1;
+
+	public int Count => pending.Count;
+
+	// Sum of the reusable list capacities, used by the zero-allocation check.
+	public int GetBufferCapacity()
+	{
+		return pending.Capacity + due.Capacity;
+	}
+
+	public uint32 NextSequenceId()
+	{
+		uint32 result = nextSequenceId;
+		nextSequenceId++;
+		if (nextSequenceId == 0)
+			nextSequenceId = 1;
+		return result;
+	}
+
+	public void Enqueue(PhysicsCommand command)
+	{
+		pending.Add(command);
+	}
+
+	// Removes every command whose targetTick has arrived and returns them sorted.
+	// The returned list is owned by the queue and stays valid only until the next
+	// ExtractDue call.
+	public List<PhysicsCommand> ExtractDue(uint64 tickCount)
+	{
+		due.Clear();
+
+		// Compact the pending list in place: due commands move to "due", the rest
+		// shift down to stay buffered for a later tick. O(n), no allocation.
+		int writeIndex = 0;
+		for (int readIndex = 0; readIndex < pending.Count; readIndex++)
+		{
+			PhysicsCommand command = pending[readIndex];
+			if (command.targetTick <= tickCount)
+				due.Add(command);
+			else
+			{
+				pending[writeIndex] = command;
+				writeIndex++;
+			}
+		}
+		if (writeIndex != pending.Count)
+			pending.Resize(writeIndex);
+
+		for (int i = 1; i < due.Count; i++)
+		{
+			PhysicsCommand value = due[i];
+			int j = i - 1;
+			while (j >= 0 && PhysicsCommand.CompareOrder(due[j], value) > 0)
+			{
+				due[j + 1] = due[j];
+				j--;
+			}
+			due[j + 1] = value;
+		}
+
+		return due;
+	}
+
+	public void Clear()
+	{
+		pending.Clear();
+		due.Clear();
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Bodies/Rigidbody.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Bodies;
+
+// Lightweight engine-style handle to a body. It stores no simulation state; all
+// data lives in the PhysicsWorld SoA storage and is reached through BodyId.
+public struct Rigidbody
+{
+	public PhysicsWorld world;
+	public BodyId id;
+
+	public this(PhysicsWorld world, BodyId id)
+	{
+		this.world = world;
+		this.id = id;
+	}
+
+	public bool IsValid => world != null && world.IsBodyValid(id);
+
+	public BodyId bodyId => id;
+
+	public Vector2D position
+	{
+		get
+		{
+			Vector2D result;
+			if (world != null && world.TryGetPosition(id, out result))
+				return result;
+			return .Zero;
+		}
+		set
+		{
+			if (world != null)
+				world.SetPosition(id, value);
+		}
+	}
+
+	public float rotation
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetRotation(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetRotation(id, value);
+		}
+	}
+
+	public Vector2D velocity
+	{
+		get
+		{
+			Vector2D result;
+			if (world != null && world.TryGetVelocity(id, out result))
+				return result;
+			return .Zero;
+		}
+		set
+		{
+			if (world != null)
+				world.SetVelocity(id, value);
+		}
+	}
+
+	public float angularVelocity
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetAngularVelocity(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetAngularVelocity(id, value);
+		}
+	}
+
+	public float mass
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetMass(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetMass(id, value);
+		}
+	}
+
+	// True while the body derives its total mass from the attached shapes'
+	// area * density. Assigning mass (the property above) switches it off.
+	public bool usesDensityMass
+	{
+		get
+		{
+			MassMode mode;
+			if (world != null && world.TryGetMassMode(id, out mode))
+				return mode == .Density;
+			return false;
+		}
+	}
+
+	// Switches the body to density-derived mass and recalculates its mass,
+	// center of mass and inertia from the attached shapes.
+	public void SetMassFromDensity()
+	{
+		if (world != null)
+			world.SetMassFromDensity(id);
+	}
+
+	// Compound rotational inertia about the body origin.
+	public float inertia
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetInertia(id, out result))
+				return result;
+			return 0.0f;
+		}
+	}
+
+	// Compound body-local center of mass.
+	public Vector2D centerOfMass
+	{
+		get
+		{
+			Vector2D result;
+			if (world != null && world.TryGetCenterOfMass(id, out result))
+				return result;
+			return .Zero;
+		}
+	}
+
+	public float gravityScale
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetGravityScale(id, out result))
+				return result;
+			return 1.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetGravityScale(id, value);
+		}
+	}
+
+	// Alias for gravityScale: this body's multiplier on the world gravity vector.
+	// Zero makes the body weightless; negative values flip it.
+	public float gravityMultiplier
+	{
+		get
+		{
+			return gravityScale;
+		}
+		set
+		{
+			gravityScale = value;
+		}
+	}
+
+	public float linearDamping
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetLinearDamping(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetLinearDamping(id, value);
+		}
+	}
+
+	public float angularDamping
+	{
+		get
+		{
+			float result;
+			if (world != null && world.TryGetAngularDamping(id, out result))
+				return result;
+			return 0.0f;
+		}
+		set
+		{
+			if (world != null)
+				world.SetAngularDamping(id, value);
+		}
+	}
+
+	public bool isStatic
+	{
+		get => world != null && world.IsStatic(id);
+		set
+		{
+			if (world != null)
+				world.SetStatic(id, value);
+		}
+	}
+
+	public bool freezeRotation
+	{
+		get => world != null && world.IsRotationFrozen(id);
+		set
+		{
+			if (world != null)
+				world.SetFreezeRotation(id, value);
+		}
+	}
+
+	public int shapeCount => world != null ? world.GetShapeCount(id) : 0;
+
+	public AABB GetAABB()
+	{
+		if (world != null)
+			return world.GetBodyAABB(id);
+		return .(.Zero, .Zero);
+	}
+
+	public void SetCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
+	{
+		if (world != null)
+			world.SetCircleShape(id, radius, restitution, friction, offset, density);
+	}
+
+	public void SetBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
+	{
+		if (world != null)
+			world.SetBoxShape(id, width, height, restitution, friction, offset, density);
+	}
+
+	public ShapeId AddCircleShape(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddCircleShape(id, radius, restitution, friction, offset, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddBoxShape(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddBoxShape(id, width, height, restitution, friction, offset, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddCapsuleShape(float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddCapsuleShape(id, halfLength, radius, restitution, friction, offset, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddPolygonShape(Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddPolygonShape(id, vertices, restitution, friction, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddSegmentShape(Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddSegmentShape(id, p1, p2, restitution, friction, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public ShapeId AddChainShape(Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		if (world != null)
+			return world.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+		return ShapeId.Invalid;
+	}
+
+	public bool RemoveShape(ShapeId shapeId)
+	{
+		return world != null && world.RemoveShape(shapeId);
+	}
+
+	// Distance joint from this body to another body, anchored at two world points.
+	public JointId AddDistanceJoint(Rigidbody other, Vector2D worldAnchorA, Vector2D worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDistanceJoint(id, other.id, worldAnchorA, worldAnchorB, length, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Distance joint from this body's center to a fixed world point.
+	public JointId AddDistanceJointToWorld(Vector2D worldAnchor, float length = -1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDistanceJoint(id, worldAnchor, length, collideConnected);
+		return JointId.Invalid;
+	}
+
+	public JointId AddSpringJoint(Rigidbody other, Vector2D worldAnchorA, Vector2D worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSpringJoint(id, other.id, worldAnchorA, worldAnchorB, restLength, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	public JointId AddSpringJointToWorld(Vector2D worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSpringJoint(id, worldAnchor, restLength, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Revolute hinge from this body to another, sharing one world anchor.
+	public JointId AddRevoluteJoint(Rigidbody other, Vector2D worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRevoluteJoint(id, other.id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Revolute hinge pinned to a fixed world point.
+	public JointId AddRevoluteJointToWorld(Vector2D worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRevoluteJoint(id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Slider between this body and another, sharing one world anchor.
+	public JointId AddPrismaticJoint(Rigidbody other, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddPrismaticJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Slider pinned to a fixed world anchor.
+	public JointId AddPrismaticJointToWorld(Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		if (world != null)
+			return world.AddPrismaticJoint(id, worldAnchor, worldAxis);
+		return JointId.Invalid;
+	}
+
+	// Wheel joint between this body (chassis) and a wheel body.
+	public JointId AddWheelJoint(Rigidbody other, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddWheelJoint(id, other.id, worldAnchor, worldAxis, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Wheel joint between this body and a fixed world anchor.
+	public JointId AddWheelJointToWorld(Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		if (world != null)
+			return world.AddWheelJoint(id, worldAnchor, worldAxis);
+		return JointId.Invalid;
+	}
+
+	// Rigid weld between this body and another, sharing one world anchor.
+	public JointId AddWeldJoint(Rigidbody other, Vector2D worldAnchor, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddWeldJoint(id, other.id, worldAnchor, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Rigid weld pinning this body to a fixed world point.
+	public JointId AddWeldJointToWorld(Vector2D worldAnchor)
+	{
+		if (world != null)
+			return world.AddWeldJoint(id, worldAnchor);
+		return JointId.Invalid;
+	}
+
+	// Relative velocity damper between this body and another, sharing one world
+	// anchor; maxForce/maxTorque cap each linear row and the angular row.
+	public JointId AddFrictionJoint(Rigidbody other, Vector2D worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddFrictionJoint(id, other.id, worldAnchor, maxForce, maxTorque, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Relative velocity damper between this body and a fixed world point.
+	public JointId AddFrictionJointToWorld(Vector2D worldAnchor, float maxForce, float maxTorque)
+	{
+		if (world != null)
+			return world.AddFrictionJoint(id, worldAnchor, maxForce, maxTorque);
+		return JointId.Invalid;
+	}
+
+	// Box2D-style motor joint driving the other body toward this body's origin
+	// plus linearOffset (this body's local frame) and the requested relative
+	// angle.
+	public JointId AddMotorJoint(Rigidbody other, Vector2D linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f)
+	{
+		if (world != null)
+			return world.AddMotorJoint(id, other.id, linearOffset, angularOffset, maxForce, maxTorque);
+		return JointId.Invalid;
+	}
+
+	// Drag joint pulling this body towards a world target.
+	public JointId AddMouseJoint(Vector2D target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	{
+		if (world != null)
+			return world.AddMouseJoint(id, target, maxForce, frequency, dampingRatio);
+		return JointId.Invalid;
+	}
+
+	// Pulley joint between this body and another. Each body anchor is pulled
+	// toward its own fixed ground anchor; ratio > 1 gives the other body the
+	// mechanical advantage.
+	public JointId AddPulleyJoint(Rigidbody other, Vector2D groundAnchorA, Vector2D groundAnchorB,
+		Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddPulleyJoint(id, other.id, groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Soft angular spring between this body and another.
+	public JointId AddDampedRotarySpring(Rigidbody other, float restAngle, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddDampedRotarySpring(id, other.id, restAngle, frequency, dampingRatio, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Soft angular spring between this body and the fixed world orientation.
+	public JointId AddDampedRotarySpringToWorld(float restAngle, float frequency, float dampingRatio)
+	{
+		if (world != null)
+			return world.AddDampedRotarySpring(id, restAngle, frequency, dampingRatio);
+		return JointId.Invalid;
+	}
+
+	// Angle-range limit between this body and another, without anchoring.
+	public JointId AddRotaryLimit(Rigidbody other, float lowerAngle, float upperAngle, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddRotaryLimit(id, other.id, lowerAngle, upperAngle, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Angle-range limit between this body and the fixed world orientation.
+	public JointId AddRotaryLimitToWorld(float lowerAngle, float upperAngle)
+	{
+		if (world != null)
+			return world.AddRotaryLimit(id, lowerAngle, upperAngle);
+		return JointId.Invalid;
+	}
+
+	// Constant relative angular velocity between this body and another.
+	public JointId AddSimpleMotor(Rigidbody other, float motorSpeed, float maxMotorTorque, bool collideConnected = false)
+	{
+		if (world != null)
+			return world.AddSimpleMotor(id, other.id, motorSpeed, maxMotorTorque, collideConnected);
+		return JointId.Invalid;
+	}
+
+	// Constant angular velocity of this body relative to the fixed world.
+	public JointId AddSimpleMotorToWorld(float motorSpeed, float maxMotorTorque)
+	{
+		if (world != null)
+			return world.AddSimpleMotor(id, motorSpeed, maxMotorTorque);
+		return JointId.Invalid;
+	}
+
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		return world != null && world.SetShapeSensor(shapeId, isSensor);
+	}
+
+	// Per-shape mass density. The change is queued and applied on the next step,
+	// where the owning body's mass properties are recalculated.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		return world != null && world.SetShapeDensity(shapeId, density);
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		if (world != null)
+			return world.TryGetShapeDensity(shapeId, out density);
+
+		density = 1.0f;
+		return false;
+	}
+
+	public void ApplyForce(Vector2D force)
+	{
+		if (world != null)
+			world.ApplyForce(id, force);
+	}
+
+	public void ApplyTorque(float torque)
+	{
+		if (world != null)
+			world.ApplyTorque(id, torque);
+	}
+
+	public void ApplyForceAtPoint(Vector2D force, Vector2D worldPoint)
+	{
+		if (world != null)
+			world.ApplyForceAtPoint(id, force, worldPoint);
+	}
+
+	public void ApplyImpulse(Vector2D impulse)
+	{
+		if (world != null)
+			world.ApplyImpulse(id, impulse);
+	}
+
+	public void ApplyAngularImpulse(float angularImpulse)
+	{
+		if (world != null)
+			world.ApplyAngularImpulse(id, angularImpulse);
+	}
+
+	public void Wake()
+	{
+		if (world != null)
+			world.WakeBody(id);
+	}
+
+	public bool IsSleeping => world != null && world.IsBodySleeping(id);
+
+	public void ClearForces()
+	{
+		if (world != null)
+			world.ClearForces(id);
+	}
+
+	public bool TryGetRenderTransform(float alpha, out Vector2D outPos, out float outRotation)
+	{
+		if (world != null)
+			return world.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
+
+		outPos = .Zero;
+		outRotation = 0.0f;
+		return false;
+	}
+
+	public void Destroy()
+	{
+		if (world != null)
+			world.DestroyBody(id);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/AABB.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+public struct AABB
+{
+	public Vector2D min;
+	public Vector2D max;
+
+	public this(Vector2D min, Vector2D max)
+	{
+		this.min = min;
+		this.max = max;
+	}
+
+	public static AABB FromCenterExtents(Vector2D center, Vector2D halfExtents)
+	{
+		return .(center - halfExtents, center + halfExtents);
+	}
+
+	public Vector2D Center => (min + max) * 0.5f;
+
+	// Half-size of the box (max - min) / 2.
+	public Vector2D Extents => (max - min) * 0.5f;
+
+	public float Width => max.x - min.x;
+	public float Height => max.y - min.y;
+	public float Area => Width * Height;
+	public float Perimeter => 2.0f * (Width + Height);
+
+	public bool IsValid => min.x <= max.x && min.y <= max.y;
+
+	public bool Overlaps(AABB other)
+	{
+		return min.x <= other.max.x && max.x >= other.min.x
+			&& min.y <= other.max.y && max.y >= other.min.y;
+	}
+
+	public bool Contains(Vector2D point)
+	{
+		return point.x >= min.x && point.x <= max.x
+			&& point.y >= min.y && point.y <= max.y;
+	}
+
+	public bool Contains(AABB other)
+	{
+		return other.min.x >= min.x && other.max.x <= max.x
+			&& other.min.y >= min.y && other.max.y <= max.y;
+	}
+
+	public AABB Expanded(float margin)
+	{
+		return .(.(min.x - margin, min.y - margin), .(max.x + margin, max.y + margin));
+	}
+
+	public AABB Expanded(Vector2D margin)
+	{
+		return .(.(min.x - margin.x, min.y - margin.y), .(max.x + margin.x, max.y + margin.y));
+	}
+
+	public AABB Combined(AABB other)
+	{
+		return .(Vector2D.Min(min, other.min), Vector2D.Max(max, other.max));
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/BoxShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+public struct BoxShape
+{
+	public Vector2D halfExtents;
+	public Vector2D offset;
+	public float restitution;
+	public float friction;
+
+	public float Width => halfExtents.x * 2.0f;
+	public float Height => halfExtents.y * 2.0f;
+
+	public this(float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
+	{
+		this.halfExtents = .(width * 0.5f, height * 0.5f);
+		this.offset = offset;
+		this.restitution = restitution;
+		this.friction = friction;
+	}
+
+	public Vector2D GetCenter(Vector2D bodyPosition, float rotation)
+	{
+		float cos = Math.Cos(rotation);
+		float sin = Math.Sin(rotation);
+		return bodyPosition + .(
+			offset.x * cos - offset.y * sin,
+			offset.x * sin + offset.y * cos
+		);
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		Vector2D center = GetCenter(bodyPosition, rotation);
+
+		if (Math.Abs(rotation) < 0.0001f)
+			return .(center - halfExtents, center + halfExtents);
+
+		float cos = Math.Abs(Math.Cos(rotation));
+		float sin = Math.Abs(Math.Sin(rotation));
+
+		float worldHalfX = halfExtents.x * cos + halfExtents.y * sin;
+		float worldHalfY = halfExtents.x * sin + halfExtents.y * cos;
+		Vector2D rotatedExtent = .(worldHalfX, worldHalfY);
+
+		return .(center - rotatedExtent, center + rotatedExtent);
+	}
+
+	// Solid rectangle inertia: I = (1/12) * m * (w^2 + h^2)
+	public float ComputeInertia(float mass)
+	{
+		float w = Width;
+		float h = Height;
+		return (1.0f / 12.0f) * mass * (w * w + h * h);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/CapsuleShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// A capsule is the swept disc of the local segment (p1, p2) with the given
+// radius. Both endpoints are body-local, so they rotate with the body, and the
+// mass centroid is their midpoint. All mass properties are analytic about that
+// midpoint; compound bodies add the parallel-axis term themselves.
+public struct CapsuleShape
+{
+	public Vector2D p1;
+	public Vector2D p2;
+	public float radius;
+	public float restitution;
+	public float friction;
+
+	public this()
+	{
+		p1 = .Zero;
+		p2 = .Zero;
+		radius = 0.0f;
+		restitution = 0.0f;
+		friction = 0.0f;
+	}
+
+	public this(Vector2D p1, Vector2D p2, float radius, float restitution = 0.6f, float friction = 0.4f)
+	{
+		this.p1 = p1;
+		this.p2 = p2;
+		this.radius = radius;
+		this.restitution = restitution;
+		this.friction = friction;
+	}
+
+	// Convenience for a capsule aligned with the body-local X axis.
+	public static CapsuleShape FromCenterHalfLength(Vector2D center, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f)
+	{
+		return .(center - .(halfLength, 0.0f), center + .(halfLength, 0.0f), radius, restitution, friction);
+	}
+
+	public float Length => (p2 - p1).Length;
+	public float HalfLength => Length * 0.5f;
+
+	public Vector2D GetCenter()
+	{
+		return (p1 + p2) * 0.5f;
+	}
+
+	// 2r * L rectangle plus the two half-disc caps.
+	public float ComputeArea()
+	{
+		float r = Math.Max(radius, 0.0f);
+		return 2.0f * r * Length + PhysicsMath.Pi * r * r;
+	}
+
+	public Vector2D ComputeCentroid()
+	{
+		return GetCenter();
+	}
+
+	// Inertia about the capsule midpoint. Decomposition: a 2r x L rectangle and
+	// two half discs whose centroid sits 4r/(3*pi) from the flat edge.
+	public float ComputeInertia(float mass)
+	{
+		float length = Length;
+		float r = Math.Max(radius, 0.0f);
+		float area = 2.0f * r * length + PhysicsMath.Pi * r * r;
+
+		if (mass <= 0.0f)
+			return 0.0f;
+
+		if (area <= PhysicsMath.Epsilon)
+		{
+			// Radius zero: a thin rod about its midpoint.
+			float half = length * 0.5f;
+			return (1.0f / 3.0f) * mass * half * half;
+		}
+
+		float h = length * 0.5f;
+		float rectArea = 4.0f * h * r;
+		float capArea = PhysicsMath.Pi * r * r;
+		float rectMass = mass * rectArea / area;
+		float capMass = mass * capArea / area;
+		float halfDiscCentroid = 4.0f * r / (3.0f * PhysicsMath.Pi);
+
+		float rectInertia = (1.0f / 3.0f) * rectMass * (h * h + r * r);
+		float capInertia = capMass * (0.5f * r * r + h * h + 2.0f * h * halfDiscCentroid);
+		return rectInertia + capInertia;
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
+
+		Vector2D a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
+		Vector2D b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
+		Vector2D extent = .(Math.Max(radius, 0.0f), Math.Max(radius, 0.0f));
+
+		return .(Vector2D.Min(a, b) - extent, Vector2D.Max(a, b) + extent);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/ChainShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// A polyline of connected segments. The vertex buffer belongs to ShapeStorage
+// (shared by every chain in the world, so a chain costs no per-shape vertex
+// memory) and this shape only keeps the range [start, start + count). A loop
+// chain closes the last segment back onto the first vertex.
+//
+// Chains carry no thickness and no mass, so they are massless terrain; the
+// narrowphase treats each consecutive pair as a SegmentShape and uses the
+// neighbouring vertices as ghost points to keep contacts from snagging seams.
+public struct ChainShape
+{
+	public List<Vector2D> vertices;
+	public int start;
+	public int count;
+	public bool loop;
+	public float restitution;
+	public float friction;
+
+	public this()
+	{
+		vertices = null;
+		start = 0;
+		count = 0;
+		loop = false;
+		restitution = 0.0f;
+		friction = 0.0f;
+	}
+
+	public this(List<Vector2D> vertices, int start, int count, bool loop, float restitution = 0.5f, float friction = 0.4f)
+	{
+		this.vertices = vertices;
+		this.start = start;
+		this.count = count;
+		this.loop = loop;
+		this.restitution = restitution;
+		this.friction = friction;
+	}
+
+	public int SegmentCount
+	{
+		get
+		{
+			if (count < 2)
+				return 0;
+			return loop ? count : count - 1;
+		}
+	}
+
+	public Vector2D GetVertex(int index)
+	{
+		return vertices[start + index];
+	}
+
+	public Vector2D GetSegmentStart(int segmentIndex)
+	{
+		return GetVertex(segmentIndex);
+	}
+
+	public Vector2D GetSegmentEnd(int segmentIndex)
+	{
+		return GetVertex((segmentIndex + 1) % count);
+	}
+
+	public float ComputeArea()
+	{
+		return 0.0f;
+	}
+
+	public Vector2D ComputeCentroid()
+	{
+		if (vertices == null || count <= 0 || start < 0 || start + count > vertices.Count)
+			return .Zero;
+
+		Vector2D sum = .Zero;
+		for (int i = 0; i < count; i++)
+			sum += GetVertex(i);
+		return sum / (float)count;
+	}
+
+	public float ComputeInertia(float mass)
+	{
+		return 0.0f;
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		if (vertices == null || count <= 0 || start < 0 || start + count > vertices.Count)
+			return .(bodyPosition, bodyPosition);
+
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
+
+		Vector2D local = GetVertex(0);
+		Vector2D first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+		Vector2D min = first;
+		Vector2D max = first;
+
+		for (int i = 1; i < count; i++)
+		{
+			local = GetVertex(i);
+			Vector2D world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+			min = Vector2D.Min(min, world);
+			max = Vector2D.Max(max, world);
+		}
+
+		return .(min, max);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/CircleShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+public struct CircleShape
+{
+	public float radius;
+	public Vector2D offset;
+	public float restitution;
+	public float friction;
+
+	public this(float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero)
+	{
+		this.radius = radius;
+		this.offset = offset;
+		this.restitution = restitution;
+		this.friction = friction;
+	}
+
+	// The offset is a body-local vector, so it rotates with the body. The
+	// rotation-less overload is kept for unrotated bodies and legacy callers.
+	public Vector2D GetCenter(Vector2D bodyPosition)
+	{
+		return bodyPosition + offset;
+	}
+
+	public Vector2D GetCenter(Vector2D bodyPosition, float rotation)
+	{
+		return bodyPosition + offset.Rotate(rotation);
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition)
+	{
+		return ComputeAABB(bodyPosition, 0.0f);
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		Vector2D center = GetCenter(bodyPosition, rotation);
+		Vector2D extent = .(radius, radius);
+		return .(center - extent, center + extent);
+	}
+
+	// Solid disk inertia about the shape center: I = 0.5 * m * r^2
+	public float ComputeInertia(float mass)
+	{
+		return 0.5f * mass * radius * radius;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/ColliderType.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+public enum ColliderType
+{
+	None,
+	Circle,
+	Box,
+	Capsule,
+	Polygon,
+	Segment,
+	Chain
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/CollisionFilter.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// Box2D-style filtering: a pair collides when each side's category is present in
+// the other side's mask. A non-zero groupIndex overrides the mask test and only
+// lets shapes of the same group collide when the group is positive.
+public struct CollisionFilter
+{
+	public uint32 categoryBits;
+	public uint32 maskBits;
+	public int32 groupIndex;
+
+	public this(uint32 categoryBits = 0x00000001, uint32 maskBits = 0xFFFFFFFF, int32 groupIndex = 0)
+	{
+		this.categoryBits = categoryBits;
+		this.maskBits = maskBits;
+		this.groupIndex = groupIndex;
+	}
+
+	public static CollisionFilter Default => .(0x00000001, 0xFFFFFFFF, 0);
+
+	// A zero-initialized filter would otherwise reject every pair; treat it as
+	// Default so shapes created without an explicit filter still collide.
+	public bool IsUnset => categoryBits == 0 && maskBits == 0 && groupIndex == 0;
+
+	public CollisionFilter Normalized => IsUnset ? Default : this;
+
+	public bool ShouldCollide(CollisionFilter other)
+	{
+		if (groupIndex != 0 && groupIndex == other.groupIndex)
+			return groupIndex > 0;
+
+		return (categoryBits & other.maskBits) != 0
+			&& (other.categoryBits & maskBits) != 0;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/PolygonShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// Strictly convex polygon primitive. Vertices are body-local and stored in
+// counter-clockwise order; TryCreate enforces that invariant (a clockwise input
+// is auto-reversed) and precomputes one outward unit normal per edge so the
+// narrowphase and the SAT test never recompute them.
+public struct PolygonShape
+{
+	public const int MaxVertices = 8;
+	public const int MinVertices = 3;
+
+	// Strict convexity rejects any collinear triple. The tolerance keeps float
+	// noise on unit-scale shapes from creating false rejections.
+	private const float WindingEpsilon = 0.000001f;
+
+	public int count;
+	public Vector2D[MaxVertices] vertices;
+	public Vector2D[MaxVertices] normals;
+	public float restitution;
+	public float friction;
+
+	// Validates and copies the caller's vertices. Returns false (and leaves shape
+	// at its default) for degenerate, non-convex, duplicated or oversized input;
+	// clockwise input is accepted and rewound to CCW.
+	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f)
+	{
+		shape = default;
+
+		int inputCount = input.Length;
+		if (inputCount < MinVertices || inputCount > MaxVertices)
+			return false;
+
+		// Duplicated adjacent vertices create zero-length edges and make the
+		// winding tests ambiguous.
+		for (int i = 0; i < inputCount; i++)
+		{
+			int next = (i + 1) % inputCount;
+			if ((input[next] - input[i]).LengthSquared <= PhysicsMath.Epsilon)
+				return false;
+		}
+
+		// Shoelace signed area; positive is CCW. Zero area is degenerate.
+		float doubleArea = 0.0f;
+		for (int i = 0; i < inputCount; i++)
+		{
+			int next = (i + 1) % inputCount;
+			doubleArea += Vector2D.Cross(input[i], input[next]);
+		}
+
+		if (Math.Abs(doubleArea) <= PhysicsMath.Epsilon)
+			return false;
+
+		bool reverse = doubleArea < 0.0f;
+
+		shape.count = inputCount;
+		for (int i = 0; i < inputCount; i++)
+			shape.vertices[i] = reverse ? input[inputCount - 1 - i] : input[i];
+
+		// Strict convexity: once wound CCW, every turn must be a left turn with a
+		// strictly positive cross product. Zero is a collinear vertex and a
+		// negative cross is a reflex vertex.
+		for (int i = 0; i < inputCount; i++)
+		{
+			int next = (i + 1) % inputCount;
+			int nextNext = (i + 2) % inputCount;
+			Vector2D firstEdge = shape.vertices[next] - shape.vertices[i];
+			Vector2D secondEdge = shape.vertices[nextNext] - shape.vertices[next];
+			if (Vector2D.Cross(firstEdge, secondEdge) <= WindingEpsilon)
+			{
+				// Leave the output at its default so a failed call never hands back
+				// a partially copied (and still "valid" looking) polygon.
+				shape = default;
+				return false;
+			}
+		}
+
+		shape.restitution = restitution;
+		shape.friction = friction;
+
+		// Outward normals: for CCW winding the right-hand perpendicular of each
+		// edge points away from the interior.
+		for (int i = 0; i < inputCount; i++)
+		{
+			int next = (i + 1) % inputCount;
+			Vector2D edge = shape.vertices[next] - shape.vertices[i];
+			shape.normals[i] = .(edge.y, -edge.x).Normalized;
+		}
+
+		return true;
+	}
+
+	public bool IsValid()
+	{
+		return count >= MinVertices && count <= MaxVertices;
+	}
+
+	public Vector2D GetNormal(int index)
+	{
+		return normals[index];
+	}
+
+	public float ComputeArea()
+	{
+		if (!IsValid())
+			return 0.0f;
+
+		float doubleArea = 0.0f;
+		for (int i = 0; i < count; i++)
+		{
+			int next = (i + 1) % count;
+			doubleArea += Vector2D.Cross(vertices[i], vertices[next]);
+		}
+
+		return 0.5f * doubleArea;
+	}
+
+	public Vector2D ComputeCentroid()
+	{
+		if (!IsValid())
+			return .Zero;
+
+		float doubleArea = 0.0f;
+		float weightedX = 0.0f;
+		float weightedY = 0.0f;
+
+		for (int i = 0; i < count; i++)
+		{
+			int next = (i + 1) % count;
+			Vector2D current = vertices[i];
+			Vector2D following = vertices[next];
+			float cross = Vector2D.Cross(current, following);
+
+			doubleArea += cross;
+			weightedX += (current.x + following.x) * cross;
+			weightedY += (current.y + following.y) * cross;
+		}
+
+		if (Math.Abs(doubleArea) <= PhysicsMath.Epsilon)
+			return .Zero;
+
+		// 1 / (6 * area), with area = doubleArea / 2.
+		float inverse = 1.0f / (3.0f * doubleArea);
+		return .(weightedX * inverse, weightedY * inverse);
+	}
+
+	// Inertia about the polygon's own centroid. computed about the body origin
+	// first, then shifted with the parallel axis theorem.
+	public float ComputeInertia(float mass)
+	{
+		if (mass <= 0.0f || !IsValid())
+			return 0.0f;
+
+		float doubleArea = 0.0f;
+		float secondMoment = 0.0f;
+
+		for (int i = 0; i < count; i++)
+		{
+			int next = (i + 1) % count;
+			Vector2D current = vertices[i];
+			Vector2D following = vertices[next];
+			float cross = Vector2D.Cross(current, following);
+
+			doubleArea += cross;
+			secondMoment += cross * (Vector2D.Dot(current, current)
+				+ Vector2D.Dot(current, following)
+				+ Vector2D.Dot(following, following));
+		}
+
+		if (doubleArea <= PhysicsMath.Epsilon)
+			return 0.0f;
+
+		// I_origin = m / (12 * area) * sum, and 12 * area = 6 * doubleArea.
+		float aboutOrigin = mass * secondMoment / (6.0f * doubleArea);
+		Vector2D centroid = ComputeCentroid();
+		return Math.Max(aboutOrigin - mass * centroid.LengthSquared, 0.0f);
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		if (!IsValid())
+			return .(bodyPosition, bodyPosition);
+
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
+
+		Vector2D local = vertices[0];
+		Vector2D first = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+		Vector2D min = first;
+		Vector2D max = first;
+
+		for (int i = 1; i < count; i++)
+		{
+			local = vertices[i];
+			Vector2D world = bodyPosition + .(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+			min = Vector2D.Min(min, world);
+			max = Vector2D.Max(max, world);
+		}
+
+		return .(min, max);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/SegmentShape.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// A one-sided line segment between two body-local points. Segments carry no
+// thickness and no mass, so they behave as massless terrain edges; a body made
+// only of segments stays at zero inertia and is normally static.
+//
+// The one-sided surface faces the left of p1 -> p2 (the counter-clockwise
+// perpendicular), so a floor authored left-to-right at y = 0 faces up. The
+// optional ghost vertices are the neighbouring polyline vertices; the
+// narrowphase uses them to clamp contact normals at seams so a capsule or shape
+// sliding along tiled chain terrain never snags on an internal edge.
+public struct SegmentShape
+{
+	public Vector2D p1;
+	public Vector2D p2;
+	public Vector2D ghostPrev;
+	public Vector2D ghostNext;
+	public bool hasGhostVertices;
+	public bool isOneSided;
+	public float restitution;
+	public float friction;
+
+	public this()
+	{
+		p1 = .Zero;
+		p2 = .Zero;
+		ghostPrev = .Zero;
+		ghostNext = .Zero;
+		hasGhostVertices = false;
+		isOneSided = true;
+		restitution = 0.0f;
+		friction = 0.0f;
+	}
+
+	public this(
+		Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f,
+		bool isOneSided = true, bool hasGhostVertices = false,
+		Vector2D ghostPrev = .Zero, Vector2D ghostNext = .Zero)
+	{
+		this.p1 = p1;
+		this.p2 = p2;
+		this.ghostPrev = ghostPrev;
+		this.ghostNext = ghostNext;
+		this.hasGhostVertices = hasGhostVertices;
+		this.isOneSided = isOneSided;
+		this.restitution = restitution;
+		this.friction = friction;
+	}
+
+	public float Length => (p2 - p1).Length;
+
+	public Vector2D GetCenter()
+	{
+		return (p1 + p2) * 0.5f;
+	}
+
+	public float ComputeArea()
+	{
+		return 0.0f;
+	}
+
+	public Vector2D ComputeCentroid()
+	{
+		return GetCenter();
+	}
+
+	public float ComputeInertia(float mass)
+	{
+		return 0.0f;
+	}
+
+	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)
+	{
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
+
+		Vector2D a = bodyPosition + .(p1.x * cos - p1.y * sin, p1.x * sin + p1.y * cos);
+		Vector2D b = bodyPosition + .(p2.x * cos - p2.y * sin, p2.x * sin + p2.y * cos);
+
+		return .(Vector2D.Min(a, b), Vector2D.Max(a, b));
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Colliders/ShapeStorage.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// Per-shape metadata shared by every typed pool. Shapes of one body form an
+// intrusive singly linked list (firstShapeIndices[bodyIndex] -> nextShapeIndex)
+// so a body with several collider pieces costs no per-body allocation.
+public struct ShapeMeta
+{
+	public ColliderType type;
+	public CollisionFilter filter;
+	public float restitution;
+	public float friction;
+	public int bodyIndex;
+	public int nextShapeIndex;
+	public int poolIndex;
+	public uint32 generation;
+	public bool active;
+	public bool isSensor;
+
+	// Mass per unit area. A body in Density mass mode derives its total mass from
+	// the sum of area * density; an explicit-mass body uses density only to weigh
+	// each shape's share of that mass. Zero makes a shape massless.
+	public float density;
+}
+
+// Structure of Arrays storage for every collider shape in the world. Each shape
+// type owns a packed typed pool, while ShapeMeta indexes stay stable for ShapeId
+// handles and carry the generation used to invalidate removed shapes.
+public class ShapeStorage
+{
+	public List<CircleShape> circles = new .() ~ delete _;
+	public List<BoxShape> boxes = new .() ~ delete _;
+	public List<CapsuleShape> capsules = new .() ~ delete _;
+	public List<PolygonShape> polygons = new .() ~ delete _;
+	public List<SegmentShape> segments = new .() ~ delete _;
+	public List<ChainShape> chains = new .() ~ delete _;
+	public List<ShapeMeta> metas = new .() ~ delete _;
+
+	// Head of each body's shape list, indexed by body slot.
+	public List<int> firstShapeIndices = new .() ~ delete _;
+
+	// Shared vertex pool used by chain shapes (segments are addressed as a range
+	// inside this list). Free ranges are coalesced lazily by first-fit reuse.
+	public List<Vector2D> chainVertices = new .() ~ delete _;
+
+	public List<int> freeMetas = new .() ~ delete _;
+	public List<int> freeCircles = new .() ~ delete _;
+	public List<int> freeBoxes = new .() ~ delete _;
+	public List<int> freeCapsules = new .() ~ delete _;
+	public List<int> freePolygons = new .() ~ delete _;
+	public List<int> freeSegments = new .() ~ delete _;
+	public List<int> freeChains = new .() ~ delete _;
+	public List<int> freeChainStarts = new .() ~ delete _;
+	public List<int> freeChainCounts = new .() ~ delete _;
+
+	public void EnsureBodyCapacity(int bodyCount)
+	{
+		while (firstShapeIndices.Count < bodyCount)
+			firstShapeIndices.Add(-1);
+	}
+
+	public bool IsShapeValid(ShapeId id)
+	{
+		int metaIndex;
+		return TryGetMeta(id, out metaIndex);
+	}
+
+	public bool TryGetMeta(ShapeId id, out int metaIndex)
+	{
+		metaIndex = (int)id.index;
+		if (!id.IsValid || metaIndex < 0 || metaIndex >= metas.Count)
+			return false;
+		if (!metas[metaIndex].active || metas[metaIndex].generation != id.generation)
+			return false;
+		return true;
+	}
+
+	public int GetFirstShapeIndex(int bodyIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= firstShapeIndices.Count)
+			return -1;
+		return firstShapeIndices[bodyIndex];
+	}
+
+	public int GetNextShapeIndex(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return -1;
+		return metas[shapeIndex].nextShapeIndex;
+	}
+
+	public ColliderType GetShapeType(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count || !metas[shapeIndex].active)
+			return .None;
+		return metas[shapeIndex].type;
+	}
+
+	public ColliderType GetFirstShapeType(int bodyIndex)
+	{
+		return GetShapeType(GetFirstShapeIndex(bodyIndex));
+	}
+
+	public ShapeId AddCircle(int bodyIndex, CircleShape shape, CollisionFilter filter, float density = 1.0f)
+	{
+		int metaIndex = AllocateMeta(.Circle, bodyIndex, filter, shape.restitution, shape.friction, density);
+
+		int poolIndex;
+		if (freeCircles.Count > 0)
+			poolIndex = freeCircles.PopBack();
+		else
+			poolIndex = circles.Count;
+
+		while (circles.Count <= poolIndex)
+			circles.Add(CircleShape(0.0f));
+
+		circles[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	public ShapeId AddBox(int bodyIndex, BoxShape shape, CollisionFilter filter, float density = 1.0f)
+	{
+		int metaIndex = AllocateMeta(.Box, bodyIndex, filter, shape.restitution, shape.friction, density);
+
+		int poolIndex;
+		if (freeBoxes.Count > 0)
+			poolIndex = freeBoxes.PopBack();
+		else
+			poolIndex = boxes.Count;
+
+		while (boxes.Count <= poolIndex)
+			boxes.Add(BoxShape(0.0f, 0.0f));
+
+		boxes[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	public ShapeId AddCapsule(int bodyIndex, CapsuleShape shape, CollisionFilter filter, float density = 1.0f)
+	{
+		int metaIndex = AllocateMeta(.Capsule, bodyIndex, filter, shape.restitution, shape.friction, density);
+
+		int poolIndex;
+		if (freeCapsules.Count > 0)
+			poolIndex = freeCapsules.PopBack();
+		else
+			poolIndex = capsules.Count;
+
+		while (capsules.Count <= poolIndex)
+			capsules.Add(CapsuleShape());
+
+		capsules[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	// The caller is expected to pass a shape produced by PolygonShape.TryCreate;
+	// the pool never validates or rewinds vertices itself.
+	public ShapeId AddPolygon(int bodyIndex, PolygonShape shape, CollisionFilter filter, float density = 1.0f)
+	{
+		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction, density);
+
+		int poolIndex;
+		if (freePolygons.Count > 0)
+			poolIndex = freePolygons.PopBack();
+		else
+			poolIndex = polygons.Count;
+
+		while (polygons.Count <= poolIndex)
+			polygons.Add(PolygonShape());
+
+		polygons[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	public ShapeId AddSegment(int bodyIndex, SegmentShape shape, CollisionFilter filter, float density = 1.0f)
+	{
+		int metaIndex = AllocateMeta(.Segment, bodyIndex, filter, shape.restitution, shape.friction, density);
+
+		int poolIndex;
+		if (freeSegments.Count > 0)
+			poolIndex = freeSegments.PopBack();
+		else
+			poolIndex = segments.Count;
+
+		while (segments.Count <= poolIndex)
+			segments.Add(SegmentShape());
+
+		segments[poolIndex] = shape;
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	// Copies the polyline into the shared vertex pool. The shape keeps a
+	// reference to the pool List plus its [start, start + count) range.
+	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f)
+	{
+		if (vertexValues.Length < 2)
+			return ShapeId.Invalid;
+
+		int start = AllocateChainVertices(vertexValues);
+		if (start < 0)
+			return ShapeId.Invalid;
+
+		int metaIndex = AllocateMeta(.Chain, bodyIndex, filter, restitution, friction, density);
+
+		int poolIndex;
+		if (freeChains.Count > 0)
+			poolIndex = freeChains.PopBack();
+		else
+			poolIndex = chains.Count;
+
+		while (chains.Count <= poolIndex)
+			chains.Add(ChainShape());
+
+		chains[poolIndex] = .(chainVertices, start, vertexValues.Length, loop, restitution, friction);
+		metas[metaIndex].poolIndex = poolIndex;
+		LinkShape(bodyIndex, metaIndex);
+		return .((uint32)metaIndex, metas[metaIndex].generation);
+	}
+
+	public bool RemoveShape(ShapeId id)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		FreeSlot(metaIndex);
+		return true;
+	}
+
+	public void RemoveShapesOfBody(int bodyIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= firstShapeIndices.Count)
+			return;
+
+		int shapeIndex = firstShapeIndices[bodyIndex];
+		firstShapeIndices[bodyIndex] = -1;
+
+		while (shapeIndex >= 0)
+		{
+			int next = metas[shapeIndex].nextShapeIndex;
+			FreeSlot(shapeIndex);
+			shapeIndex = next;
+		}
+	}
+
+	public int GetShapeCount(int bodyIndex)
+	{
+		int count = 0;
+		for (int shapeIndex = GetFirstShapeIndex(bodyIndex); shapeIndex >= 0; shapeIndex = GetNextShapeIndex(shapeIndex))
+			count++;
+		return count;
+	}
+
+	// Sensor shapes produce overlap events but never an impulse response.
+	public bool SetSensor(ShapeId id, bool isSensor)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+
+		metas[metaIndex].isSensor = isSensor;
+		return true;
+	}
+
+	public bool IsSensor(ShapeId id)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+		return metas[metaIndex].isSensor;
+	}
+
+	// Per-shape mass density (mass per square meter). Negative values are clamped
+	// to zero, which makes the shape contribute no mass.
+	public bool SetDensity(ShapeId id, float density)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+
+		metas[metaIndex].density = density > 0.0f ? density : 0.0f;
+		return true;
+	}
+
+	public bool TryGetDensity(ShapeId id, out float density)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			density = 1.0f;
+			return false;
+		}
+		density = metas[metaIndex].density;
+		return true;
+	}
+
+	public float GetShapeDensity(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count || !metas[shapeIndex].active)
+			return 1.0f;
+		return metas[shapeIndex].density;
+	}
+
+	// area * density: the shape's share of the body mass. For an explicit-mass
+	// body this is only a distribution weight; for a Density-mode body it is the
+	// shape's mass itself.
+	public float GetShapeMassWeight(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count || !metas[shapeIndex].active)
+			return 0.0f;
+		return GetShapeArea(shapeIndex) * metas[shapeIndex].density;
+	}
+
+	// Body-level sensor state used by the narrowphase: a pair is a sensor pair
+	// when either body's primary shape is a sensor, matching how body-level
+	// collision filters are derived.
+	public bool IsFirstShapeSensor(int bodyIndex)
+	{
+		int shapeIndex = GetFirstShapeIndex(bodyIndex);
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		return metas[shapeIndex].active && metas[shapeIndex].isSensor;
+	}
+
+	public bool TryGetCircleAt(int shapeIndex, out CircleShape shape)
+	{
+		shape = CircleShape(0.0f);
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Circle)
+			return false;
+		shape = circles[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetBoxAt(int shapeIndex, out BoxShape shape)
+	{
+		shape = BoxShape(0.0f, 0.0f);
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Box)
+			return false;
+		shape = boxes[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetCapsuleAt(int shapeIndex, out CapsuleShape shape)
+	{
+		shape = CapsuleShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Capsule)
+			return false;
+		shape = capsules[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetPolygonAt(int shapeIndex, out PolygonShape shape)
+	{
+		shape = PolygonShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Polygon)
+			return false;
+		shape = polygons[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetSegmentAt(int shapeIndex, out SegmentShape shape)
+	{
+		shape = SegmentShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Segment)
+			return false;
+		shape = segments[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetChainAt(int shapeIndex, out ChainShape shape)
+	{
+		shape = ChainShape();
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return false;
+		var meta = ref metas[shapeIndex];
+		if (!meta.active || meta.type != .Chain)
+			return false;
+		shape = chains[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetCircle(ShapeId id, out CircleShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = CircleShape(0.0f);
+			return false;
+		}
+		return TryGetCircleAt(metaIndex, out shape);
+	}
+
+	public bool TryGetBox(ShapeId id, out BoxShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = BoxShape(0.0f, 0.0f);
+			return false;
+		}
+		return TryGetBoxAt(metaIndex, out shape);
+	}
+
+	public bool TryGetCapsule(ShapeId id, out CapsuleShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = CapsuleShape();
+			return false;
+		}
+		return TryGetCapsuleAt(metaIndex, out shape);
+	}
+
+	public bool TryGetPolygon(ShapeId id, out PolygonShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = PolygonShape();
+			return false;
+		}
+		return TryGetPolygonAt(metaIndex, out shape);
+	}
+
+	public bool TryGetSegment(ShapeId id, out SegmentShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = SegmentShape();
+			return false;
+		}
+		return TryGetSegmentAt(metaIndex, out shape);
+	}
+
+	public bool TryGetChain(ShapeId id, out ChainShape shape)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			shape = ChainShape();
+			return false;
+		}
+		return TryGetChainAt(metaIndex, out shape);
+	}
+
+	// Area of the shape in square meters; unknown/not-yet-implemented types
+	// contribute no mass.
+	public float GetShapeArea(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return 0.0f;
+
+		var meta = ref metas[shapeIndex];
+		switch (meta.type)
+		{
+		case .Circle:
+			{
+				CircleShape circle = circles[meta.poolIndex];
+				return PhysicsMath.Pi * circle.radius * circle.radius;
+			}
+		case .Box:
+			{
+				BoxShape boxShape = boxes[meta.poolIndex];
+				return boxShape.Width * boxShape.Height;
+			}
+		case .Capsule:
+			return capsules[meta.poolIndex].ComputeArea();
+		case .Polygon:
+			return polygons[meta.poolIndex].ComputeArea();
+		case .Segment:
+			return segments[meta.poolIndex].ComputeArea();
+		case .Chain:
+			return chains[meta.poolIndex].ComputeArea();
+		default:
+			return 0.0f;
+		}
+	}
+
+	// Body-local centroid of the shape (offsets are stored unrotated).
+	public Vector2D GetShapeCentroid(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return .Zero;
+
+		var meta = ref metas[shapeIndex];
+		switch (meta.type)
+		{
+		case .Circle: return circles[meta.poolIndex].offset;
+		case .Box: return boxes[meta.poolIndex].offset;
+		case .Capsule: return capsules[meta.poolIndex].ComputeCentroid();
+		case .Polygon: return polygons[meta.poolIndex].ComputeCentroid();
+		case .Segment: return segments[meta.poolIndex].ComputeCentroid();
+		case .Chain: return chains[meta.poolIndex].ComputeCentroid();
+		default: return .Zero;
+		}
+	}
+
+	// Inertia about the shape's own centroid for the given shape mass.
+	public float GetShapeInertia(int shapeIndex, float shapeMass)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+			return 0.0f;
+
+		var meta = ref metas[shapeIndex];
+		switch (meta.type)
+		{
+		case .Circle: return circles[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Box: return boxes[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Capsule: return capsules[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Polygon: return polygons[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Segment: return segments[meta.poolIndex].ComputeInertia(shapeMass);
+		case .Chain: return chains[meta.poolIndex].ComputeInertia(shapeMass);
+		default: return 0.0f;
+		}
+	}
+
+	public bool TryComputeShapeAABB(int shapeIndex, Vector2D bodyPosition, float bodyRotation, out AABB aabb)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count)
+		{
+			aabb = .(bodyPosition, bodyPosition);
+			return false;
+		}
+
+		var meta = ref metas[shapeIndex];
+		switch (meta.type)
+		{
+		case .Circle:
+			aabb = circles[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Box:
+			aabb = boxes[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Capsule:
+			aabb = capsules[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Polygon:
+			aabb = polygons[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Segment:
+			aabb = segments[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		case .Chain:
+			aabb = chains[meta.poolIndex].ComputeAABB(bodyPosition, bodyRotation);
+			return true;
+		default:
+			aabb = .(bodyPosition, bodyPosition);
+			return true;
+		}
+	}
+
+	public int AllocateChainVertices(Span<Vector2D> values)
+	{
+		int count = values.Length;
+		if (count <= 0)
+			return -1;
+
+		for (int i = 0; i < freeChainStarts.Count; i++)
+		{
+			if (freeChainCounts[i] < count)
+				continue;
+
+			int start = freeChainStarts[i];
+			int remaining = freeChainCounts[i] - count;
+			if (remaining > 0)
+			{
+				freeChainStarts[i] = start + count;
+				freeChainCounts[i] = remaining;
+			}
+			else
+			{
+				freeChainStarts.RemoveAt(i);
+				freeChainCounts.RemoveAt(i);
+			}
+
+			for (int v = 0; v < count; v++)
+				chainVertices[start + v] = values[v];
+			return start;
+		}
+
+		int newStart = chainVertices.Count;
+		for (int v = 0; v < count; v++)
+			chainVertices.Add(values[v]);
+		return newStart;
+	}
+
+	public void FreeChainVertices(int start, int count)
+	{
+		if (start < 0 || count <= 0)
+			return;
+		freeChainStarts.Add(start);
+		freeChainCounts.Add(count);
+	}
+
+	public Vector2D GetChainVertex(int start, int offset)
+	{
+		int index = start + offset;
+		if (start < 0 || index < 0 || index >= chainVertices.Count)
+			return .Zero;
+		return chainVertices[index];
+	}
+
+	private int AllocateMeta(ColliderType type, int bodyIndex, CollisionFilter filter, float restitution, float friction, float density)
+	{
+		int metaIndex;
+		if (freeMetas.Count > 0)
+			metaIndex = freeMetas.PopBack();
+		else
+			metaIndex = metas.Count;
+
+		while (metas.Count <= metaIndex)
+			metas.Add(ShapeMeta());
+
+		var meta = ref metas[metaIndex];
+		meta.type = type;
+		meta.filter = filter.IsUnset ? CollisionFilter.Default : filter;
+		meta.restitution = restitution;
+		meta.friction = friction;
+		meta.bodyIndex = bodyIndex;
+		meta.nextShapeIndex = -1;
+		meta.poolIndex = -1;
+		meta.active = true;
+		meta.isSensor = false;
+		meta.density = density > 0.0f ? density : 0.0f;
+		meta.generation++;
+		if (meta.generation == 0)
+			meta.generation = 1;
+		return metaIndex;
+	}
+
+	// Appends to the body's list so the first shape added stays the primary
+	// shape used by the legacy single-shape narrowphase.
+	private void LinkShape(int bodyIndex, int metaIndex)
+	{
+		EnsureBodyCapacity(bodyIndex + 1);
+		metas[metaIndex].bodyIndex = bodyIndex;
+		metas[metaIndex].nextShapeIndex = -1;
+
+		if (firstShapeIndices[bodyIndex] < 0)
+		{
+			firstShapeIndices[bodyIndex] = metaIndex;
+			return;
+		}
+
+		int current = firstShapeIndices[bodyIndex];
+		while (metas[current].nextShapeIndex >= 0)
+			current = metas[current].nextShapeIndex;
+		metas[current].nextShapeIndex = metaIndex;
+	}
+
+	private void UnlinkShape(int bodyIndex, int metaIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= firstShapeIndices.Count)
+			return;
+
+		if (firstShapeIndices[bodyIndex] == metaIndex)
+		{
+			firstShapeIndices[bodyIndex] = metas[metaIndex].nextShapeIndex;
+			return;
+		}
+
+		int current = firstShapeIndices[bodyIndex];
+		while (current >= 0)
+		{
+			int next = metas[current].nextShapeIndex;
+			if (next == metaIndex)
+			{
+				metas[current].nextShapeIndex = metas[metaIndex].nextShapeIndex;
+				return;
+			}
+			current = next;
+		}
+	}
+
+	private void FreeSlot(int metaIndex)
+	{
+		var meta = ref metas[metaIndex];
+		UnlinkShape(meta.bodyIndex, metaIndex);
+
+		switch (meta.type)
+		{
+		case .Circle: freeCircles.Add(meta.poolIndex);
+		case .Box: freeBoxes.Add(meta.poolIndex);
+		case .Capsule: freeCapsules.Add(meta.poolIndex);
+		case .Polygon: freePolygons.Add(meta.poolIndex);
+		case .Segment: freeSegments.Add(meta.poolIndex);
+		case .Chain:
+			{
+				ChainShape chain = chains[meta.poolIndex];
+				if (chain.start >= 0)
+					FreeChainVertices(chain.start, chain.count);
+				freeChains.Add(meta.poolIndex);
+			}
+		default: break;
+		}
+
+		meta.type = .None;
+		meta.active = false;
+		meta.isSensor = false;
+		meta.density = 1.0f;
+		meta.bodyIndex = -1;
+		meta.nextShapeIndex = -1;
+		meta.poolIndex = -1;
+		meta.generation++;
+		if (meta.generation == 0)
+			meta.generation = 1;
+
+		freeMetas.Add(metaIndex);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/BroadphaseSAP.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// One-dimensional sweep-and-prune broadphase. Body AABBs (expanded by
+// BroadphaseMargin) are kept in an insertion-sorted list keyed by the interval's
+// minimum X. Because positions change little between ticks, the list stays
+// almost sorted and each update costs O(n + inversions) instead of a resort.
+//
+// The sweep walks the sorted list, breaks as soon as a later interval starts
+// past the current interval's maximum X, tests Y overlap, applies
+// CollisionFilter.ShouldCollide plus the static/sleeping culling rules, and emits
+// canonical uint64 pairs with the lower body slot index in the high half. The
+// emitted list is insertion-sorted by pair key so the narrowphase input is
+// independent of insertion and X order.
+//
+// Pairs are keyed by slot index rather than BodyId: the caller (PhysicsWorld)
+// resolves the handles for the current tick, so pairs never survive a body
+// destruction long enough to alias a reused slot.
+public class BroadphaseSAP
+{
+	// Candidate pairs from the last Update(): ascending canonical pair keys.
+	public List<uint64> pairs = new .() ~ delete _;
+
+	// Body slot indices currently tracked, sorted by their expanded minX.
+	private List<int> order = new .() ~ delete _;
+
+	// Per-slot proxies mirrored from BodyStorage. Indexed by body slot index.
+	private List<bool> inOrder = new .() ~ delete _;
+	private List<float> minXs = new .() ~ delete _;
+	private List<float> maxXs = new .() ~ delete _;
+	private List<float> minYs = new .() ~ delete _;
+	private List<float> maxYs = new .() ~ delete _;
+	private List<bool> bodyStatic = new .() ~ delete _;
+	private List<bool> bodySleeping = new .() ~ delete _;
+	private List<CollisionFilter> bodyFilters = new .() ~ delete _;
+
+	public int PairCount => pairs.Count;
+
+	// Canonical pair key: lower slot index in the high half, higher in the low
+	// half, matching ContactManifold.ComputePairKey's packing.
+	public static uint64 MakePairKey(int indexA, int indexB)
+	{
+		uint32 lowIndex = indexA <= indexB ? (uint32)indexA : (uint32)indexB;
+		uint32 highIndex = indexA <= indexB ? (uint32)indexB : (uint32)indexA;
+		return ((uint64)lowIndex << 32) | (uint64)highIndex;
+	}
+
+	public static int PairLowIndex(uint64 pairKey)
+	{
+		return (int)(pairKey >> 32);
+	}
+
+	public static int PairHighIndex(uint64 pairKey)
+	{
+		return (int)(pairKey & 0xFFFFFFFF);
+	}
+
+	// Rebuilds the sorted interval list from the storage's current AABBs, flags
+	// and collision filters, then emits all candidate pairs. Zero steady-state
+	// allocations: every list keeps its capacity across ticks.
+	public void Update(BodyStorage storage)
+	{
+		Update(storage, null);
+	}
+
+	// With joints, any enabled joint between the two bodies that cleared its
+	// CollideConnected flag drops the pair before narrowphase.
+	public void Update(BodyStorage storage, JointStorage joints)
+	{
+		int slotCount = storage.generations.Count;
+		EnsureCapacity(slotCount);
+
+		float margin = PhysicsSettings.BroadphaseMargin;
+
+		// 1. Drop entries that were destroyed or lost their last shape.
+		int writeIndex = 0;
+		for (int readIndex = 0; readIndex < order.Count; readIndex++)
+		{
+			int index = order[readIndex];
+			if (!IsEligible(storage, index))
+			{
+				inOrder[index] = false;
+				continue;
+			}
+
+			order[writeIndex] = index;
+			writeIndex++;
+		}
+		order.Resize(writeIndex);
+
+		// 2. Append bodies that became eligible since the previous update.
+		for (int index = 0; index < slotCount; index++)
+		{
+			if (inOrder[index] || !IsEligible(storage, index))
+				continue;
+
+			inOrder[index] = true;
+			order.Add(index);
+		}
+
+		// 3. Refresh the per-body proxies from the storage state.
+		for (int i = 0; i < order.Count; i++)
+		{
+			int index = order[i];
+			AABB aabb = storage.bodyAABBs[index];
+
+			minXs[index] = aabb.min.x - margin;
+			maxXs[index] = aabb.max.x + margin;
+			minYs[index] = aabb.min.y - margin;
+			maxYs[index] = aabb.max.y + margin;
+			bodyStatic[index] = storage.flags[index].HasFlag(.IsStatic);
+			bodySleeping[index] = storage.flags[index].HasFlag(.IsSleeping);
+			bodyFilters[index] = storage.GetCollisionFilter(index);
+		}
+
+		// 4. Insertion sort by expanded minX. Ties break on slot index so the
+		// order is a pure function of the simulation state.
+		for (int i = 1; i < order.Count; i++)
+		{
+			int current = order[i];
+			float key = minXs[current];
+			int j = i - 1;
+
+			while (j >= 0)
+			{
+				int other = order[j];
+				if (minXs[other] < key || (minXs[other] == key && other < current))
+					break;
+
+				order[j + 1] = other;
+				j--;
+			}
+
+			order[j + 1] = current;
+		}
+
+		// 5. Sweep the sorted intervals, cull the impossible pairs, emit the rest.
+		pairs.Clear();
+		for (int i = 0; i < order.Count; i++)
+		{
+			int indexA = order[i];
+			float maxXA = maxXs[indexA];
+			float minYA = minYs[indexA];
+			float maxYA = maxYs[indexA];
+			bool staticA = bodyStatic[indexA];
+			bool sleepingA = bodySleeping[indexA];
+			CollisionFilter filterA = bodyFilters[indexA];
+
+			for (int j = i + 1; j < order.Count; j++)
+			{
+				int indexB = order[j];
+
+				// The list is sorted by minX, so every later interval starts at
+				// or after this one and the sweep can stop at the first gap.
+				if (minXs[indexB] > maxXA)
+					break;
+
+				if (minYA > maxYs[indexB] || maxYA < minYs[indexB])
+					continue;
+
+				bool staticB = bodyStatic[indexB];
+				bool sleepingB = bodySleeping[indexB];
+
+				// Static bodies never move relative to each other.
+				if (staticA && staticB)
+					continue;
+
+				// Sleeping bodies only need a pair when an awake dynamic body
+				// could touch them; sleeping-vs-sleeping and sleeping-vs-static
+				// cannot wake either side.
+				if (sleepingA && (sleepingB || staticB))
+					continue;
+				if (sleepingB && staticA)
+					continue;
+
+				if (!filterA.ShouldCollide(bodyFilters[indexB]))
+					continue;
+
+				// Joints with collideConnected == false suppress the pair.
+				if (joints != null && joints.SuppressesContact(indexA, indexB))
+					continue;
+
+				pairs.Add(MakePairKey(indexA, indexB));
+			}
+		}
+
+		// 6. Deterministic output order for the narrowphase consumer.
+		InsertionSortPairs();
+	}
+
+	// Sum of the reusable list capacities, used by the zero-allocation check.
+	public int GetBufferCapacity()
+	{
+		return pairs.Capacity + order.Capacity + inOrder.Capacity
+			+ minXs.Capacity + maxXs.Capacity + minYs.Capacity + maxYs.Capacity
+			+ bodyStatic.Capacity + bodySleeping.Capacity + bodyFilters.Capacity;
+	}
+
+	// Clears the broadphase after a snapshot restore so the next Update rebuilds
+	// from the restored slots instead of trusting stale sorted entries.
+	public void Clear()
+	{
+		pairs.Clear();
+		order.Clear();
+		for (int i = 0; i < inOrder.Count; i++)
+			inOrder[i] = false;
+	}
+
+	private static bool IsEligible(BodyStorage storage, int index)
+	{
+		return index >= 0 && index < storage.generations.Count
+			&& storage.active[index]
+			&& storage.colliderTypes[index] != .None;
+	}
+
+	private void EnsureCapacity(int slotCount)
+	{
+		while (inOrder.Count < slotCount)
+		{
+			inOrder.Add(false);
+			minXs.Add(0.0f);
+			maxXs.Add(0.0f);
+			minYs.Add(0.0f);
+			maxYs.Add(0.0f);
+			bodyStatic.Add(false);
+			bodySleeping.Add(false);
+			bodyFilters.Add(CollisionFilter.Default);
+		}
+	}
+
+	private void InsertionSortPairs()
+	{
+		for (int i = 1; i < pairs.Count; i++)
+		{
+			uint64 current = pairs[i];
+			int j = i - 1;
+
+			while (j >= 0 && pairs[j] > current)
+			{
+				pairs[j + 1] = pairs[j];
+				j--;
+			}
+
+			pairs[j + 1] = current;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/CollisionDetector.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// Narrowphase for every solid collider primitive. Every pair is dispatched in a
+// canonical order (typeA <= typeB, then body index) and the result is mirrored
+// back to the caller's order afterwards, so Detect(A, B) and Detect(B, A) run
+// exactly the same arithmetic and differ only by swapped body handles and a
+// negated normal. The manifold normal always points from bodyB toward bodyA.
+//
+// Chain bodies are decomposed into AABB-filtered segment sub-manifolds, each
+// stamped with a deterministic (shapeIndex, segmentIndex) subKey and using the
+// adjacent chain vertices as ghost neighbours so contact normals never snag on
+// an internal seam.
+public static class CollisionDetector
+{
+	private const float Epsilon = 0.00001f;
+	private const float ParallelTolerance = 0.0001f;
+
+	// Capsules need a wider parallelism margin than exact geometry. Two capsule
+	// sides that are within a couple of degrees are a line contact in practice,
+	// and emitting both endpoints stops them rocking forever between the 2-point
+	// parallel branch and the 1-point closest-feature branch (which otherwise
+	// keeps settled capsule piles permanently above the sleep tolerance).
+	private const float CapsuleSideTolerance = 0.05f;
+	private const float CapsuleFaceTolerance = 0.05f;
+	private const float NormalTieTolerance = 0.00001f;
+	private const float GhostTolerance = 0.0001f;
+
+	// Feature slots used to build stable contact feature ids.
+	private const uint32 FeaturePoint = 0;
+
+	// Canonical pair after the type/body-index ordering swap. The dispatch
+	// routines always work on (indexA, typeA) <= (indexB, typeB) and the saved
+	// caller order is restored on the finished manifold.
+	private struct CanonicalPair
+	{
+		public BodyId canonicalA;
+		public BodyId canonicalB;
+		public int indexA;
+		public int indexB;
+		public ColliderType typeA;
+		public ColliderType typeB;
+		public bool swapped;
+		public uint64 pairKey;
+	}
+
+	// Convex polygon in world space, used by the polygon SAT and by the segment
+	// routines (a box is converted to the same representation).
+	private struct WorldPolygon
+	{
+		public int count;
+		public Vector2D center;
+		public Vector2D[PolygonShape.MaxVertices] vertices;
+		public Vector2D[PolygonShape.MaxVertices] normals;
+
+		public static WorldPolygon FromPolygon(PolygonShape shape, Vector2D bodyPosition, float rotation)
+		{
+			WorldPolygon result = .();
+			if (!shape.IsValid())
+				return result;
+
+			result.count = shape.count;
+			Vector2D sum = .Zero;
+			for (int i = 0; i < shape.count; i++)
+			{
+				Vector2D world = bodyPosition + shape.vertices[i].Rotate(rotation);
+				result.vertices[i] = world;
+				result.normals[i] = shape.normals[i].Rotate(rotation);
+				sum += world;
+			}
+			result.center = sum / (float)shape.count;
+			return result;
+		}
+
+		public static WorldPolygon FromOrientedBox(Vector2D center, float rotation, Vector2D halfExtents)
+		{
+			WorldPolygon result = .();
+			result.count = 4;
+
+			float cos = Math.Cos(rotation);
+			float sin = Math.Sin(rotation);
+			Vector2D axisX = .(cos, sin);
+			Vector2D axisY = .(-sin, cos);
+			Vector2D extentX = axisX * halfExtents.x;
+			Vector2D extentY = axisY * halfExtents.y;
+
+			result.vertices[0] = center - extentX - extentY;
+			result.vertices[1] = center + extentX - extentY;
+			result.vertices[2] = center + extentX + extentY;
+			result.vertices[3] = center - extentX + extentY;
+			result.center = center;
+
+			for (int i = 0; i < 4; i++)
+			{
+				Vector2D edge = result.vertices[(i + 1) % 4] - result.vertices[i];
+				result.normals[i] = .(edge.y, -edge.x).Normalized;
+			}
+			return result;
+		}
+
+		public float ProjectRadius(Vector2D axis)
+		{
+			float result = -float.MaxValue;
+			for (int i = 0; i < count; i++)
+			{
+				float projection = Vector2D.Dot(vertices[i] - center, axis);
+				if (projection > result)
+					result = projection;
+			}
+			return result;
+		}
+	}
+
+	private struct AxisTest
+	{
+		public bool overlaps;
+		public float penetration;
+		public Vector2D normal;
+	}
+
+	// Orthonormal box frame used by the box-box and box-capsule routines.
+	private struct OBB
+	{
+		public Vector2D center;
+		public Vector2D axisX;
+		public Vector2D axisY;
+		public Vector2D halfExtents;
+
+		public static OBB Create(Vector2D center, float rotation, Vector2D halfExtents)
+		{
+			float cos = Math.Cos(rotation);
+			float sin = Math.Sin(rotation);
+
+			OBB result;
+			result.center = center;
+			result.axisX = .(cos, sin);
+			result.axisY = .(-sin, cos);
+			result.halfExtents = halfExtents;
+			return result;
+		}
+
+		public float ProjectRadius(Vector2D direction)
+		{
+			return Math.Abs(Vector2D.Dot(direction, axisX)) * halfExtents.x
+				+ Math.Abs(Vector2D.Dot(direction, axisY)) * halfExtents.y;
+		}
+
+		public Vector2D ToLocal(Vector2D world)
+		{
+			Vector2D delta = world - center;
+			return .(Vector2D.Dot(delta, axisX), Vector2D.Dot(delta, axisY));
+		}
+
+		public Vector2D ToWorld(Vector2D local)
+		{
+			return center + axisX * local.x + axisY * local.y;
+		}
+	}
+
+	public static bool Detect(BodyStorage storage, BodyId bodyA, BodyId bodyB, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CanonicalPair pair;
+		if (!Canonicalize(storage, bodyA, bodyB, out pair))
+			return false;
+
+		// Canonical ordering makes Chain (the largest type) body B, so a chain
+		// pair always decomposes on the B side.
+		if (pair.typeB == .Chain)
+		{
+			ContactManifold best;
+			if (!DetectChain(storage, pair, null, out best))
+				return false;
+			manifold = best;
+			return true;
+		}
+
+		if (pair.typeA == .Chain || !DispatchSingle(storage, pair, out manifold))
+			return false;
+
+		FinalizeManifold(storage, pair, ref manifold, 0);
+		return true;
+	}
+
+	// Appends one manifold per colliding sub-shape: chains can emit several (one
+	// per AABB-overlapping segment), every other pair emits at most one. The
+	// caller owns the list and may reuse it across calls; this routine only
+	// appends and never allocates it.
+	public static int DetectAll(BodyStorage storage, BodyId bodyA, BodyId bodyB, List<ContactManifold> manifolds)
+	{
+		CanonicalPair pair;
+		if (!Canonicalize(storage, bodyA, bodyB, out pair))
+			return 0;
+
+		int startCount = manifolds.Count;
+
+		if (pair.typeB == .Chain)
+		{
+			ContactManifold best;
+			DetectChain(storage, pair, manifolds, out best);
+			return manifolds.Count - startCount;
+		}
+
+		if (pair.typeA == .Chain)
+			return 0;
+
+		ContactManifold manifold;
+		if (!DispatchSingle(storage, pair, out manifold))
+			return 0;
+
+		FinalizeManifold(storage, pair, ref manifold, 0);
+		manifolds.Add(manifold);
+		return 1;
+	}
+
+	// World-support query used by the world-bounds resolver. Fills `points` with
+	// the body's world-space extreme points along `direction` (a unit vector): the
+	// single deepest corner of a tilted body, or the two corners of a face lying
+	// flat against a surface. Returns the number written (0, 1 or 2), so the screen
+	// edges can resolve at the real shape surface instead of an AABB midpoint.
+	public static int CollectSupportPoints(BodyStorage storage, int index, Vector2D direction, Span<Vector2D> points)
+	{
+		if (points.Length < 2)
+			return 0;
+
+		const float tolerance = 0.02f;
+
+		Vector2D position = storage.positions[index];
+		float rotation = storage.rotations[index];
+
+		switch (storage.colliderTypes[index])
+		{
+		case .Circle:
+			CircleShape circle;
+			if (!storage.TryGetPrimaryCircle(index, out circle))
+				return 0;
+			points[0] = circle.GetCenter(position, rotation) + direction * circle.radius;
+			return 1;
+
+		case .Box:
+			BoxShape boxShape;
+			if (!storage.TryGetPrimaryBox(index, out boxShape))
+				return 0;
+			WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxShape.GetCenter(position, rotation), rotation, boxShape.halfExtents);
+			return CollectExtremeVertices(boxPolygon, direction, points, tolerance);
+
+		case .Polygon:
+			PolygonShape polygonShape;
+			if (!storage.TryGetPrimaryPolygon(index, out polygonShape))
+				return 0;
+			WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygonShape, position, rotation);
+			return CollectExtremeVertices(worldPolygon, direction, points, tolerance);
+
+		case .Capsule:
+			CapsuleShape capsule;
+			if (!storage.TryGetPrimaryCapsule(index, out capsule))
+				return 0;
+			Vector2D p1 = position + capsule.p1.Rotate(rotation);
+			Vector2D p2 = position + capsule.p2.Rotate(rotation);
+			Vector2D surface1 = p1 + direction * capsule.radius;
+			Vector2D surface2 = p2 + direction * capsule.radius;
+			float projection1 = Vector2D.Dot(p1, direction);
+			float projection2 = Vector2D.Dot(p2, direction);
+			float maxProjection = Math.Max(projection1, projection2);
+			if (Math.Abs(maxProjection - projection1) <= tolerance && Math.Abs(maxProjection - projection2) <= tolerance)
+			{
+				points[0] = surface1;
+				points[1] = surface2;
+				return 2;
+			}
+			points[0] = projection1 >= projection2 ? surface1 : surface2;
+			return 1;
+
+		default:
+			return 0;
+		}
+	}
+
+	private static int CollectExtremeVertices(WorldPolygon polygon, Vector2D direction, Span<Vector2D> points, float tolerance)
+	{
+		if (polygon.count <= 0)
+			return 0;
+
+		float maxProjection = -float.MaxValue;
+		for (int i = 0; i < polygon.count; i++)
+			maxProjection = Math.Max(maxProjection, Vector2D.Dot(polygon.vertices[i], direction));
+
+		int count = 0;
+		for (int i = 0; i < polygon.count && count < 2; i++)
+		{
+			if (Vector2D.Dot(polygon.vertices[i], direction) >= maxProjection - tolerance)
+				points[count++] = polygon.vertices[i];
+		}
+		return count;
+	}
+
+	// Orders the pair by type first, then by body index so equal types are not
+	// sensitive to the caller's argument order. The caller order is kept so the
+	// finished manifold can be mirrored back.
+	private static bool Canonicalize(BodyStorage storage, BodyId bodyA, BodyId bodyB, out CanonicalPair pair)
+	{
+		pair = .();
+
+		if (!storage.TryGetIndex(bodyA, out pair.indexA))
+			return false;
+		if (!storage.TryGetIndex(bodyB, out pair.indexB))
+			return false;
+
+		pair.typeA = storage.colliderTypes[pair.indexA];
+		pair.typeB = storage.colliderTypes[pair.indexB];
+		if (pair.typeA == .None || pair.typeB == .None)
+			return false;
+
+		pair.canonicalA = bodyA;
+		pair.canonicalB = bodyB;
+		pair.pairKey = ContactManifold.ComputePairKey(bodyA, bodyB);
+
+		if (pair.typeA > pair.typeB || (pair.typeA == pair.typeB && pair.indexA > pair.indexB))
+		{
+			int previousIndex = pair.indexA;
+			pair.indexA = pair.indexB;
+			pair.indexB = previousIndex;
+
+			ColliderType previousType = pair.typeA;
+			pair.typeA = pair.typeB;
+			pair.typeB = previousType;
+
+			BodyId previousBody = pair.canonicalA;
+			pair.canonicalA = pair.canonicalB;
+			pair.canonicalB = previousBody;
+
+			pair.swapped = true;
+		}
+
+		return true;
+	}
+
+	private static bool DispatchSingle(BodyStorage storage, CanonicalPair pair, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		switch (pair.typeA)
+		{
+		case .Circle:
+			switch (pair.typeB)
+			{
+			case .Circle:
+				return CircleVsCircle(storage, pair.indexA, pair.indexB, out manifold);
+			case .Box:
+				return CircleVsBox(storage, pair.indexA, pair.indexB, out manifold);
+			case .Capsule:
+				return CircleVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+			case .Polygon:
+				return CircleVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+			case .Segment:
+				return CircleVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+			default:
+				return false;
+			}
+		case .Box:
+			switch (pair.typeB)
+			{
+			case .Box:
+				return BoxVsBox(storage, pair.indexA, pair.indexB, out manifold);
+			case .Capsule:
+				return BoxVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+			case .Polygon:
+				return BoxVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+			case .Segment:
+				return BoxVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+			default:
+				return false;
+			}
+		case .Capsule:
+			switch (pair.typeB)
+			{
+			case .Capsule:
+				return CapsuleVsCapsule(storage, pair.indexA, pair.indexB, out manifold);
+			case .Polygon:
+				return CapsuleVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+			case .Segment:
+				return CapsuleVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+			default:
+				return false;
+			}
+		case .Polygon:
+			switch (pair.typeB)
+			{
+			case .Polygon:
+				return PolygonVsPolygon(storage, pair.indexA, pair.indexB, out manifold);
+			case .Segment:
+				return PolygonVsSegment(storage, pair.indexA, GetWorldSegment(storage, pair.indexB), out manifold);
+			default:
+				return false;
+			}
+		default:
+			// Segment vs Segment is massless static terrain and emits no contacts.
+			return false;
+		}
+	}
+
+	// Walks the chain's segments in ascending index order and dispatches each
+	// AABB-overlapping one against the other body. When `manifolds` is non-null
+	// every hit is appended; `best` always receives the deepest sub-manifold
+	// (ties keep the lowest segment index) for the single-manifold query.
+	private static bool DetectChain(BodyStorage storage, CanonicalPair pair, List<ContactManifold> manifolds, out ContactManifold best)
+	{
+		best = .();
+
+		int chainIndex = pair.indexB;
+		int chainShapeIndex = storage.shapes.GetFirstShapeIndex(chainIndex);
+
+		ChainShape chain;
+		if (!storage.shapes.TryGetChainAt(chainShapeIndex, out chain))
+			return false;
+
+		Vector2D bodyPosition = storage.positions[chainIndex];
+		float bodyRotation = storage.rotations[chainIndex];
+		AABB otherAABB = storage.ComputeAABB(pair.indexA).Expanded(PhysicsSettings.LinearSlop);
+
+		bool found = false;
+		float bestPenetration = -1.0f;
+		int segmentCount = chain.SegmentCount;
+
+		for (int segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
+		{
+			SegmentShape segment = BuildChainSegment(chain, segmentIndex, bodyPosition, bodyRotation);
+
+			AABB segmentAABB = .(Vector2D.Min(segment.p1, segment.p2), Vector2D.Max(segment.p1, segment.p2));
+			if (!segmentAABB.Overlaps(otherAABB))
+				continue;
+
+			ContactManifold manifold;
+			if (!DispatchSegmentPair(storage, pair.indexA, pair.typeA, segment, out manifold))
+				continue;
+
+			FinalizeManifold(storage, pair, ref manifold, ContactManifold.ComputeSubKey(chainShapeIndex, segmentIndex));
+
+			if (manifolds != null)
+				manifolds.Add(manifold);
+
+			float penetration = manifold.MaxPenetration;
+			if (!found || penetration > bestPenetration)
+			{
+				best = manifold;
+				bestPenetration = penetration;
+				found = true;
+			}
+		}
+
+		return found;
+	}
+
+	private static bool DispatchSegmentPair(BodyStorage storage, int otherIndex, ColliderType otherType, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+		switch (otherType)
+		{
+		case .Circle:
+			return CircleVsSegment(storage, otherIndex, segment, out manifold);
+		case .Box:
+			return BoxVsSegment(storage, otherIndex, segment, out manifold);
+		case .Capsule:
+			return CapsuleVsSegment(storage, otherIndex, segment, out manifold);
+		case .Polygon:
+			return PolygonVsSegment(storage, otherIndex, segment, out manifold);
+		default:
+			return false;
+		}
+	}
+
+	private static void FinalizeManifold(BodyStorage storage, CanonicalPair pair, ref ContactManifold manifold, uint64 subKey)
+	{
+		manifold.bodyA = pair.canonicalA;
+		manifold.bodyB = pair.canonicalB;
+		manifold.typeA = pair.typeA;
+		manifold.typeB = pair.typeB;
+		manifold.pairKey = pair.pairKey;
+		manifold.subKey = subKey;
+		// A pair is a sensor pair when either body's primary shape is a sensor;
+		// the solver and wake-on-touch both skip it, only the event buffer sees it.
+		manifold.isSensor = storage.shapes.IsFirstShapeSensor(pair.indexA) || storage.shapes.IsFirstShapeSensor(pair.indexB);
+		manifold.color = (uint32)(PhysicsMath.MixBits(pair.pairKey) >> 32);
+
+		if (pair.swapped)
+			manifold.SwapBodies();
+	}
+
+	// Builds a world-space segment for one chain edge with its adjacent chain
+	// vertices as ghost neighbours (wrapping for loop chains, absent at the open
+	// ends).
+	private static SegmentShape BuildChainSegment(ChainShape chain, int segmentIndex, Vector2D bodyPosition, float bodyRotation)
+	{
+		int vertexCount = chain.count;
+		int startIndex = segmentIndex;
+		int endIndex = (segmentIndex + 1) % vertexCount;
+
+		SegmentShape segment = .();
+		segment.p1 = bodyPosition + chain.GetVertex(startIndex).Rotate(bodyRotation);
+		segment.p2 = bodyPosition + chain.GetVertex(endIndex).Rotate(bodyRotation);
+		segment.isOneSided = true;
+		segment.restitution = chain.restitution;
+		segment.friction = chain.friction;
+
+		bool hasPrev = chain.loop || segmentIndex > 0;
+		bool hasNext = chain.loop || segmentIndex + 1 < chain.SegmentCount;
+		segment.hasGhostVertices = hasPrev || hasNext;
+
+		if (hasPrev)
+		{
+			int previousIndex = segmentIndex > 0 ? segmentIndex - 1 : vertexCount - 1;
+			segment.ghostPrev = bodyPosition + chain.GetVertex(previousIndex).Rotate(bodyRotation);
+		}
+		else
+		{
+			segment.ghostPrev = segment.p1;
+		}
+
+		if (hasNext)
+		{
+			int nextIndex = (segmentIndex + 2) % vertexCount;
+			segment.ghostNext = bodyPosition + chain.GetVertex(nextIndex).Rotate(bodyRotation);
+		}
+		else
+		{
+			segment.ghostNext = segment.p2;
+		}
+
+		return segment;
+	}
+
+	private static SegmentShape GetWorldSegment(BodyStorage storage, int index)
+	{
+		SegmentShape local;
+		if (!storage.TryGetPrimarySegment(index, out local))
+			return .();
+
+		Vector2D position = storage.positions[index];
+		float rotation = storage.rotations[index];
+
+		SegmentShape world = local;
+		world.p1 = position + local.p1.Rotate(rotation);
+		world.p2 = position + local.p2.Rotate(rotation);
+		if (local.hasGhostVertices)
+		{
+			world.ghostPrev = position + local.ghostPrev.Rotate(rotation);
+			world.ghostNext = position + local.ghostNext.Rotate(rotation);
+		}
+		return world;
+	}
+
+	private static bool CircleVsCircle(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CircleShape circleA;
+		if (!storage.TryGetPrimaryCircle(indexA, out circleA))
+			return false;
+
+		CircleShape circleB;
+		if (!storage.TryGetPrimaryCircle(indexB, out circleB))
+			return false;
+
+		Vector2D centerA = circleA.GetCenter(storage.positions[indexA], storage.rotations[indexA]);
+		Vector2D centerB = circleB.GetCenter(storage.positions[indexB], storage.rotations[indexB]);
+		Vector2D delta = centerA - centerB;
+
+		float radiusSum = circleA.radius + circleB.radius;
+		float distSq = delta.LengthSquared;
+		if (distSq >= radiusSum * radiusSum)
+			return false;
+
+		float dist = Math.Sqrt(distSq);
+		Vector2D normal;
+		float penetration;
+
+		if (dist > Epsilon)
+		{
+			normal = delta / dist;
+			penetration = radiusSum - dist;
+		}
+		else
+		{
+			// Identical centers: pick a stable fallback direction.
+			normal = .(0.0f, 1.0f);
+			penetration = radiusSum;
+		}
+
+		// Midpoint of the two overlapping surfaces.
+		Vector2D contact = centerB + normal * (circleB.radius - penetration * 0.5f);
+
+		manifold.normal = normal;
+		manifold.AddPoint(contact, penetration, FeaturePoint);
+		return true;
+	}
+
+	private static bool CircleVsBox(BodyStorage storage, int circleIndex, int boxIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CircleShape circle;
+		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+			return false;
+
+		BoxShape boxShape;
+		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+			return false;
+
+		float boxRotation = storage.rotations[boxIndex];
+
+		float cos = Math.Cos(boxRotation);
+		float sin = Math.Sin(boxRotation);
+
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+
+		Vector2D worldDelta = circleCenter - boxCenter;
+		Vector2D localDelta = .(
+			worldDelta.x * cos + worldDelta.y * sin,
+			-worldDelta.x * sin + worldDelta.y * cos
+		);
+
+		Vector2D localClosest = .(
+			Math.Clamp(localDelta.x, -boxShape.halfExtents.x, boxShape.halfExtents.x),
+			Math.Clamp(localDelta.y, -boxShape.halfExtents.y, boxShape.halfExtents.y)
+		);
+
+		Vector2D localDiff = localDelta - localClosest;
+		float distSq = localDiff.LengthSquared;
+		if (distSq >= circle.radius * circle.radius)
+			return false;
+
+		float dist = Math.Sqrt(distSq);
+		Vector2D localNormal;
+		float penetration;
+
+		if (dist > Epsilon)
+		{
+			localNormal = localDiff / dist;
+			penetration = circle.radius - dist;
+		}
+		else
+		{
+			// Circle center is inside the shape: push out through the nearest face.
+			float overlapX = boxShape.halfExtents.x - Math.Abs(localDelta.x);
+			float overlapY = boxShape.halfExtents.y - Math.Abs(localDelta.y);
+
+			if (overlapX < overlapY)
+			{
+				localNormal = .(localDelta.x >= 0.0f ? 1.0f : -1.0f, 0.0f);
+				penetration = overlapX + circle.radius;
+			}
+			else
+			{
+				localNormal = .(0.0f, localDelta.y >= 0.0f ? 1.0f : -1.0f);
+				penetration = overlapY + circle.radius;
+			}
+		}
+
+		Vector2D worldNormal = .(
+			localNormal.x * cos - localNormal.y * sin,
+			localNormal.x * sin + localNormal.y * cos
+		);
+
+		Vector2D contact = circleCenter - worldNormal * circle.radius;
+
+		manifold.normal = worldNormal; // shape -> circle, which is bodyB -> bodyA
+		manifold.AddPoint(contact, penetration, FeaturePoint);
+		return true;
+	}
+
+	private static bool CircleVsCapsule(BodyStorage storage, int circleIndex, int capsuleIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CircleShape circle;
+		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+			return false;
+
+		CapsuleShape capsule;
+		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+			return false;
+
+		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D p1, p2;
+		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+
+		Vector2D closest = ClosestPointOnSegment(circleCenter, p1, p2);
+		Vector2D delta = circleCenter - closest;
+
+		float radiusSum = circle.radius + capsule.radius;
+		float distSq = delta.LengthSquared;
+		if (distSq >= radiusSum * radiusSum)
+			return false;
+
+		float dist = Math.Sqrt(distSq);
+		Vector2D normal;
+		float penetration;
+
+		if (dist > Epsilon)
+		{
+			normal = delta / dist;
+			penetration = radiusSum - dist;
+		}
+		else
+		{
+			Vector2D capsuleCenter = (p1 + p2) * 0.5f;
+			Vector2D fallback = circleCenter - capsuleCenter;
+			if (fallback.LengthSquared > Epsilon * Epsilon)
+				normal = fallback.Normalized;
+			else
+			{
+				Vector2D direction = p2 - p1;
+				if (direction.LengthSquared > Epsilon * Epsilon)
+					normal = direction.Normalized.Perp;
+				else
+					normal = .(0.0f, 1.0f);
+			}
+			penetration = radiusSum - dist;
+		}
+
+		// Midpoint of the two overlapping surfaces.
+		Vector2D contact = closest + normal * (capsule.radius - penetration * 0.5f);
+
+		manifold.normal = normal;
+		manifold.AddPoint(contact, penetration, FeaturePoint);
+		return true;
+	}
+
+	private static bool BoxVsBox(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		BoxShape shapeA;
+		if (!storage.TryGetPrimaryBox(indexA, out shapeA))
+			return false;
+
+		BoxShape shapeB;
+		if (!storage.TryGetPrimaryBox(indexB, out shapeB))
+			return false;
+
+		float rotationA = storage.rotations[indexA];
+		float rotationB = storage.rotations[indexB];
+
+		OBB obbA = OBB.Create(shapeA.GetCenter(storage.positions[indexA], rotationA), rotationA, shapeA.halfExtents);
+		OBB obbB = OBB.Create(shapeB.GetCenter(storage.positions[indexB], rotationB), rotationB, shapeB.halfExtents);
+
+		Vector2D centerDelta = obbA.center - obbB.center; // shapeB -> shapeA
+
+		float bestPenetration = float.MaxValue;
+		Vector2D bestNormal = .Zero;
+		int bestSource = 0;
+
+		AxisTest test = TestBoxAxis(obbA, obbB, obbA.axisX, centerDelta);
+		if (!test.overlaps)
+			return false;
+		bestPenetration = test.penetration;
+		bestNormal = test.normal;
+		bestSource = 0;
+
+		test = TestBoxAxis(obbA, obbB, obbA.axisY, centerDelta);
+		if (!test.overlaps)
+			return false;
+		if (test.penetration < bestPenetration)
+		{
+			bestPenetration = test.penetration;
+			bestNormal = test.normal;
+			bestSource = 1;
+		}
+
+		test = TestBoxAxis(obbA, obbB, obbB.axisX, centerDelta);
+		if (!test.overlaps)
+			return false;
+		if (test.penetration < bestPenetration)
+		{
+			bestPenetration = test.penetration;
+			bestNormal = test.normal;
+			bestSource = 2;
+		}
+
+		test = TestBoxAxis(obbA, obbB, obbB.axisY, centerDelta);
+		if (!test.overlaps)
+			return false;
+		if (test.penetration < bestPenetration)
+		{
+			bestPenetration = test.penetration;
+			bestNormal = test.normal;
+			bestSource = 3;
+		}
+
+		// Reference face belongs to the shape that won the minimum-penetration
+		// axis. Its outward normal points from the reference shape toward the
+		// incident shape.
+		OBB reference;
+		OBB incident;
+		Vector2D referenceOutward;
+		if (bestSource < 2)
+		{
+			reference = obbA;
+			incident = obbB;
+			referenceOutward = -bestNormal; // shapeA face toward shapeB
+		}
+		else
+		{
+			reference = obbB;
+			incident = obbA;
+			referenceOutward = bestNormal; // shapeB face toward shapeA
+		}
+
+		Vector2D referenceFaceCenter = reference.center + referenceOutward * reference.ProjectRadius(referenceOutward);
+		Vector2D referenceTangent = referenceOutward.Perp;
+		float referenceHalfWidth = reference.ProjectRadius(referenceTangent);
+		float referenceCoordinate = Vector2D.Dot(referenceFaceCenter, referenceTangent);
+
+		// Incident face: the face of the incident shape whose outward normal is
+		// most opposed to the reference face normal.
+		Vector2D incidentDirection = -referenceOutward;
+		float dotX = Vector2D.Dot(incident.axisX, incidentDirection);
+		float dotY = Vector2D.Dot(incident.axisY, incidentDirection);
+
+		Vector2D incidentOutward;
+		Vector2D incidentTangent;
+		float incidentHalfWidth;
+		int incidentSource;
+		if (Math.Abs(dotX) >= Math.Abs(dotY))
+		{
+			incidentOutward = dotX >= 0.0f ? incident.axisX : -incident.axisX;
+			incidentTangent = incident.axisY;
+			incidentHalfWidth = incident.halfExtents.y;
+			incidentSource = dotX >= 0.0f ? 0 : 1;
+		}
+		else
+		{
+			incidentOutward = dotY >= 0.0f ? incident.axisY : -incident.axisY;
+			incidentTangent = incident.axisX;
+			incidentHalfWidth = incident.halfExtents.x;
+			incidentSource = dotY >= 0.0f ? 2 : 3;
+		}
+
+		Vector2D incidentFaceCenter = incident.center + incidentOutward * incident.ProjectRadius(incidentOutward);
+		Vector2D incidentStart = incidentFaceCenter - incidentTangent * incidentHalfWidth;
+		Vector2D incidentEnd = incidentFaceCenter + incidentTangent * incidentHalfWidth;
+
+		// Sutherland-Hodgman clipping of the incident edge against the two side
+		// planes of the reference face keeps both endpoints for a face contact.
+		Vector2D clippedStart, clippedEnd;
+		int clippedCount = ClipSegmentToSlab(
+			incidentStart, incidentEnd, referenceTangent,
+			referenceCoordinate - referenceHalfWidth, referenceCoordinate + referenceHalfWidth,
+			out clippedStart, out clippedEnd);
+
+		for (int i = 0; i < clippedCount; i++)
+		{
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - referenceFaceCenter, referenceOutward);
+			if (separation > 0.0f)
+				continue;
+
+			uint32 featureId = MakeFeatureId(bestSource, incidentSource, i);
+			manifold.AddPoint(point, -separation, featureId);
+		}
+
+		if (manifold.pointCount == 0)
+			return false;
+
+		OrderPointsAlongTangent(ref manifold, referenceTangent);
+
+		manifold.normal = bestNormal;
+		return true;
+	}
+
+	private static bool BoxVsCapsule(BodyStorage storage, int boxIndex, int capsuleIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		BoxShape boxShape;
+		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+			return false;
+
+		CapsuleShape capsule;
+		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+			return false;
+
+		float boxRotation = storage.rotations[boxIndex];
+		OBB obb = OBB.Create(boxShape.GetCenter(storage.positions[boxIndex], boxRotation), boxRotation, boxShape.halfExtents);
+
+		Vector2D p1, p2;
+		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+
+		Vector2D segmentDelta = p2 - p1;
+		float segmentLength = segmentDelta.Length;
+		Vector2D segmentAxis = segmentLength > Epsilon ? segmentDelta / segmentLength : .Zero;
+		Vector2D capsuleCenter = (p1 + p2) * 0.5f;
+
+		// SAT against the two face normals of the shape plus the capsule side
+		// normal. The axis is oriented from the shape toward the capsule.
+		float bestPenetration = float.MaxValue;
+		Vector2D bestOutward = .Zero;
+		int bestSource = -1;
+
+		if (!TestCapsuleAxis(obb, capsuleCenter, segmentDelta, capsule.radius, obb.axisX, 0,
+			ref bestPenetration, ref bestOutward, ref bestSource))
+			return false;
+
+		if (!TestCapsuleAxis(obb, capsuleCenter, segmentDelta, capsule.radius, obb.axisY, 1,
+			ref bestPenetration, ref bestOutward, ref bestSource))
+			return false;
+
+		if (segmentLength > Epsilon)
+		{
+			if (!TestCapsuleAxis(obb, capsuleCenter, segmentDelta, capsule.radius, segmentAxis.Perp, 2,
+				ref bestPenetration, ref bestOutward, ref bestSource))
+				return false;
+		}
+
+		// Face contact with the capsule side lying parallel to the nearest face:
+		// clip the capsule's side line to the face and emit both endpoints.
+		if (bestSource < 2 && segmentLength > Epsilon)
+		{
+			Vector2D faceTangent = bestOutward.Perp;
+			float alignment = Math.Abs(Vector2D.Dot(segmentAxis, faceTangent));
+			if (alignment > 0.99875f) // cos(2.87 deg), the CapsuleFaceTolerance angle
+			{
+				Vector2D faceCenter = obb.center + bestOutward * obb.ProjectRadius(bestOutward);
+				float faceHalfWidth = obb.ProjectRadius(faceTangent);
+				float faceCoordinate = Vector2D.Dot(faceCenter, faceTangent);
+
+				// Shift the core segment to the capsule's surface facing the shape.
+				Vector2D sideStart = p1 - bestOutward * capsule.radius;
+				Vector2D sideEnd = p2 - bestOutward * capsule.radius;
+
+				Vector2D clippedStart, clippedEnd;
+				int clippedCount = ClipSegmentToSlab(
+					sideStart, sideEnd, faceTangent,
+					faceCoordinate - faceHalfWidth, faceCoordinate + faceHalfWidth,
+					out clippedStart, out clippedEnd);
+
+				for (int i = 0; i < clippedCount; i++)
+				{
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - faceCenter, bestOutward);
+					if (separation > 0.0f)
+						continue;
+
+					uint32 featureId = MakeFeatureId(bestSource, 0, i);
+					manifold.AddPoint(point, -separation, featureId);
+				}
+
+				if (manifold.pointCount > 0)
+				{
+					OrderPointsAlongTangent(ref manifold, faceTangent);
+					manifold.normal = -bestOutward; // capsule -> shape (bodyB -> bodyA)
+					return true;
+				}
+			}
+		}
+
+		// Rounded cap or corner contact: use the closest point pair, which is the
+		// authoritative distance for the capsule's circular ends.
+		Vector2D capsulePoint, boxPoint;
+		float distanceSq = ClosestSegmentToOBB(obb, p1, p2, out capsulePoint, out boxPoint);
+		float distance = Math.Sqrt(distanceSq);
+		if (distance > capsule.radius)
+			return false;
+
+		Vector2D direction; // shape -> capsule
+		float penetration;
+		if (distance > Epsilon)
+		{
+			direction = (capsulePoint - boxPoint) / distance;
+			penetration = capsule.radius - distance;
+		}
+		else
+		{
+			direction = bestOutward;
+			if (direction.LengthSquared <= Epsilon * Epsilon)
+				direction = .(0.0f, 1.0f);
+			penetration = bestPenetration;
+		}
+
+		Vector2D contact = capsulePoint - direction * capsule.radius;
+		manifold.normal = -direction; // capsule -> shape (bodyB -> bodyA)
+		manifold.AddPoint(contact, penetration, FeaturePoint);
+		return true;
+	}
+
+	private static bool CapsuleVsCapsule(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CapsuleShape capsuleA;
+		if (!storage.TryGetPrimaryCapsule(indexA, out capsuleA))
+			return false;
+
+		CapsuleShape capsuleB;
+		if (!storage.TryGetPrimaryCapsule(indexB, out capsuleB))
+			return false;
+
+		Vector2D p1A, p2A, p1B, p2B;
+		GetCapsuleEndpoints(storage, indexA, capsuleA, out p1A, out p2A);
+		GetCapsuleEndpoints(storage, indexB, capsuleB, out p1B, out p2B);
+
+		Vector2D closestA, closestB;
+		float distanceSq = ClosestPointsBetweenSegments(p1A, p2A, p1B, p2B, out closestA, out closestB);
+		float distance = Math.Sqrt(distanceSq);
+
+		float radiusSum = capsuleA.radius + capsuleB.radius;
+		if (distance >= radiusSum)
+			return false;
+
+		Vector2D segmentA = p2A - p1A;
+		Vector2D segmentB = p2B - p1B;
+		float lengthA = segmentA.Length;
+		float lengthB = segmentB.Length;
+
+		// Parallel overlap: the two straight sides face each other, so both ends
+		// of the shared projection interval become contact points.
+		if (lengthA > Epsilon && lengthB > Epsilon)
+		{
+			Vector2D directionA = segmentA / lengthA;
+			Vector2D directionB = segmentB / lengthB;
+			if (Math.Abs(Vector2D.Cross(directionA, directionB)) < CapsuleSideTolerance)
+			{
+				Vector2D normal = directionA.Perp;
+				Vector2D centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
+				if (Vector2D.Dot(centerDelta, normal) < 0.0f)
+					normal = -normal;
+
+				float perpendicularDistance = Vector2D.Dot(centerDelta, normal);
+				float penetration = radiusSum - perpendicularDistance;
+
+				float minA = Math.Min(Vector2D.Dot(p1A, directionA), Vector2D.Dot(p2A, directionA));
+				float maxA = Math.Max(Vector2D.Dot(p1A, directionA), Vector2D.Dot(p2A, directionA));
+				float minB = Math.Min(Vector2D.Dot(p1B, directionA), Vector2D.Dot(p2B, directionA));
+				float maxB = Math.Max(Vector2D.Dot(p1B, directionA), Vector2D.Dot(p2B, directionA));
+
+				float overlapStart = Math.Max(minA, minB);
+				float overlapEnd = Math.Min(maxA, maxB);
+
+				if (penetration > 0.0f && overlapEnd > overlapStart + Epsilon)
+				{
+					Vector2D surfaceOffset = normal * (capsuleB.radius - penetration * 0.5f);
+					Vector2D pointStart = ProjectOntoLine(p1B, directionA, overlapStart) + surfaceOffset;
+					Vector2D pointEnd = ProjectOntoLine(p1B, directionA, overlapEnd) + surfaceOffset;
+
+					manifold.normal = normal;
+					manifold.AddPoint(pointStart, penetration, MakeFeatureId(0, 0, 0));
+					manifold.AddPoint(pointEnd, penetration, MakeFeatureId(0, 0, 1));
+					return true;
+				}
+			}
+		}
+
+		Vector2D contactNormal;
+		float contactPenetration = radiusSum - distance;
+		if (distance > Epsilon)
+			contactNormal = (closestA - closestB) / distance;
+		else
+		{
+			Vector2D centerDelta = (p1A + p2A) * 0.5f - (p1B + p2B) * 0.5f;
+			if (centerDelta.LengthSquared > Epsilon * Epsilon)
+				contactNormal = centerDelta.Normalized;
+			else if (lengthA > Epsilon)
+				contactNormal = segmentA.Perp.Normalized;
+			else
+				contactNormal = .(0.0f, 1.0f);
+		}
+
+		// Midpoint of the two overlapping surfaces.
+		Vector2D contact = closestB + contactNormal * (capsuleB.radius - contactPenetration * 0.5f);
+
+		manifold.normal = contactNormal;
+		manifold.AddPoint(contact, contactPenetration, FeaturePoint);
+		return true;
+	}
+
+	// ------------------------------------------------------------------
+	// Polygon narrowphase
+	// ------------------------------------------------------------------
+
+	// Circle vs Polygon. The polygon is B, so the normal points from the polygon
+	// toward the circle. The circle center is transformed into polygon local
+	// space, the edge with the largest signed distance is found, and an outside
+	// center falls back to the closest boundary point.
+	private static bool CircleVsPolygon(BodyStorage storage, int circleIndex, int polygonIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CircleShape circle;
+		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+			return false;
+
+		PolygonShape polygon;
+		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+			return false;
+
+		if (!polygon.IsValid())
+			return false;
+
+		float rotation = storage.rotations[polygonIndex];
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		Vector2D localCenter = (center - storage.positions[polygonIndex]).InvRotate(rotation);
+
+		float maxSeparation = -float.MaxValue;
+		int bestEdge = 0;
+		for (int i = 0; i < polygon.count; i++)
+		{
+			float separation = Vector2D.Dot(polygon.normals[i], localCenter - polygon.vertices[i]);
+			if (separation > maxSeparation)
+			{
+				maxSeparation = separation;
+				bestEdge = i;
+			}
+		}
+
+		Vector2D localNormal;
+		float penetration;
+
+		if (maxSeparation > 0.0f)
+		{
+			float bestDistanceSq = float.MaxValue;
+			Vector2D bestClosest = .Zero;
+
+			for (int i = 0; i < polygon.count; i++)
+			{
+				int next = (i + 1) % polygon.count;
+				Vector2D closest = ClosestPointOnSegment(localCenter, polygon.vertices[i], polygon.vertices[next]);
+				float distanceSq = (localCenter - closest).LengthSquared;
+				if (distanceSq < bestDistanceSq)
+				{
+					bestDistanceSq = distanceSq;
+					bestClosest = closest;
+				}
+			}
+
+			if (bestDistanceSq >= circle.radius * circle.radius)
+				return false;
+
+			float distance = Math.Sqrt(bestDistanceSq);
+			localNormal = distance > Epsilon
+				? (localCenter - bestClosest) / distance
+				: polygon.normals[bestEdge];
+			penetration = circle.radius - distance;
+		}
+		else
+		{
+			// Center inside: push out through the face with the least overlap.
+			localNormal = polygon.normals[bestEdge];
+			penetration = circle.radius - maxSeparation;
+		}
+
+		Vector2D worldNormal = localNormal.Rotate(rotation);
+		manifold.normal = worldNormal; // polygon -> circle (bodyB -> bodyA)
+		manifold.AddPoint(center - worldNormal * circle.radius, penetration, MakeFeatureId(bestEdge, 0, 0));
+		return true;
+	}
+
+	// Box vs Polygon. The box is A and the polygon is B, so the normal points
+	// from the polygon toward the box.
+	private static bool BoxVsPolygon(BodyStorage storage, int boxIndex, int polygonIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		BoxShape boxShape;
+		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+			return false;
+
+		PolygonShape polygon;
+		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+			return false;
+
+		float boxRotation = storage.rotations[boxIndex];
+		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex], boxRotation);
+
+		WorldPolygon boxPolygon = WorldPolygon.FromOrientedBox(boxCenter, boxRotation, boxShape.halfExtents);
+		WorldPolygon otherPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex], storage.rotations[polygonIndex]);
+		return SATConvexPolygons(boxPolygon, otherPolygon, out manifold);
+	}
+
+	// Polygon vs Polygon (body A is indexA, body B is indexB).
+	private static bool PolygonVsPolygon(BodyStorage storage, int indexA, int indexB, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		PolygonShape shapeA;
+		if (!storage.TryGetPrimaryPolygon(indexA, out shapeA))
+			return false;
+
+		PolygonShape shapeB;
+		if (!storage.TryGetPrimaryPolygon(indexB, out shapeB))
+			return false;
+
+		WorldPolygon polygonA = WorldPolygon.FromPolygon(shapeA, storage.positions[indexA], storage.rotations[indexA]);
+		WorldPolygon polygonB = WorldPolygon.FromPolygon(shapeB, storage.positions[indexB], storage.rotations[indexB]);
+		return SATConvexPolygons(polygonA, polygonB, out manifold);
+	}
+
+	// Full SAT over both convex polygons' face normals, minimum-penetration axis
+	// selection, reference/incident face search and a Sutherland-Hodgman clip of
+	// the incident edge against the reference side planes. The normal points from
+	// shapeB toward shapeA.
+	private static bool SATConvexPolygons(WorldPolygon shapeA, WorldPolygon shapeB, out ContactManifold manifold)
+	{
+		manifold = .();
+		if (shapeA.count < 3 || shapeB.count < 3)
+			return false;
+
+		Vector2D centerDelta = shapeA.center - shapeB.center; // bodyB -> bodyA
+
+		float bestPenetration = float.MaxValue;
+		Vector2D bestNormal = .Zero;
+		bool bestOnA = false;
+
+		for (int i = 0; i < shapeA.count; i++)
+		{
+			Vector2D axis = shapeA.normals[i];
+			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
+				axis = -axis;
+
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+				- Math.Abs(Vector2D.Dot(centerDelta, axis));
+			if (penetration <= 0.0f)
+				return false;
+
+			if (penetration < bestPenetration - NormalTieTolerance)
+			{
+				bestPenetration = penetration;
+				bestNormal = axis;
+				bestOnA = true;
+			}
+		}
+
+		for (int i = 0; i < shapeB.count; i++)
+		{
+			Vector2D axis = shapeB.normals[i];
+			if (Vector2D.Dot(axis, centerDelta) < 0.0f)
+				axis = -axis;
+
+			float penetration = shapeA.ProjectRadius(axis) + shapeB.ProjectRadius(axis)
+				- Math.Abs(Vector2D.Dot(centerDelta, axis));
+			if (penetration <= 0.0f)
+				return false;
+
+			if (penetration < bestPenetration - NormalTieTolerance)
+			{
+				bestPenetration = penetration;
+				bestNormal = axis;
+				bestOnA = false;
+			}
+		}
+
+		// The reference face belongs to the shape that owns the winning axis; its
+		// outward direction points from the reference shape toward the incident
+		// shape.
+		WorldPolygon reference;
+		WorldPolygon incident;
+		Vector2D referenceOutward;
+		int referenceSource;
+		if (bestOnA)
+		{
+			reference = shapeA;
+			incident = shapeB;
+			referenceOutward = -bestNormal;
+			referenceSource = 0;
+		}
+		else
+		{
+			reference = shapeB;
+			incident = shapeA;
+			referenceOutward = bestNormal;
+			referenceSource = 1;
+		}
+
+		int referenceFace = 0;
+		float bestAlignment = -float.MaxValue;
+		for (int i = 0; i < reference.count; i++)
+		{
+			float alignment = Vector2D.Dot(reference.normals[i], referenceOutward);
+			if (alignment > bestAlignment)
+			{
+				bestAlignment = alignment;
+				referenceFace = i;
+			}
+		}
+
+		Vector2D referenceStart = reference.vertices[referenceFace];
+		Vector2D referenceEnd = reference.vertices[(referenceFace + 1) % reference.count];
+		Vector2D referenceTangent = (referenceEnd - referenceStart).Normalized;
+		float referenceMin = Vector2D.Dot(referenceStart, referenceTangent);
+		float referenceMax = Vector2D.Dot(referenceEnd, referenceTangent);
+
+		int incidentFace = 0;
+		float bestOpposition = float.MaxValue;
+		for (int i = 0; i < incident.count; i++)
+		{
+			float opposition = Vector2D.Dot(incident.normals[i], referenceOutward);
+			if (opposition < bestOpposition)
+			{
+				bestOpposition = opposition;
+				incidentFace = i;
+			}
+		}
+
+		Vector2D incidentStart = incident.vertices[incidentFace];
+		Vector2D incidentEnd = incident.vertices[(incidentFace + 1) % incident.count];
+
+		Vector2D clippedStart, clippedEnd;
+		int clippedCount = ClipSegmentToSlab(
+			incidentStart, incidentEnd, referenceTangent,
+			referenceMin, referenceMax,
+			out clippedStart, out clippedEnd);
+
+		for (int i = 0; i < clippedCount; i++)
+		{
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - referenceStart, referenceOutward);
+			if (separation > 0.0f)
+				continue;
+
+			uint32 featureId = MakePolygonFeatureId(referenceSource, referenceFace, incidentFace, i);
+			manifold.AddPoint(point, -separation, featureId);
+		}
+
+		if (manifold.pointCount == 0)
+			return false;
+
+		OrderPointsAlongTangent(ref manifold, referenceTangent);
+		manifold.normal = bestNormal;
+		return true;
+	}
+
+	// Capsule vs Polygon. The capsule is A and the polygon is B, so the normal
+	// points from the polygon toward the capsule.
+	private static bool CapsuleVsPolygon(BodyStorage storage, int capsuleIndex, int polygonIndex, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CapsuleShape capsule;
+		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+			return false;
+
+		PolygonShape polygon;
+		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+			return false;
+
+		if (!polygon.IsValid())
+			return false;
+
+		Vector2D p1, p2;
+		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+
+		float rotation = storage.rotations[polygonIndex];
+		Vector2D position = storage.positions[polygonIndex];
+		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, position, rotation);
+
+		// Deep overlap: a capsule core endpoint inside the polygon is pushed out
+		// through the closest face.
+		Vector2D localP1 = (p1 - position).InvRotate(rotation);
+		Vector2D localP2 = (p2 - position).InvRotate(rotation);
+		float separation1 = MaxPolygonSeparation(polygon, localP1);
+		float separation2 = MaxPolygonSeparation(polygon, localP2);
+
+		if (separation1 <= 0.0f || separation2 <= 0.0f)
+		{
+			Vector2D localPoint;
+			float separation;
+			if (separation1 <= separation2)
+			{
+				localPoint = localP1;
+				separation = separation1;
+			}
+			else
+			{
+				localPoint = localP2;
+				separation = separation2;
+			}
+
+			int edgeIndex = NearestPolygonEdge(polygon, localPoint);
+			Vector2D worldNormal = polygon.normals[edgeIndex].Rotate(rotation);
+			Vector2D worldPoint = position + localPoint.Rotate(rotation);
+
+			manifold.normal = worldNormal; // polygon -> capsule
+			manifold.AddPoint(worldPoint - worldNormal * capsule.radius, capsule.radius - separation, MakeFeatureId(edgeIndex, 1, 0));
+			return true;
+		}
+
+		float bestDistanceSq = float.MaxValue;
+		int bestEdge = 0;
+		Vector2D bestCapsulePoint = p1;
+		Vector2D bestPolygonPoint = worldPolygon.vertices[0];
+
+		for (int i = 0; i < worldPolygon.count; i++)
+		{
+			int next = (i + 1) % worldPolygon.count;
+			Vector2D capsulePoint, polygonPoint;
+			float distanceSq = ClosestPointsBetweenSegments(
+				p1, p2, worldPolygon.vertices[i], worldPolygon.vertices[next],
+				out capsulePoint, out polygonPoint);
+			if (distanceSq < bestDistanceSq)
+			{
+				bestDistanceSq = distanceSq;
+				bestEdge = i;
+				bestCapsulePoint = capsulePoint;
+				bestPolygonPoint = polygonPoint;
+			}
+		}
+
+		if (bestDistanceSq >= capsule.radius * capsule.radius)
+			return false;
+
+		float distance = Math.Sqrt(bestDistanceSq);
+		Vector2D normal = distance > Epsilon
+			? (bestCapsulePoint - bestPolygonPoint) / distance
+			: worldPolygon.normals[bestEdge];
+
+		// Parallel face contact: clip the capsule surface line to the edge.
+		Vector2D coreAxis = p2 - p1;
+		float coreLength = coreAxis.Length;
+		Vector2D edgeStart = worldPolygon.vertices[bestEdge];
+		Vector2D edgeEnd = worldPolygon.vertices[(bestEdge + 1) % worldPolygon.count];
+		Vector2D edgeAxis = edgeEnd - edgeStart;
+		float edgeLength = edgeAxis.Length;
+
+		if (coreLength > Epsilon && edgeLength > Epsilon)
+		{
+			Vector2D coreDirection = coreAxis / coreLength;
+			Vector2D edgeDirection = edgeAxis / edgeLength;
+			if (Math.Abs(Vector2D.Cross(coreDirection, edgeDirection)) < CapsuleFaceTolerance)
+			{
+				Vector2D tangent = normal.Perp;
+				float minCoordinate = Math.Min(Vector2D.Dot(edgeStart, tangent), Vector2D.Dot(edgeEnd, tangent));
+				float maxCoordinate = Math.Max(Vector2D.Dot(edgeStart, tangent), Vector2D.Dot(edgeEnd, tangent));
+
+				Vector2D sideStart = p1 - normal * capsule.radius;
+				Vector2D sideEnd = p2 - normal * capsule.radius;
+
+				Vector2D clippedStart, clippedEnd;
+				int clippedCount = ClipSegmentToSlab(
+					sideStart, sideEnd, tangent, minCoordinate, maxCoordinate,
+					out clippedStart, out clippedEnd);
+
+				for (int i = 0; i < clippedCount; i++)
+				{
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - edgeStart, normal);
+					if (separation > 0.0f)
+						continue;
+					manifold.AddPoint(point, -separation, MakeFeatureId(bestEdge, 0, i));
+				}
+
+				if (manifold.pointCount > 0)
+				{
+					OrderPointsAlongTangent(ref manifold, tangent);
+					manifold.normal = normal;
+					return true;
+				}
+			}
+		}
+
+		float penetration = capsule.radius - distance;
+		if (penetration <= 0.0f)
+			return false;
+
+		manifold.normal = normal;
+		manifold.AddPoint(bestCapsulePoint - normal * capsule.radius, penetration, FeaturePoint);
+		return true;
+	}
+
+	// ------------------------------------------------------------------
+	// Segment narrowphase
+	// ------------------------------------------------------------------
+
+	private static bool CircleVsSegment(BodyStorage storage, int circleIndex, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CircleShape circle;
+		if (!storage.TryGetPrimaryCircle(circleIndex, out circle))
+			return false;
+
+		Vector2D center = circle.GetCenter(storage.positions[circleIndex], storage.rotations[circleIndex]);
+		return CircleVsWorldSegment(circle.radius, center, segment, out manifold);
+	}
+
+	private static bool CircleVsWorldSegment(float radius, Vector2D center, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		Vector2D edge = segment.p2 - segment.p1;
+		float length = edge.Length;
+		if (length <= Epsilon)
+			return false;
+
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
+		float side = Vector2D.Dot(edgeNormal, center - segment.p1);
+		if (segment.isOneSided)
+		{
+			if (side <= 0.0f)
+				return false;
+		}
+		else if (side < 0.0f)
+		{
+			edgeNormal = -edgeNormal;
+		}
+
+		Vector2D closest = ClosestPointOnSegment(center, segment.p1, segment.p2);
+		float distanceSq = (center - closest).LengthSquared;
+		if (distanceSq >= radius * radius)
+			return false;
+
+		float distance = Math.Sqrt(distanceSq);
+		Vector2D normal = distance > Epsilon ? (center - closest) / distance : edgeNormal;
+
+		float parameter = Vector2D.Dot(closest - segment.p1, direction) / length;
+		if (parameter <= GhostTolerance)
+			normal = ClampGhostNormal(segment, true, edgeNormal, normal);
+		else if (parameter >= 1.0f - GhostTolerance)
+			normal = ClampGhostNormal(segment, false, edgeNormal, normal);
+
+		float penetration = radius - Vector2D.Dot(center - closest, normal);
+		if (penetration <= 0.0f)
+			return false;
+
+		manifold.normal = normal; // segment -> circle
+		manifold.AddPoint(center - normal * radius, penetration, FeaturePoint);
+		return true;
+	}
+
+	private static bool CapsuleVsSegment(BodyStorage storage, int capsuleIndex, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		CapsuleShape capsule;
+		if (!storage.TryGetPrimaryCapsule(capsuleIndex, out capsule))
+			return false;
+
+		Vector2D p1, p2;
+		GetCapsuleEndpoints(storage, capsuleIndex, capsule, out p1, out p2);
+
+		Vector2D edge = segment.p2 - segment.p1;
+		float length = edge.Length;
+		if (length <= Epsilon)
+			return false;
+
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
+		Vector2D capsuleCenter = (p1 + p2) * 0.5f;
+		float side = Vector2D.Dot(edgeNormal, capsuleCenter - segment.p1);
+		if (segment.isOneSided)
+		{
+			if (side <= 0.0f)
+				return false;
+		}
+		else if (side < 0.0f)
+		{
+			edgeNormal = -edgeNormal;
+		}
+
+		Vector2D corePoint, edgePoint;
+		float distanceSq = ClosestPointsBetweenSegments(
+			p1, p2, segment.p1, segment.p2, out corePoint, out edgePoint);
+		if (distanceSq >= capsule.radius * capsule.radius)
+			return false;
+
+		float distance = Math.Sqrt(distanceSq);
+		Vector2D normal = distance > Epsilon ? (corePoint - edgePoint) / distance : edgeNormal;
+
+		float parameter = Vector2D.Dot(edgePoint - segment.p1, direction) / length;
+		if (parameter <= GhostTolerance)
+			normal = ClampGhostNormal(segment, true, edgeNormal, normal);
+		else if (parameter >= 1.0f - GhostTolerance)
+			normal = ClampGhostNormal(segment, false, edgeNormal, normal);
+
+		// Parallel side contact: clip the capsule surface line to the edge span
+		// so a capsule sliding along chain terrain gets a stable two-point face.
+		Vector2D coreAxis = p2 - p1;
+		float coreLength = coreAxis.Length;
+		if (coreLength > Epsilon)
+		{
+			Vector2D coreDirection = coreAxis / coreLength;
+			if (Math.Abs(Vector2D.Cross(coreDirection, direction)) < CapsuleFaceTolerance)
+			{
+				Vector2D tangent = normal.Perp;
+				float minCoordinate = Math.Min(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+				float maxCoordinate = Math.Max(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+
+				Vector2D sideStart = p1 - normal * capsule.radius;
+				Vector2D sideEnd = p2 - normal * capsule.radius;
+
+				Vector2D clippedStart, clippedEnd;
+				int clippedCount = ClipSegmentToSlab(
+					sideStart, sideEnd, tangent, minCoordinate, maxCoordinate,
+					out clippedStart, out clippedEnd);
+
+				for (int i = 0; i < clippedCount; i++)
+				{
+					Vector2D point = i == 0 ? clippedStart : clippedEnd;
+					float separation = Vector2D.Dot(point - segment.p1, normal);
+					if (separation > 0.0f)
+						continue;
+					manifold.AddPoint(point, -separation, MakeFeatureId(0, 0, i));
+				}
+
+				if (manifold.pointCount > 0)
+				{
+					OrderPointsAlongTangent(ref manifold, tangent);
+					manifold.normal = normal;
+					return true;
+				}
+			}
+		}
+
+		float penetration = capsule.radius - Vector2D.Dot(corePoint - edgePoint, normal);
+		if (penetration <= 0.0f)
+			return false;
+
+		manifold.normal = normal;
+		manifold.AddPoint(corePoint - normal * capsule.radius, penetration, FeaturePoint);
+		return true;
+	}
+
+	// Box vs Segment. The box is A and the segment is B, so the normal points
+	// from the segment toward the box.
+	private static bool BoxVsSegment(BodyStorage storage, int boxIndex, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		BoxShape boxShape;
+		if (!storage.TryGetPrimaryBox(boxIndex, out boxShape))
+			return false;
+
+		float rotation = storage.rotations[boxIndex];
+		Vector2D center = boxShape.GetCenter(storage.positions[boxIndex], rotation);
+		WorldPolygon polygon = WorldPolygon.FromOrientedBox(center, rotation, boxShape.halfExtents);
+		return SegmentVsWorldPolygon(segment, polygon, out manifold);
+	}
+
+	// Polygon vs Segment. The polygon is A and the segment is B, so the normal
+	// points from the segment toward the polygon.
+	private static bool PolygonVsSegment(BodyStorage storage, int polygonIndex, SegmentShape segment, out ContactManifold manifold)
+	{
+		manifold = .();
+
+		PolygonShape polygon;
+		if (!storage.TryGetPrimaryPolygon(polygonIndex, out polygon))
+			return false;
+
+		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, storage.positions[polygonIndex], storage.rotations[polygonIndex]);
+		return SegmentVsWorldPolygon(segment, worldPolygon, out manifold);
+	}
+
+	// One-sided segment against a convex polygon (a box is expressed as one).
+	// The segment is the reference face: the incident polygon edge is clipped to
+	// the segment span, points in front of the one-sided surface are discarded,
+	// and the result is emitted with the segment normal. The normal points from
+	// the segment toward the polygon.
+	private static bool SegmentVsWorldPolygon(SegmentShape segment, WorldPolygon other, out ContactManifold manifold)
+	{
+		manifold = .();
+		if (other.count < 3)
+			return false;
+
+		Vector2D edge = segment.p2 - segment.p1;
+		float length = edge.Length;
+		if (length <= Epsilon)
+			return false;
+
+		Vector2D direction = edge / length;
+		Vector2D edgeNormal = direction.Perp;
+
+		float side = Vector2D.Dot(edgeNormal, other.center - segment.p1);
+		if (segment.isOneSided)
+		{
+			if (side <= 0.0f)
+				return false;
+		}
+		else if (side < 0.0f)
+		{
+			edgeNormal = -edgeNormal;
+		}
+
+		Vector2D tangent = edgeNormal.Perp;
+		float minCoordinate = Math.Min(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+		float maxCoordinate = Math.Max(Vector2D.Dot(segment.p1, tangent), Vector2D.Dot(segment.p2, tangent));
+
+		int incidentFace = 0;
+		float bestOpposition = float.MaxValue;
+		for (int i = 0; i < other.count; i++)
+		{
+			float opposition = Vector2D.Dot(other.normals[i], edgeNormal);
+			if (opposition < bestOpposition)
+			{
+				bestOpposition = opposition;
+				incidentFace = i;
+			}
+		}
+
+		Vector2D incidentStart = other.vertices[incidentFace];
+		Vector2D incidentEnd = other.vertices[(incidentFace + 1) % other.count];
+
+		Vector2D clippedStart, clippedEnd;
+		int clippedCount = ClipSegmentToSlab(
+			incidentStart, incidentEnd, tangent, minCoordinate, maxCoordinate,
+			out clippedStart, out clippedEnd);
+
+		for (int i = 0; i < clippedCount; i++)
+		{
+			Vector2D point = i == 0 ? clippedStart : clippedEnd;
+			float separation = Vector2D.Dot(point - segment.p1, edgeNormal);
+			if (separation > 0.0f)
+				continue;
+			manifold.AddPoint(point, -separation, MakeFeatureId(incidentFace, 0, i));
+		}
+
+		if (manifold.pointCount == 0)
+		{
+			// Fallback: deepest polygon vertex behind the one-sided surface that
+			// still lies within the segment span.
+			float deepestSeparation = 0.0f;
+			Vector2D deepestPoint = .Zero;
+			for (int i = 0; i < other.count; i++)
+			{
+				Vector2D vertex = other.vertices[i];
+				float coordinate = Vector2D.Dot(vertex, tangent);
+				if (coordinate < minCoordinate - Epsilon || coordinate > maxCoordinate + Epsilon)
+					continue;
+
+				float separation = Vector2D.Dot(vertex - segment.p1, edgeNormal);
+				if (separation < deepestSeparation)
+				{
+					deepestSeparation = separation;
+					deepestPoint = vertex;
+				}
+			}
+
+			if (deepestSeparation >= 0.0f)
+				return false;
+			manifold.AddPoint(deepestPoint, -deepestSeparation, MakeFeatureId(incidentFace, 0, 0));
+		}
+
+		OrderPointsAlongTangent(ref manifold, tangent);
+		manifold.normal = edgeNormal; // segment -> polygon
+		return true;
+	}
+
+	// Ghost-vertex anti-snagging: at a ghosted endpoint, a candidate contact
+	// normal outside the convex Voronoi cone between the neighbouring edge normal
+	// and this edge normal is clamped to this edge normal. A flat seam (parallel
+	// adjacents) therefore always resolves straight out of the tiled surface.
+	private static Vector2D ClampGhostNormal(SegmentShape segment, bool atStart, Vector2D edgeNormal, Vector2D candidate)
+	{
+		if (!segment.hasGhostVertices)
+			return candidate;
+
+		Vector2D adjacentEdge = atStart
+			? segment.p1 - segment.ghostPrev
+			: segment.ghostNext - segment.p2;
+		if (adjacentEdge.LengthSquared <= Epsilon * Epsilon)
+			return candidate;
+
+		Vector2D adjacentNormal = adjacentEdge.Normalized.Perp;
+		float corner = Vector2D.Cross(adjacentNormal, edgeNormal);
+		if (Math.Abs(corner) <= ParallelTolerance)
+			return edgeNormal;
+
+		bool inside;
+		if (corner > 0.0f)
+		{
+			inside = Vector2D.Cross(adjacentNormal, candidate) >= -ParallelTolerance
+				&& Vector2D.Cross(candidate, edgeNormal) >= -ParallelTolerance;
+		}
+		else
+		{
+			inside = Vector2D.Cross(adjacentNormal, candidate) <= ParallelTolerance
+				&& Vector2D.Cross(candidate, edgeNormal) <= ParallelTolerance;
+		}
+
+		return inside ? candidate : edgeNormal;
+	}
+
+	private static float MaxPolygonSeparation(PolygonShape polygon, Vector2D localPoint)
+	{
+		float result = -float.MaxValue;
+		for (int i = 0; i < polygon.count; i++)
+		{
+			float separation = Vector2D.Dot(polygon.normals[i], localPoint - polygon.vertices[i]);
+			if (separation > result)
+				result = separation;
+		}
+		return result;
+	}
+
+	private static int NearestPolygonEdge(PolygonShape polygon, Vector2D localPoint)
+	{
+		int bestEdge = 0;
+		float bestDistanceSq = float.MaxValue;
+		for (int i = 0; i < polygon.count; i++)
+		{
+			int next = (i + 1) % polygon.count;
+			Vector2D closest = ClosestPointOnSegment(localPoint, polygon.vertices[i], polygon.vertices[next]);
+			float distanceSq = (localPoint - closest).LengthSquared;
+			if (distanceSq < bestDistanceSq)
+			{
+				bestDistanceSq = distanceSq;
+				bestEdge = i;
+			}
+		}
+		return bestEdge;
+	}
+
+	private static uint32 MakePolygonFeatureId(int referenceSource, int referenceFace, int incidentFace, int pointIndex)
+	{
+		return (uint32)0x80000000
+			| ((uint32)referenceSource << 16)
+			| ((uint32)(referenceFace & 0xF) << 8)
+			| ((uint32)(incidentFace & 0xF) << 4)
+			| (uint32)(pointIndex & 0xF);
+	}
+
+	private static AxisTest TestBoxAxis(OBB obbA, OBB obbB, Vector2D axis, Vector2D centerDelta)
+	{
+		AxisTest result = .();
+
+		float radiusA = obbA.ProjectRadius(axis);
+		float radiusB = obbB.ProjectRadius(axis);
+		float distance = Vector2D.Dot(centerDelta, axis);
+		float penetration = radiusA + radiusB - Math.Abs(distance);
+
+		if (penetration <= 0.0f)
+			return result;
+
+		result.overlaps = true;
+		result.penetration = penetration;
+		result.normal = distance >= 0.0f ? axis : -axis; // bodyB -> bodyA
+		return result;
+	}
+
+	private static bool TestCapsuleAxis(
+		OBB obb, Vector2D capsuleCenter, Vector2D segmentDelta, float radius,
+		Vector2D axis, int source,
+		ref float bestPenetration, ref Vector2D bestOutward, ref int bestSource)
+	{
+		float radiusBox = obb.ProjectRadius(axis);
+		float radiusCapsule = Math.Abs(Vector2D.Dot(segmentDelta, axis)) * 0.5f + radius;
+		float distance = Vector2D.Dot(capsuleCenter - obb.center, axis);
+		float penetration = radiusBox + radiusCapsule - Math.Abs(distance);
+
+		if (penetration <= 0.0f)
+			return false;
+
+		if (penetration < bestPenetration || bestSource < 0)
+		{
+			bestPenetration = penetration;
+			bestOutward = distance >= 0.0f ? axis : -axis; // shape -> capsule
+			bestSource = source;
+		}
+
+		return true;
+	}
+
+	private static void GetCapsuleEndpoints(BodyStorage storage, int index, CapsuleShape capsule, out Vector2D p1, out Vector2D p2)
+	{
+		Vector2D position = storage.positions[index];
+		float rotation = storage.rotations[index];
+		p1 = position + capsule.p1.Rotate(rotation);
+		p2 = position + capsule.p2.Rotate(rotation);
+	}
+
+	private static Vector2D ClosestPointOnSegment(Vector2D point, Vector2D p1, Vector2D p2)
+	{
+		Vector2D segment = p2 - p1;
+		float lengthSq = segment.LengthSquared;
+		if (lengthSq <= Epsilon * Epsilon)
+			return p1;
+
+		float t = Math.Clamp(Vector2D.Dot(point - p1, segment) / lengthSq, 0.0f, 1.0f);
+		return p1 + segment * t;
+	}
+
+	// Closest point pair between two 2D segments, returning the squared distance.
+	// This is the standard parametric solution with all four endpoint clamping
+	// cases handled explicitly.
+	private static float ClosestPointsBetweenSegments(
+		Vector2D p1, Vector2D q1, Vector2D p2, Vector2D q2,
+		out Vector2D closest1, out Vector2D closest2)
+	{
+		Vector2D d1 = q1 - p1;
+		Vector2D d2 = q2 - p2;
+		Vector2D r = p1 - p2;
+
+		float a = Vector2D.Dot(d1, d1);
+		float e = Vector2D.Dot(d2, d2);
+		float f = Vector2D.Dot(d2, r);
+
+		float s = 0.0f;
+		float t = 0.0f;
+		float epsilonSq = Epsilon * Epsilon;
+
+		if (a <= epsilonSq && e <= epsilonSq)
+		{
+			s = 0.0f;
+			t = 0.0f;
+		}
+		else if (a <= epsilonSq)
+		{
+			s = 0.0f;
+			t = Math.Clamp(f / e, 0.0f, 1.0f);
+		}
+		else
+		{
+			float c = Vector2D.Dot(d1, r);
+			if (e <= epsilonSq)
+			{
+				t = 0.0f;
+				s = Math.Clamp(-c / a, 0.0f, 1.0f);
+			}
+			else
+			{
+				float b = Vector2D.Dot(d1, d2);
+				float denominator = a * e - b * b;
+
+				if (denominator > epsilonSq)
+					s = Math.Clamp((b * f - c * e) / denominator, 0.0f, 1.0f);
+				else
+					s = 0.0f;
+
+				t = (b * s + f) / e;
+
+				if (t < 0.0f)
+				{
+					t = 0.0f;
+					s = Math.Clamp(-c / a, 0.0f, 1.0f);
+				}
+				else if (t > 1.0f)
+				{
+					t = 1.0f;
+					s = Math.Clamp((b - c) / a, 0.0f, 1.0f);
+				}
+			}
+		}
+
+		closest1 = p1 + d1 * s;
+		closest2 = p2 + d2 * t;
+		return (closest1 - closest2).LengthSquared;
+	}
+
+	// Closest point pair between a segment and an orthonormal box in its local
+	// space. The closest features between a segment and an axis-aligned rectangle
+	// are covered by testing the four rectangle edges plus the inside cases.
+	private static float ClosestSegmentToOBB(OBB obb, Vector2D p1, Vector2D p2, out Vector2D segmentPoint, out Vector2D boxPoint)
+	{
+		Vector2D localP1 = obb.ToLocal(p1);
+		Vector2D localP2 = obb.ToLocal(p2);
+		Vector2D halfExtents = obb.halfExtents;
+
+		if (Math.Abs(localP1.x) <= halfExtents.x && Math.Abs(localP1.y) <= halfExtents.y)
+		{
+			segmentPoint = p1;
+			boxPoint = p1;
+			return 0.0f;
+		}
+
+		if (Math.Abs(localP2.x) <= halfExtents.x && Math.Abs(localP2.y) <= halfExtents.y)
+		{
+			segmentPoint = p2;
+			boxPoint = p2;
+			return 0.0f;
+		}
+
+		float bestDistanceSq = float.MaxValue;
+		Vector2D bestSegment = localP1;
+		Vector2D bestBox = localP1;
+
+		for (int edge = 0; edge < 4; edge++)
+		{
+			Vector2D edgeStart;
+			Vector2D edgeEnd;
+			switch (edge)
+			{
+			case 0:
+				edgeStart = .(-halfExtents.x, -halfExtents.y);
+				edgeEnd = .(halfExtents.x, -halfExtents.y);
+			case 1:
+				edgeStart = .(halfExtents.x, -halfExtents.y);
+				edgeEnd = .(halfExtents.x, halfExtents.y);
+			case 2:
+				edgeStart = .(halfExtents.x, halfExtents.y);
+				edgeEnd = .(-halfExtents.x, halfExtents.y);
+			default:
+				edgeStart = .(-halfExtents.x, halfExtents.y);
+				edgeEnd = .(-halfExtents.x, -halfExtents.y);
+			}
+
+			Vector2D edgeClosestSegment, edgeClosestBox;
+			float distanceSq = ClosestPointsBetweenSegments(localP1, localP2, edgeStart, edgeEnd, out edgeClosestSegment, out edgeClosestBox);
+			if (distanceSq < bestDistanceSq)
+			{
+				bestDistanceSq = distanceSq;
+				bestSegment = edgeClosestSegment;
+				bestBox = edgeClosestBox;
+			}
+		}
+
+		segmentPoint = obb.ToWorld(bestSegment);
+		boxPoint = obb.ToWorld(bestBox);
+		return bestDistanceSq;
+	}
+
+	// Clips a segment to the slab [minCoord, maxCoord] along the tangent axis.
+	// Returns 0, 1 or 2 points in the out parameters.
+	private static int ClipSegmentToSlab(
+		Vector2D p0, Vector2D p1, Vector2D tangent, float minCoord, float maxCoord,
+		out Vector2D clipped0, out Vector2D clipped1)
+	{
+		clipped0 = p0;
+		clipped1 = p1;
+
+		float t0 = Vector2D.Dot(p0, tangent);
+		float t1 = Vector2D.Dot(p1, tangent);
+		float delta = t1 - t0;
+
+		float startFraction = 0.0f;
+		float endFraction = 1.0f;
+
+		if (Math.Abs(delta) <= Epsilon)
+		{
+			if (t0 < minCoord || t0 > maxCoord)
+				return 0;
+		}
+		else
+		{
+			float minFraction = (minCoord - t0) / delta;
+			float maxFraction = (maxCoord - t0) / delta;
+
+			float enterFraction = Math.Min(minFraction, maxFraction);
+			float exitFraction = Math.Max(minFraction, maxFraction);
+
+			startFraction = Math.Max(0.0f, enterFraction);
+			endFraction = Math.Min(1.0f, exitFraction);
+
+			if (startFraction > endFraction)
+				return 0;
+		}
+
+		Vector2D direction = p1 - p0;
+		clipped0 = p0 + direction * startFraction;
+		clipped1 = p0 + direction * endFraction;
+
+		if (endFraction - startFraction <= Epsilon)
+			return 1;
+
+		return 2;
+	}
+
+	private static void OrderPointsAlongTangent(ref ContactManifold manifold, Vector2D tangent)
+	{
+		if (manifold.pointCount != 2)
+			return;
+
+		float coordinate0 = Vector2D.Dot(manifold.points[0].position, tangent);
+		float coordinate1 = Vector2D.Dot(manifold.points[1].position, tangent);
+		if (coordinate0 <= coordinate1)
+			return;
+
+		ContactPoint swap = manifold.points[0];
+		manifold.points[0] = manifold.points[1];
+		manifold.points[1] = swap;
+	}
+
+	private static uint32 MakeFeatureId(int referenceSource, int incidentSource, int pointIndex)
+	{
+		return ((uint32)referenceSource << 8) | ((uint32)incidentSource << 4) | (uint32)pointIndex;
+	}
+
+	private static Vector2D ProjectOntoLine(Vector2D linePoint, Vector2D direction, float coordinate)
+	{
+		return linePoint + direction * (coordinate - Vector2D.Dot(linePoint, direction));
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/ConstraintGraph.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// One colorable unit: a solid contact manifold or one active joint block. Body
+// slots are already resolved (a world anchor / destroyed body is -1), so the
+// coloring pass never touches handles.
+public enum ConstraintItemKind : uint8
+{
+	Contact = 0,
+	Joint = 1
+}
+
+public struct ConstraintItem
+{
+	public int indexA;      // Body slot, -1 for a world anchor or invalid body
+	public int indexB;
+	public int indexC;      // Extra bodies of a multi-body joint row (Gear)
+	public int indexD;
+	public int payload;     // Manifold index (Contact) or joint slot (Joint)
+	public ConstraintItemKind kind;
+}
+
+// Deterministic greedy graph coloring of the combined contact + joint constraint
+// list for the per-color parallel velocity and position solvers.
+//
+// Items are colored in their existing deterministic order: every contact
+// manifold in pair-key order, then every active joint in (JointType, jointIndex)
+// order. Two items that share a mutable body (invMass or invInertia non-zero)
+// never share a color, so every body is written by at most one block per color
+// and a color batch can be dispatched across workers without locks. Static
+// bodies are never marked busy, which lets every contact against the same floor
+// or wall land in color 0.
+//
+// The hot path keeps one uint64 "used colors" mask per body slot. A mask only
+// fills all 64 bits after a body has met 64 differently colored items; that
+// pathological case falls back to per-color bucket lists of body slots, which
+// stay deterministic because they are filled in the same item order.
+//
+// All storage is owned and reused: AssignColors() neither allocates in steady
+// state nor lets container iteration order influence the result.
+public class ConstraintGraph
+{
+	// Colors below this capacity are tracked in one bitmask per body.
+	private const int BitColorCapacity = 64;
+
+	// Per body slot: bit c set when an item of color c (c < 64) already uses
+	// this mutable body.
+	private List<uint64> bodyColorMasks = new .() ~ delete _;
+
+	// Items in color-major order. The items of color c occupy
+	// [colorStarts[c], colorStarts[c + 1]).
+	private List<ConstraintItem> colorItems = new .() ~ delete _;
+	private List<int> colorStarts = new .() ~ delete _;
+
+	// Scratch used while assigning: the color chosen for each input item and the
+	// write cursor of every color during the color-major fill.
+	private List<int> itemColors = new .() ~ delete _;
+	private List<int> colorFill = new .() ~ delete _;
+
+	// Colors >= 64 keep their member body slots here as one flat range per color.
+	private List<int> overflowBodies = new .() ~ delete _;
+	private List<int> overflowStarts = new .() ~ delete _;
+	private List<int> overflowCounts = new .() ~ delete _;
+
+	// Validation scratch, only touched by Validate().
+	private List<int> validationBodyStamps = new .() ~ delete _;
+	private List<int> validationItemStamps = new .() ~ delete _;
+	private int validationToken = 0;
+
+	public int ColorCount => colorStarts.Count - 1;
+	public int ItemCount => colorItems.Count;
+
+	public this()
+	{
+		// An empty graph has zero colors; AssignColors() rebuilds this list.
+		colorStarts.Add(0);
+	}
+
+	public int GetColorStart(int color) => colorStarts[color];
+	public int GetColorEnd(int color) => colorStarts[color + 1];
+	public ConstraintItem GetItem(int position) => colorItems[position];
+
+	// Colors the given items. Item order is the deterministic input order; body
+	// slots were resolved by the world, so stale handles simply contribute no
+	// conflict.
+	public void AssignColors(BodyStorage storage, List<ConstraintItem> items)
+	{
+		colorItems.Clear();
+		colorStarts.Clear();
+		colorFill.Clear();
+		overflowBodies.Clear();
+		overflowStarts.Clear();
+		overflowCounts.Clear();
+
+		int slotCount = storage.generations.Count;
+		bodyColorMasks.Resize(slotCount);
+		for (int i = 0; i < slotCount; i++)
+			bodyColorMasks[i] = 0;
+
+		itemColors.Resize(items.Count);
+
+		int maxColor = -1;
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
+		{
+			ConstraintItem item = items[itemIndex];
+
+			bool mutableA = item.indexA >= 0 && IsMutable(storage, item.indexA);
+			bool mutableB = item.indexB >= 0 && IsMutable(storage, item.indexB);
+			bool mutableC = item.indexC >= 0 && IsMutable(storage, item.indexC);
+			bool mutableD = item.indexD >= 0 && IsMutable(storage, item.indexD);
+
+			uint64 forbidden = 0;
+			if (mutableA)
+				forbidden = forbidden | bodyColorMasks[item.indexA];
+			if (mutableB)
+				forbidden = forbidden | bodyColorMasks[item.indexB];
+			if (mutableC)
+				forbidden = forbidden | bodyColorMasks[item.indexC];
+			if (mutableD)
+				forbidden = forbidden | bodyColorMasks[item.indexD];
+
+			int color;
+			if (forbidden != ~(uint64)0)
+			{
+				color = 0;
+				while ((forbidden & ((uint64)1 << color)) != 0)
+					color++;
+			}
+			else
+			{
+				// Every color below 64 is taken by one of the bodies; look in the
+				// overflow buckets instead.
+				color = FindOverflowColor(mutableA, item.indexA, mutableB, item.indexB,
+					mutableC, item.indexC, mutableD, item.indexD);
+			}
+
+			itemColors[itemIndex] = color;
+			if (color > maxColor)
+				maxColor = color;
+
+			if (mutableA)
+				MarkBodyColor(item.indexA, color);
+			if (mutableB)
+				MarkBodyColor(item.indexB, color);
+			if (mutableC && item.indexC != item.indexA && item.indexC != item.indexB)
+				MarkBodyColor(item.indexC, color);
+			if (mutableD && item.indexD != item.indexA && item.indexD != item.indexB && item.indexD != item.indexC)
+				MarkBodyColor(item.indexD, color);
+		}
+
+		// Colors are assigned from the lowest free index up, so the used colors are
+		// exactly [0, maxColor].
+		int colorCount = maxColor + 1;
+		colorStarts.Resize(colorCount + 1);
+		colorFill.Resize(colorCount);
+		for (int color = 0; color < colorCount; color++)
+			colorFill[color] = 0;
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
+			colorFill[itemColors[itemIndex]]++;
+
+		int total = 0;
+		for (int color = 0; color < colorCount; color++)
+		{
+			colorStarts[color] = total;
+			total += colorFill[color];
+		}
+		colorStarts[colorCount] = total;
+
+		colorItems.Resize(total);
+		for (int color = 0; color < colorCount; color++)
+			colorFill[color] = 0;
+		for (int itemIndex = 0; itemIndex < items.Count; itemIndex++)
+		{
+			int color = itemColors[itemIndex];
+			colorItems[colorStarts[color] + colorFill[color]] = items[itemIndex];
+			colorFill[color]++;
+		}
+	}
+
+	// Verifies the coloring invariant for a test: every item appears exactly once
+	// and no mutable body appears twice within one color batch.
+	public bool Validate(BodyStorage storage, List<ConstraintItem> items)
+	{
+		if (itemColors.Count != items.Count)
+			return false;
+		if (ItemCount != items.Count)
+			return false;
+
+		int slotCount = storage.generations.Count;
+		validationBodyStamps.Resize(slotCount);
+
+		// Contact payloads are manifold indices and joint payloads are joint
+		// slots; (kind, payload) uniquely identifies one input item. Size the
+		// stamp array to the highest key instead of the item count because joint
+		// slots may have holes from free-list reuse.
+		int maxKey = 0;
+		for (int i = 0; i < items.Count; i++)
+		{
+			int key = ItemKey(items[i]);
+			if (key > maxKey)
+				maxKey = key;
+		}
+		validationItemStamps.Resize(maxKey + 1);
+
+		int itemToken = NextValidationToken();
+		for (int color = 0; color < ColorCount; color++)
+		{
+			// A fresh stamp token per color: bodies may legitimately appear in
+			// several colors, just never twice within one color batch.
+			int bodyToken = NextValidationToken();
+			int start = GetColorStart(color);
+			int end = GetColorEnd(color);
+			for (int position = start; position < end; position++)
+			{
+				ConstraintItem item = colorItems[position];
+				int key = ItemKey(item);
+				if (validationItemStamps[key] == itemToken)
+					return false;
+				validationItemStamps[key] = itemToken;
+
+				if (item.indexA >= 0 && IsMutable(storage, item.indexA))
+				{
+					if (validationBodyStamps[item.indexA] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexA] = bodyToken;
+				}
+
+				if (item.indexB >= 0 && IsMutable(storage, item.indexB))
+				{
+					if (validationBodyStamps[item.indexB] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexB] = bodyToken;
+				}
+
+				if (item.indexC >= 0 && IsMutable(storage, item.indexC))
+				{
+					if (validationBodyStamps[item.indexC] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexC] = bodyToken;
+				}
+
+				if (item.indexD >= 0 && IsMutable(storage, item.indexD))
+				{
+					if (validationBodyStamps[item.indexD] == bodyToken)
+						return false;
+					validationBodyStamps[item.indexD] = bodyToken;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	// Stamp tokens avoid clearing the whole stamp lists on every call. On the
+	// (practically unreachable) wrap the lists are zeroed and the token restarts.
+	private int NextValidationToken()
+	{
+		validationToken++;
+		if (validationToken <= 0)
+		{
+			for (int i = 0; i < validationBodyStamps.Count; i++)
+				validationBodyStamps[i] = 0;
+			for (int i = 0; i < validationItemStamps.Count; i++)
+				validationItemStamps[i] = 0;
+			validationToken = 1;
+		}
+		return validationToken;
+	}
+
+	public int GetBufferCapacity()
+	{
+		return bodyColorMasks.Capacity + colorItems.Capacity + colorStarts.Capacity
+			+ itemColors.Capacity + colorFill.Capacity
+			+ overflowBodies.Capacity + overflowStarts.Capacity + overflowCounts.Capacity
+			+ validationBodyStamps.Capacity + validationItemStamps.Capacity;
+	}
+
+	private static int ItemKey(ConstraintItem item)
+	{
+		return (int)item.kind * 1000003 + item.payload;
+	}
+
+	private static bool IsMutable(BodyStorage storage, int index)
+	{
+		if (index < 0 || index >= storage.invMasses.Count)
+			return false;
+		return storage.invMasses[index] != 0.0f || storage.invInertias[index] != 0.0f;
+	}
+
+	private void MarkBodyColor(int bodyIndex, int color)
+	{
+		if (color < BitColorCapacity)
+		{
+			bodyColorMasks[bodyIndex] = bodyColorMasks[bodyIndex] | ((uint64)1 << color);
+			return;
+		}
+
+		int bucket = color - BitColorCapacity;
+		while (overflowCounts.Count <= bucket)
+		{
+			overflowStarts.Add(overflowBodies.Count);
+			overflowCounts.Add(0);
+		}
+
+		overflowBodies.Add(bodyIndex);
+		overflowCounts[bucket] = overflowCounts[bucket] + 1;
+	}
+
+	private int FindOverflowColor(bool mutableA, int indexA, bool mutableB, int indexB,
+		bool mutableC, int indexC, bool mutableD, int indexD)
+	{
+		int bucket = 0;
+		while (bucket < overflowCounts.Count)
+		{
+			bool conflict = false;
+			if (mutableA && OverflowContains(bucket, indexA))
+				conflict = true;
+			if (!conflict && mutableB && OverflowContains(bucket, indexB))
+				conflict = true;
+			if (!conflict && mutableC && OverflowContains(bucket, indexC))
+				conflict = true;
+			if (!conflict && mutableD && OverflowContains(bucket, indexD))
+				conflict = true;
+
+			if (!conflict)
+				return BitColorCapacity + bucket;
+			bucket++;
+		}
+
+		return BitColorCapacity + bucket;
+	}
+
+	private bool OverflowContains(int bucket, int bodyIndex)
+	{
+		int start = overflowStarts[bucket];
+		int count = overflowCounts[bucket];
+		for (int i = 0; i < count; i++)
+		{
+			if (overflowBodies[start + i] == bodyIndex)
+				return true;
+		}
+		return false;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/ContactManifold.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// One contact within a manifold. featureId identifies the pair of shape
+// features (reference face, incident face, cap or endpoint) that produced the
+// point, so the warm-started solver can match cached impulses across ticks.
+// normalImpulse and tangentImpulse hold the accumulated solver impulses used by
+// warm starting; the P2b narrowphase leaves them zero and P3b fills them.
+public struct ContactPoint
+{
+	public Vector2D position;    // World-space contact position
+	public float penetration;    // Positive overlap depth along the manifold normal
+	public uint32 featureId;     // Deterministic feature pair / point identifier
+	public float normalImpulse;  // Accumulated normal impulse (warm start)
+	public float tangentImpulse; // Accumulated tangent impulse (warm start)
+}
+
+// A contact manifold holds up to two contact points for the pair. The normal
+// always points from bodyB toward bodyA, and points are ordered deterministically
+// by the narrowphase so the same pair produces the same manifold regardless of
+// which order the broadphase reports it in.
+public struct ContactManifold
+{
+	public const int MaxPoints = 2;
+
+	public BodyId bodyA;
+	public BodyId bodyB;
+	public Vector2D normal;      // Points from bodyB toward bodyA
+	public uint64 pairKey;       // Canonical pair key, independent of argument order
+	public uint64 subKey;        // Decomposed shape sub-key (chain shape index + segment), 0 otherwise
+	public ColliderType typeA;
+	public ColliderType typeB;
+	public bool isSensor;        // Sensors generate events but no impulse response
+	public uint32 color;         // Deterministic debug color derived from pairKey
+	public int pointCount;
+	public ContactPoint[MaxPoints] points;
+
+	// Legacy single-point convenience: the deepest contact.
+	public Vector2D contactPoint => points[0].position;
+
+	public float MaxPenetration
+	{
+		get
+		{
+			float result = 0.0f;
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].penetration > result)
+					result = points[i].penetration;
+			}
+			return result;
+		}
+	}
+
+	public void AddPoint(Vector2D position, float penetration, uint32 featureId) mut
+	{
+		if (pointCount >= MaxPoints)
+			return;
+
+		ContactPoint point = .();
+		point.position = position;
+		point.penetration = penetration;
+		point.featureId = featureId;
+		points[pointCount] = point;
+		pointCount++;
+	}
+
+	// Canonical pair key packs the two body indices in ascending order so the key
+	// does not depend on canonical narrowphase ordering. Generations are not
+	// packed in; cache consumers must validate the stored body handles.
+	public static uint64 ComputePairKey(BodyId bodyA, BodyId bodyB)
+	{
+		uint32 lowIndex = bodyA.index <= bodyB.index ? bodyA.index : bodyB.index;
+		uint32 highIndex = bodyA.index <= bodyB.index ? bodyB.index : bodyA.index;
+		return ((uint64)lowIndex << 32) | (uint64)highIndex;
+	}
+
+	// Sub-key for a decomposed shape (currently chain segments): the owning shape
+	// index in the high half and the segment index in the low half. A zero value
+	// means the pair produced a single manifold from whole shapes.
+	public static uint64 ComputeSubKey(int shapeIndex, int segmentIndex)
+	{
+		return ((uint64)(uint32)shapeIndex << 32) | (uint64)(uint32)segmentIndex;
+	}
+
+	// Key into PhysicsWorld.manifoldCache. A pair that produced a single manifold
+	// keys directly on its pairKey so the common case stays a plain pair lookup;
+	// decomposed sub-manifolds (chain segments) mix the sub-key in so every
+	// manifold of the tick gets its own cache slot.
+	public static uint64 ComputeCacheKey(uint64 pairKey, uint64 subKey)
+	{
+		if (subKey == 0)
+			return pairKey;
+		return pairKey ^ PhysicsMath.MixBits(subKey);
+	}
+
+	// Mirrors the manifold back to the caller's argument order after the
+	// canonical (typeA <= typeB) dispatch computed it. Contact points keep their
+	// order, so Detect(A, B) and Detect(B, A) share identical point arrays.
+	public void SwapBodies() mut
+	{
+		BodyId previousA = bodyA;
+		bodyA = bodyB;
+		bodyB = previousA;
+
+		ColliderType previousType = typeA;
+		typeA = typeB;
+		typeB = previousType;
+
+		normal = -normal;
+	}
+}
+
+// Serialized form of one cached contact impulse. The warm-started solver stores
+// more than this in PhysicsWorld.manifoldCache (matched by feature id), but a
+// snapshot only needs the impulse values and the identity of the point that
+// owned them. Entries are emitted in manifold order, so pairKey is non-decreasing
+// and snapshots stay deterministic.
+public struct WarmStartImpulse
+{
+	public uint64 pairKey;
+	public uint64 subKey;
+	public uint32 featureId;
+	public Vector2D position;      // World contact position (nearest-point matching)
+	public float normalImpulse;
+	public float tangentImpulse;
+
+	public this(uint64 pairKey, uint64 subKey, uint32 featureId, Vector2D position, float normalImpulse, float tangentImpulse)
+	{
+		this.pairKey = pairKey;
+		this.subKey = subKey;
+		this.featureId = featureId;
+		this.position = position;
+		this.normalImpulse = normalImpulse;
+		this.tangentImpulse = tangentImpulse;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/ImpulseSolver.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// One contact point prepared for the sequential impulse velocity solve and the
+// non-linear Gauss-Seidel position solve. Effective masses and the contact
+// anchors are precomputed once per tick; the iterations only read velocities and
+// positions from the storage.
+public struct ContactConstraint
+{
+	public int indexA;
+	public int indexB;
+	public int manifoldIndex;
+	public int pointIndex;
+	public Vector2D normal;          // From bodyB toward bodyA
+	public Vector2D tangent;         // Perpendicular to the normal, fixed per manifold
+	public Vector2D anchorA;         // contact point - bodyA position at tick start
+	public Vector2D anchorB;         // contact point - bodyB position at tick start
+	public Vector2D startPositionA;
+	public Vector2D startPositionB;
+	public float startRotationA;
+	public float startRotationB;
+	public float separation;         // Positive overlap depth at tick start
+	public float friction;
+	public float normalMass;
+	public float tangentMass;
+	public float normalImpulse;      // Total accumulated normal impulse
+	public float tangentImpulse;     // Total accumulated tangent impulse
+	public float rollingImpulse;     // Total accumulated rolling-resistance impulse this tick
+	public float rollingDrag;        // Pair angular drag that drives rolling resistance (0 disables)
+	public float rollingRadius;      // Effective lever arm of the rolling torque
+	public float restitutionBias;    // Target separation velocity from restitution
+}
+
+// Which row array a block addresses. Contact blocks index ContactConstraint
+// entries (one normal + one friction constraint per point, fused exactly as the
+// pre-joint solver did); joint blocks index the JointSolver's shared
+// ConstraintRow array.
+public enum ConstraintBlockKind : uint8
+{
+	Contact = 0,
+	Joint = 1
+}
+
+// The unified block unit shared by contacts and joints. A block is the smallest
+// unit the parallel solver may hand to one worker: the two points of a manifold,
+// or every row of one joint, share a body pair and must stay on one thread. The
+// world fills this list color-major and dispatches one color range at a time.
+public struct ConstraintBlock
+{
+	public int start;
+	public int count;
+	public ConstraintBlockKind kind;
+}
+
+// Shared row representation for joint constraints: a 2D linear Jacobian plus an
+// angular Jacobian per body, an effective mass, bias/gamma softness, and an
+// accumulated-impulse clamp. Contacts keep their specialized fused normal +
+// friction form, which is mathematically the same row model but preserves the
+// exact arithmetic (and therefore the warm-start behavior) of P3b.
+//
+// Most rows touch one or two bodies. A Gear joint is the exception: it couples
+// the coordinates of two referenced joints, so one row can weight up to four
+// bodies. Slots C and D stay -1 for every other row; ConstraintRow.New() is the
+// only safe constructor because a plain default leaves indexC/indexD == 0.
+public struct ConstraintRow
+{
+	public int indexA;                  // Body slot, -1 for a world anchor
+	public int indexB;
+	public int indexC;                  // Third/fourth body of a multi-body row
+	public int indexD;
+	public Vector2D linearA;            // Jacobian linear part for body A
+	public Vector2D linearB;
+	public Vector2D linearC;
+	public Vector2D linearD;
+	public float angularA;              // Jacobian angular part for body A
+	public float angularB;
+	public float angularC;
+	public float angularD;
+	public float effectiveMass;
+	public float bias;                  // Velocity bias (spring / softness)
+	public float gamma;                 // Soft-constraint gamma (0 for rigid rows)
+	public float lowerImpulse;          // Accumulated-impulse clamp
+	public float upperImpulse;
+	public float accumulatedImpulse;    // Warm-started total impulse
+
+	public static ConstraintRow New()
+	{
+		ConstraintRow row = .();
+		row.indexA = -1;
+		row.indexB = -1;
+		row.indexC = -1;
+		row.indexD = -1;
+		return row;
+	}
+}
+
+// Warm-started sequential impulse solver. The world builds constraints once per
+// tick (effective masses + cached impulses), runs the velocity iterations, then
+// integrates positions and runs the NGS position iterations. Every buffer is
+// owned by the solver and reused, so a steady-state Step() does not allocate.
+public class ImpulseSolver
+{
+	const float RestThreshold = 0.25f;
+	const float Epsilon = 0.00001f;
+
+	// NGS position recovery: each iteration removes a fraction of the remaining
+	// penetration beyond LinearSlop, capped so a deep overlap cannot shoot bodies
+	// apart in a single pass.
+	const float PositionRecovery = 0.2f;
+	const float MaxPositionCorrection = 0.2f;
+
+	// Warm-start point matching tolerance (squared meters). Feature ids identify
+	// the same contact across ticks; this is only the fallback when they change.
+	const float WarmStartMatchDistanceSq = 0.01f;
+
+	private List<ContactConstraint> constraints = new .() ~ delete _;
+
+	// Constraint ranges produced by each manifold that added at least one
+	// constraint. Blocks are the unit of per-color parallel dispatch.
+	private List<ConstraintBlock> blocks = new .() ~ delete _;
+
+	// Non-owning reference to the joint row storage. Set once by PhysicsWorld;
+	// joint blocks in "blocks" index this solver's ConstraintRow array.
+	public JointSolver jointSolver;
+
+	// Diagnostics: constraints built this tick, and how many of them found their
+	// cached impulse from the previous tick.
+	public int ConstraintCount => constraints.Count;
+	public int BlockCount => blocks.Count;
+	public int warmStartedCount = 0;
+
+	public void Begin()
+	{
+		constraints.Clear();
+		blocks.Clear();
+		warmStartedCount = 0;
+	}
+
+	// Precomputes the effective masses for every point of the manifold and copies
+	// the impulses cached by the previous tick. Sensors, static-only pairs and
+	// invalid body handles add no constraints.
+	public void AddManifold(BodyStorage storage, ContactManifold manifold, int manifoldIndex, Dictionary<uint64, ContactManifold> manifoldCache)
+	{
+		if (manifold.isSensor || manifold.pointCount <= 0)
+			return;
+
+		int indexA;
+		int indexB;
+		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+			return;
+		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+			return;
+
+		float invMassA = storage.invMasses[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaA = storage.invInertias[indexA];
+		float invInertiaB = storage.invInertias[indexB];
+		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
+			return;
+
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		float rotationA = storage.rotations[indexA];
+		float rotationB = storage.rotations[indexB];
+
+		Vector2D normal = manifold.normal;
+		Vector2D tangent = normal.Perp;
+
+		float friction = Math.Sqrt(storage.GetFriction(indexA) * storage.GetFriction(indexB));
+		float restitution = Math.Min(storage.GetRestitution(indexA), storage.GetRestitution(indexB));
+
+		// Rolling resistance follows the dynamic body's angular drag, so setting
+		// that drag to zero leaves the body free to spin. It applies where a round
+		// body rolls on another shape; flat dynamic-dynamic contacts (the faces of
+		// a box stack) are left alone so the stack stays stable.
+		float dragA = storage.angularDampings[indexA];
+		float dragB = storage.angularDampings[indexB];
+		float rollingDrag;
+		bool rollingSurface = manifold.typeA == .Circle || manifold.typeA == .Capsule
+			|| manifold.typeB == .Circle || manifold.typeB == .Capsule;
+		if (!rollingSurface || (invInertiaA == 0.0f && invInertiaB == 0.0f))
+			rollingDrag = 0.0f;
+		else if (invInertiaA == 0.0f)
+			rollingDrag = dragB;
+		else if (invInertiaB == 0.0f)
+			rollingDrag = dragA;
+		else
+			rollingDrag = Math.Min(dragA, dragB);
+
+		ContactManifold cached;
+		bool hasCached = manifoldCache.TryGetValue(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), out cached);
+
+		int blockStart = constraints.Count;
+		for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
+		{
+			ContactPoint point = manifold.points[pointIndex];
+
+			ContactConstraint constraint = .();
+			constraint.indexA = indexA;
+			constraint.indexB = indexB;
+			constraint.manifoldIndex = manifoldIndex;
+			constraint.pointIndex = pointIndex;
+			constraint.normal = normal;
+			constraint.tangent = tangent;
+			constraint.anchorA = point.position - positionA;
+			constraint.anchorB = point.position - positionB;
+			constraint.startPositionA = positionA;
+			constraint.startPositionB = positionB;
+			constraint.startRotationA = rotationA;
+			constraint.startRotationB = rotationB;
+			constraint.separation = Math.Max(0.0f, point.penetration);
+			constraint.friction = friction;
+			constraint.rollingDrag = rollingDrag;
+			constraint.rollingImpulse = 0.0f;
+
+			// The rolling lever is the contact arm around the body that actually
+			// spins; a static partner's arm reaches from its far-off origin and must
+			// not inflate the torque.
+			if (invInertiaA == 0.0f && invInertiaB == 0.0f)
+				constraint.rollingRadius = 0.0f;
+			else if (invInertiaA == 0.0f)
+				constraint.rollingRadius = constraint.anchorB.Length;
+			else if (invInertiaB == 0.0f)
+				constraint.rollingRadius = constraint.anchorA.Length;
+			else
+				constraint.rollingRadius = Math.Min(constraint.anchorA.Length, constraint.anchorB.Length);
+
+			float rnA = Vector2D.Cross(constraint.anchorA, normal);
+			float rnB = Vector2D.Cross(constraint.anchorB, normal);
+			float normalK = invMassA + invMassB + invInertiaA * rnA * rnA + invInertiaB * rnB * rnB;
+			if (normalK <= Epsilon)
+				continue;
+			constraint.normalMass = 1.0f / normalK;
+
+			float rtA = Vector2D.Cross(constraint.anchorA, tangent);
+			float rtB = Vector2D.Cross(constraint.anchorB, tangent);
+			float tangentK = invMassA + invMassB + invInertiaA * rtA * rtA + invInertiaB * rtB * rtB;
+			constraint.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
+
+			// Restitution target: bounce a body that approached faster than the
+			// resting threshold, and keep resting contacts dead still.
+			Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+			float approachSpeed = Vector2D.Dot(relativeVelocity, normal);
+			constraint.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+
+			if (hasCached)
+			{
+				int cachedPoint = FindCachedPoint(cached, point);
+				if (cachedPoint >= 0)
+				{
+					constraint.normalImpulse = cached.points[cachedPoint].normalImpulse;
+					constraint.tangentImpulse = cached.points[cachedPoint].tangentImpulse;
+					warmStartedCount++;
+				}
+			}
+
+			constraints.Add(constraint);
+		}
+
+		if (constraints.Count > blockStart)
+		{
+			ConstraintBlock block = .();
+			block.start = blockStart;
+			block.count = constraints.Count - blockStart;
+			block.kind = .Contact;
+			blocks.Add(block);
+		}
+	}
+
+	// Appends one joint block covering [rowStart, rowStart + rowCount) in the
+	// JointSolver's rows. Joint rows are assembled before the color-major block
+	// build, so this only records the range in solve order.
+	public void AddJointBlock(int rowStart, int rowCount)
+	{
+		if (rowCount <= 0)
+			return;
+
+		ConstraintBlock block = .();
+		block.start = rowStart;
+		block.count = rowCount;
+		block.kind = .Joint;
+		blocks.Add(block);
+	}
+
+	// Matches a fresh contact point against the manifold cached last tick. Feature
+	// ids are stable across ticks; the nearest-position fallback covers features
+	// that flip when the reference face changes.
+	private static int FindCachedPoint(ContactManifold cached, ContactPoint point)
+	{
+		for (int i = 0; i < cached.pointCount; i++)
+		{
+			if (cached.points[i].featureId == point.featureId)
+				return i;
+		}
+
+		int bestIndex = -1;
+		float bestDistanceSq = WarmStartMatchDistanceSq;
+		for (int i = 0; i < cached.pointCount; i++)
+		{
+			float distanceSq = (cached.points[i].position - point.position).LengthSquared;
+			if (distanceSq < bestDistanceSq)
+			{
+				bestDistanceSq = distanceSq;
+				bestIndex = i;
+			}
+		}
+		return bestIndex;
+	}
+
+	// Applies the cached impulses before the first velocity iteration. Warmer
+	// starting is what keeps a tall stack from sagging under its own weight.
+	public void WarmStart(BodyStorage storage)
+	{
+		for (int i = 0; i < constraints.Count; i++)
+		{
+			ContactConstraint constraint = constraints[i];
+			Vector2D impulse = constraint.normal * constraint.normalImpulse
+				+ constraint.tangent * constraint.tangentImpulse;
+			ApplyImpulse(storage, constraint, impulse);
+		}
+
+		if (jointSolver != null)
+			jointSolver.WarmStart(storage);
+	}
+
+	public void SolveVelocities(BodyStorage storage)
+	{
+		for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+		{
+			for (int i = 0; i < constraints.Count; i++)
+				SolveVelocity(storage, ref constraints[i]);
+		}
+	}
+
+	// Solves all constraints of one manifold block in point order. The world
+	// dispatches a color batch of blocks across workers; because a color never
+	// contains two manifolds that share a mutable body, blocks in one batch touch
+	// disjoint body state, and the two points of a block stay on one thread.
+	public void SolveVelocityBlockAt(BodyStorage storage, int blockIndex)
+	{
+		ConstraintBlock block = blocks[blockIndex];
+		if (block.kind == .Joint)
+		{
+			if (jointSolver != null)
+				jointSolver.SolveVelocityRows(storage, block.start, block.count);
+			return;
+		}
+
+		int end = block.start + block.count;
+		for (int i = block.start; i < end; i++)
+			SolveVelocity(storage, ref constraints[i]);
+	}
+
+	// Integrates the post-solve velocities into the transforms. Sleeping and
+	// static bodies are frozen; wake-on-touch already cleared the sleep flag of a
+	// body that gained a contact this tick.
+	public void IntegratePositions(BodyStorage storage, float deltaTime)
+	{
+		int count = storage.generations.Count;
+		for (int i = 0; i < count; i++)
+		{
+			if (!storage.active[i])
+				continue;
+			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping))
+				continue;
+
+			Vector2D position = storage.positions[i];
+			position += storage.velocities[i] * deltaTime;
+			storage.positions[i] = position;
+
+			if (!storage.flags[i].HasFlag(.FreezeRotation))
+			{
+				float rotation = storage.rotations[i];
+				rotation += storage.angularVelocities[i] * deltaTime;
+				storage.rotations[i] = rotation;
+			}
+		}
+	}
+
+	// Non-linear Gauss-Seidel position solve. Each iteration removes a fraction of
+	// the penetration that exceeds the linear slop, recomputed from the current
+	// transforms so contacts in a stack converge together.
+	public void SolvePositions(BodyStorage storage)
+	{
+		for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
+		{
+			for (int i = 0; i < constraints.Count; i++)
+				SolvePosition(storage, ref constraints[i]);
+		}
+	}
+
+	// Position counterpart of SolveVelocityBlockAt(): one NGS pass over one
+	// manifold block, safe to run concurrently with the other blocks of the batch.
+	public void SolvePositionBlockAt(BodyStorage storage, int blockIndex)
+	{
+		ConstraintBlock block = blocks[blockIndex];
+		if (block.kind == .Joint)
+		{
+			if (jointSolver != null)
+				jointSolver.SolvePositionRows(storage, block.start, block.count);
+			return;
+		}
+
+		int end = block.start + block.count;
+		for (int i = block.start; i < end; i++)
+			SolvePosition(storage, ref constraints[i]);
+	}
+
+	private static void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
+
+		float invMassA = storage.invMasses[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaA = storage.invInertias[indexA];
+		float invInertiaB = storage.invInertias[indexB];
+
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		float rotationA = storage.rotations[indexA];
+		float rotationB = storage.rotations[indexB];
+
+		Vector2D anchorA = constraint.anchorA.Rotate(rotationA - constraint.startRotationA);
+		Vector2D anchorB = constraint.anchorB.Rotate(rotationB - constraint.startRotationB);
+
+		Vector2D displacement = (positionA - constraint.startPositionA) - (positionB - constraint.startPositionB)
+			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
+
+		float penetration = constraint.separation - Vector2D.Dot(displacement, constraint.normal) - PhysicsSettings.LinearSlop;
+		if (penetration <= 0.0f)
+			return;
+
+		float rnA = Vector2D.Cross(anchorA, constraint.normal);
+		float rnB = Vector2D.Cross(anchorB, constraint.normal);
+		float normalK = invMassA + invMassB + invInertiaA * rnA * rnA + invInertiaB * rnB * rnB;
+		if (normalK <= Epsilon)
+			return;
+
+		float correction = Math.Min(PositionRecovery * penetration, MaxPositionCorrection) / normalK;
+
+		// Static bodies carry invMass == invInertia == 0 and therefore receive no
+		// correction; skipping the store also keeps a static body shared by several
+		// manifolds of one color batch read-only during the parallel solve.
+		if (invMassA != 0.0f)
+			storage.positions[indexA] = positionA + constraint.normal * (correction * invMassA);
+		if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = rotationA + rnA * correction * invInertiaA;
+		if (invMassB != 0.0f)
+			storage.positions[indexB] = positionB - constraint.normal * (correction * invMassB);
+		if (invInertiaB != 0.0f)
+			storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
+	}
+
+	private static void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
+
+		// Normal impulse, clamped over the total accumulated impulse so a contact
+		// can never pull the bodies together.
+		Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+		float normalVelocity = Vector2D.Dot(relativeVelocity, constraint.normal);
+		float normalDelta = constraint.normalMass * (constraint.restitutionBias - normalVelocity);
+		float oldNormalImpulse = constraint.normalImpulse;
+		float newNormalImpulse = Math.Max(oldNormalImpulse + normalDelta, 0.0f);
+		constraint.normalImpulse = newNormalImpulse;
+		ApplyImpulse(storage, constraint, constraint.normal * (newNormalImpulse - oldNormalImpulse));
+
+		// Coulomb friction, clamped by mu times the total accumulated normal
+		// impulse solved above.
+		relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent);
+		float tangentDelta = -constraint.tangentMass * tangentVelocity;
+		float maxFriction = constraint.friction * newNormalImpulse;
+		float oldTangentImpulse = constraint.tangentImpulse;
+		float newTangentImpulse = Math.Clamp(oldTangentImpulse + tangentDelta, -maxFriction, maxFriction);
+		constraint.tangentImpulse = newTangentImpulse;
+		ApplyImpulse(storage, constraint, constraint.tangent * (newTangentImpulse - oldTangentImpulse));
+
+		// Rolling resistance: a contact dissipates spin with a pure torque couple
+		// bounded by the normal impulse, so a hard impact kills spin quickly while
+		// a light resting contact only drags gently. The bound scales with the
+		// body's angular drag, so drag 0 keeps the body free-spinning.
+		if (constraint.rollingDrag > 0.0f && constraint.rollingRadius > 0.0f)
+		{
+			float invInertiaA = storage.invInertias[indexA];
+			float invInertiaB = storage.invInertias[indexB];
+			float rollingInverseK = invInertiaA + invInertiaB;
+			if (rollingInverseK > Epsilon)
+			{
+				float relativeSpin = storage.angularVelocities[indexA] - storage.angularVelocities[indexB];
+				float maxRolling = PhysicsSettings.RollingResistanceScale * constraint.rollingDrag
+					* newNormalImpulse * constraint.rollingRadius;
+				float targetRolling = constraint.rollingImpulse - relativeSpin / rollingInverseK;
+				float newRollingImpulse = Math.Clamp(targetRolling, -maxRolling, maxRolling);
+				float rollingDelta = newRollingImpulse - constraint.rollingImpulse;
+				constraint.rollingImpulse = newRollingImpulse;
+				if (invInertiaA != 0.0f)
+					storage.angularVelocities[indexA] += rollingDelta * invInertiaA;
+				if (invInertiaB != 0.0f)
+					storage.angularVelocities[indexB] -= rollingDelta * invInertiaB;
+			}
+		}
+	}
+
+	private static Vector2D RelativeVelocity(BodyStorage storage, int indexA, int indexB, Vector2D anchorA, Vector2D anchorB)
+	{
+		Vector2D velocityA = storage.velocities[indexA];
+		Vector2D velocityB = storage.velocities[indexB];
+		float angularA = storage.angularVelocities[indexA];
+		float angularB = storage.angularVelocities[indexB];
+		return (velocityA + Vector2D.Cross(angularA, anchorA)) - (velocityB + Vector2D.Cross(angularB, anchorB));
+	}
+
+	private static void ApplyImpulse(BodyStorage storage, ContactConstraint constraint, Vector2D impulse)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
+
+		// A static body has zero inverse mass and inertia, so the impulse would be
+		// a no-op store. Skipping it keeps statics read-only when several contact
+		// manifolds of the same color batch share a floor or wall.
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		if (invMassA != 0.0f)
+			storage.velocities[indexA] += impulse * invMassA;
+		if (invInertiaA != 0.0f)
+			storage.angularVelocities[indexA] += Vector2D.Cross(constraint.anchorA, impulse) * invInertiaA;
+
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaB = storage.invInertias[indexB];
+		if (invMassB != 0.0f)
+			storage.velocities[indexB] -= impulse * invMassB;
+		if (invInertiaB != 0.0f)
+			storage.angularVelocities[indexB] -= Vector2D.Cross(constraint.anchorB, impulse) * invInertiaB;
+	}
+
+	// Copies the accumulated impulses back into the manifolds so the world can
+	// publish them to next tick's cache.
+	public void PublishImpulses(List<ContactManifold> manifolds)
+	{
+		for (int i = 0; i < constraints.Count; i++)
+		{
+			ContactConstraint constraint = constraints[i];
+			if (constraint.manifoldIndex < 0 || constraint.manifoldIndex >= manifolds.Count)
+				continue;
+
+			var manifold = ref manifolds[constraint.manifoldIndex];
+			if (constraint.pointIndex < 0 || constraint.pointIndex >= manifold.pointCount)
+				continue;
+
+			manifold.points[constraint.pointIndex].normalImpulse = constraint.normalImpulse;
+			manifold.points[constraint.pointIndex].tangentImpulse = constraint.tangentImpulse;
+		}
+	}
+
+	public int GetBufferCapacity()
+	{
+		return constraints.Capacity + blocks.Capacity;
+	}
+
+	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds)
+	{
+		int index;
+		if (!storage.TryGetIndex(bodyId, out index))
+			return;
+
+		if (storage.flags[index].HasFlag(.IsStatic) || storage.motions[index] == .Kinematic)
+			return;
+
+		if (storage.colliderTypes[index] == .None)
+			return;
+
+		// First pull the whole AABB inside so nothing can escape the bounds.
+		AABB aabb = storage.ComputeAABB(index);
+		Vector2D position = storage.positions[index];
+		if (aabb.min.x < bounds.min.x)
+			position.x += bounds.min.x - aabb.min.x;
+		else if (aabb.max.x > bounds.max.x)
+			position.x -= aabb.max.x - bounds.max.x;
+		if (aabb.min.y < bounds.min.y)
+			position.y += bounds.min.y - aabb.min.y;
+		else if (aabb.max.y > bounds.max.y)
+			position.y -= aabb.max.y - bounds.max.y;
+		storage.positions[index] = position;
+		aabb = storage.ComputeAABB(index);
+
+		// Then resolve real contacts at the shape's support points on every touched
+		// edge. They are solved together with accumulated impulses (rather than one
+		// impulse per point) so a flat face shares the load across two contacts and
+		// rests, while a tilted body reports only its lowest corner and is torqued
+		// flat over the following ticks.
+		Vector2D[2] support = .();
+		Span<Vector2D> supportSpan = .(&support[0], 2);
+		BoundaryContact[8] contacts = .();
+		Span<BoundaryContact> contactSpan = .(&contacts[0], 8);
+		int contactCount = 0;
+		float touchSlop = PhysicsSettings.LinearSlop;
+
+		if (aabb.min.x <= bounds.min.x + touchSlop)
+			contactCount = CollectBoundaryContacts(storage, index, .(-1.0f, 0.0f), .(1.0f, 0.0f), 0, bounds.min.x, supportSpan, contactSpan, contactCount);
+		if (aabb.max.x >= bounds.max.x - touchSlop)
+			contactCount = CollectBoundaryContacts(storage, index, .(1.0f, 0.0f), .(-1.0f, 0.0f), 0, bounds.max.x, supportSpan, contactSpan, contactCount);
+		if (aabb.min.y <= bounds.min.y + touchSlop)
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, -1.0f), .(0.0f, 1.0f), 1, bounds.min.y, supportSpan, contactSpan, contactCount);
+		if (aabb.max.y >= bounds.max.y - touchSlop)
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, 1.0f), .(0.0f, -1.0f), 1, bounds.max.y, supportSpan, contactSpan, contactCount);
+
+		if (contactCount > 0)
+			SolveBoundaryContacts(storage, index, contactSpan, contactCount);
+	}
+
+	// One world-bound contact: a support point projected onto the edge the body
+	// crossed, plus the accumulated impulses the multi-point solve settles.
+	private struct BoundaryContact
+	{
+		public Vector2D point;
+		public Vector2D normal;
+		public float normalMass;
+		public float tangentMass;
+		public float normalImpulse;
+		public float tangentImpulse;
+		public float restitutionBias;
+	}
+
+	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count)
+	{
+		int written = count;
+		int supportCount = CollisionDetector.CollectSupportPoints(storage, index, outward, support);
+		Vector2D position = storage.positions[index];
+		Vector2D velocity = storage.velocities[index];
+		float angularVelocity = storage.angularVelocities[index];
+		float invMass = storage.invMasses[index];
+		float invInertia = storage.invInertias[index];
+		float restitution = storage.GetRestitution(index);
+		Vector2D tangentDirection = inward.Perp;
+
+		for (int i = 0; i < supportCount && written < contacts.Length; i++)
+		{
+			Vector2D point = support[i];
+			float outside = axis == 0
+				? (outward.x < 0.0f ? boundary - point.x : point.x - boundary)
+				: (outward.y < 0.0f ? boundary - point.y : point.y - boundary);
+			if (outside < -PhysicsSettings.LinearSlop)
+				continue;
+
+			Vector2D contactPoint = axis == 0 ? .(boundary, point.y) : .(point.x, boundary);
+			Vector2D r = contactPoint - position;
+			float rCrossN = Vector2D.Cross(r, inward);
+			float normalK = invMass + rCrossN * rCrossN * invInertia;
+			if (normalK <= Epsilon)
+				continue;
+			float rCrossT = Vector2D.Cross(r, tangentDirection);
+			float tangentK = invMass + rCrossT * rCrossT * invInertia;
+
+			Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+			float approachSpeed = Vector2D.Dot(contactVelocity, inward);
+
+			BoundaryContact contact = .();
+			contact.point = contactPoint;
+			contact.normal = inward;
+			contact.normalMass = 1.0f / normalK;
+			contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
+			contact.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+			contacts[written++] = contact;
+		}
+		return written;
+	}
+
+	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count)
+	{
+		Vector2D position = storage.positions[index];
+		Vector2D velocity = storage.velocities[index];
+		float angularVelocity = storage.angularVelocities[index];
+		float invMass = storage.invMasses[index];
+		float invInertia = storage.invInertias[index];
+		float friction = storage.GetFriction(index);
+
+		for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+		{
+			for (int i = 0; i < count; i++)
+			{
+				var contact = ref contacts[i];
+				Vector2D r = contact.point - position;
+				Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+
+				float normalVelocity = Vector2D.Dot(contactVelocity, contact.normal);
+				float normalDelta = contact.normalMass * (contact.restitutionBias - normalVelocity);
+				float oldNormal = contact.normalImpulse;
+				float newNormal = Math.Max(oldNormal + normalDelta, 0.0f);
+				contact.normalImpulse = newNormal;
+				Vector2D normalImpulse = contact.normal * (newNormal - oldNormal);
+				velocity += normalImpulse * invMass;
+				angularVelocity += Vector2D.Cross(r, normalImpulse) * invInertia;
+
+				contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+				Vector2D tangent = contact.normal.Perp;
+				float tangentVelocity = Vector2D.Dot(contactVelocity, tangent);
+				float tangentDelta = -contact.tangentMass * tangentVelocity;
+				float maxFriction = friction * newNormal;
+				float oldTangent = contact.tangentImpulse;
+				float newTangent = Math.Clamp(oldTangent + tangentDelta, -maxFriction, maxFriction);
+				contact.tangentImpulse = newTangent;
+				Vector2D tangentImpulse = tangent * (newTangent - oldTangent);
+				velocity += tangentImpulse * invMass;
+				angularVelocity += Vector2D.Cross(r, tangentImpulse) * invInertia;
+			}
+		}
+
+		// Contact spin damping: a body pressed against a bound loses spin in
+		// proportion to its accumulated normal impulse, like rolling resistance, so
+		// a box or capsule sliding along a screen edge comes to rest instead of
+		// spinning forever.
+		float angularDamping = storage.angularDampings[index];
+		for (int i = 0; i < count; i++)
+		{
+			BoundaryContact contact = contacts[i];
+			if (contact.normalImpulse <= 0.0f || invInertia <= 0.0f)
+				continue;
+			Vector2D r = contact.point - position;
+			float maxRolling = PhysicsSettings.RollingResistanceScale * angularDamping * contact.normalImpulse * r.Length;
+			if (maxRolling <= 0.0f)
+				continue;
+			float spinDelta = Math.Clamp(-angularVelocity / invInertia, -maxRolling, maxRolling);
+			angularVelocity += spinDelta * invInertia;
+		}
+
+		storage.velocities[index] = velocity;
+		storage.angularVelocities[index] = angularVelocity;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/PhysicsEvents.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// One solid contact resolved during the tick. Sensors are reported through
+// SensorEvent instead, so consumers can apply gameplay effects without ever
+// touching the solver. The manifold normal points from bodyB toward bodyA.
+public struct ContactEvent
+{
+	public uint64 pairKey;
+	public uint64 subKey;
+	public BodyId bodyA;
+	public BodyId bodyB;
+	public Vector2D normal;
+	public Vector2D point;
+	public float penetration;
+	public int pointCount;
+	public uint32 color;
+}
+
+// One sensor overlap observed during the tick. A sensor pair is narrowphased
+// like any other pair but never receives a velocity or position impulse, so the
+// event buffer is the only observable result of the overlap.
+public struct SensorEvent
+{
+	public uint64 pairKey;
+	public uint64 subKey;
+	public BodyId sensorBody;
+	public BodyId otherBody;
+	public Vector2D normal;
+	public Vector2D point;
+	public uint32 color;
+}
+
+// Reusable per-tick event lists owned by PhysicsWorld. Clear() keeps the
+// capacity of both lists, so a steady-state Step() fills them without allocating.
+public class PhysicsEventBuffer
+{
+	public List<ContactEvent> contactEvents = new .() ~ delete _;
+	public List<SensorEvent> sensorEvents = new .() ~ delete _;
+
+	public void Clear()
+	{
+		contactEvents.Clear();
+		sensorEvents.Clear();
+	}
+
+	public void AddContact(ContactManifold manifold)
+	{
+		if (manifold.pointCount <= 0)
+			return;
+
+		int deepest = 0;
+		for (int i = 1; i < manifold.pointCount; i++)
+		{
+			if (manifold.points[i].penetration > manifold.points[deepest].penetration)
+				deepest = i;
+		}
+
+		ContactEvent contactEvent = .();
+		contactEvent.pairKey = manifold.pairKey;
+		contactEvent.subKey = manifold.subKey;
+		contactEvent.bodyA = manifold.bodyA;
+		contactEvent.bodyB = manifold.bodyB;
+		contactEvent.normal = manifold.normal;
+		contactEvent.point = manifold.points[deepest].position;
+		contactEvent.penetration = manifold.points[deepest].penetration;
+		contactEvent.pointCount = manifold.pointCount;
+		contactEvent.color = manifold.color;
+		contactEvents.Add(contactEvent);
+	}
+
+	public void AddSensor(ContactManifold manifold, BodyId sensorBody, BodyId otherBody)
+	{
+		if (manifold.pointCount <= 0)
+			return;
+
+		int deepest = 0;
+		for (int i = 1; i < manifold.pointCount; i++)
+		{
+			if (manifold.points[i].penetration > manifold.points[deepest].penetration)
+				deepest = i;
+		}
+
+		SensorEvent sensorEvent = .();
+		sensorEvent.pairKey = manifold.pairKey;
+		sensorEvent.subKey = manifold.subKey;
+		sensorEvent.sensorBody = sensorBody;
+		sensorEvent.otherBody = otherBody;
+		sensorEvent.normal = manifold.normal;
+		sensorEvent.point = manifold.points[deepest].position;
+		sensorEvent.color = manifold.color;
+		sensorEvents.Add(sensorEvent);
+	}
+
+	// Sum of the reusable list capacities, used by the zero-allocation check.
+	public int GetBufferCapacity()
+	{
+		return contactEvents.Capacity + sensorEvents.Capacity;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/DataTypes/Rotation2D.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Cached cosine/sine pair. Bodies compute this once per step so narrowphase and
+// the solver can transform points without repeated deterministic trig calls.
+public struct Rotation2D
+{
+	public Scalar cos;
+	public Scalar sin;
+
+	public static Rotation2D Identity => .(1.0f, 0.0f);
+
+	public this(Scalar angleRadians)
+	{
+		cos = PhysicsMath.Cos(angleRadians);
+		sin = PhysicsMath.Sin(angleRadians);
+	}
+
+	public this(Scalar cos, Scalar sin)
+	{
+		this.cos = cos;
+		this.sin = sin;
+	}
+
+	public bool IsIdentity => cos == 1.0f && sin == 0.0f;
+
+	public Rotation2D Inverse => .(cos, -sin);
+
+	public Vector2D XAxis => .(cos, sin);
+	public Vector2D YAxis => .(-sin, cos);
+
+	// Returns the angle in [-pi, pi].
+	public Scalar Angle => PhysicsMath.Atan2(sin, cos);
+
+	public Vector2D Rotate(Vector2D value)
+	{
+		return .(cos * value.x - sin * value.y, sin * value.x + cos * value.y);
+	}
+
+	public Vector2D InvRotate(Vector2D value)
+	{
+		return .(cos * value.x + sin * value.y, -sin * value.x + cos * value.y);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/DataTypes/Vector2D.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+public struct Vector2D
+{
+	public float x;
+	public float y;
+
+	public static Self Zero => .(0, 0);
+	public static Self One => .(1, 1);
+
+	public this(float x, float y)
+	{
+		this.x = x;
+		this.y = y;
+	}
+
+	public float LengthSquared => x * x + y * y;
+	public float Length => PhysicsMath.Sqrt(LengthSquared);
+
+	public Self Normalized
+	{
+		get
+		{
+			float len = Length;
+			if (len > 0.00001f)
+				return .(x / len, y / len);
+			return .Zero;
+		}
+	}
+
+	// Counter-clockwise 90 degree rotation.
+	public Self Perp => .(-y, x);
+
+	public static float Dot(Self a, Self b) => a.x * b.x + a.y * b.y;
+
+	// 2D cross product (z component of the 3D cross product).
+	public static float Cross(Self a, Self b) => a.x * b.y - a.y * b.x;
+
+	// Scalar x vector and vector x scalar forms: rotate a vector by +/-90 degrees and scale.
+	public static Self Cross(Scalar scalar, Self value) => .(-scalar * value.y, scalar * value.x);
+	public static Self Cross(Self value, Scalar scalar) => .(scalar * value.y, -scalar * value.x);
+
+	public Self Rotate(Scalar radians)
+	{
+		Scalar cos = PhysicsMath.Cos(radians);
+		Scalar sin = PhysicsMath.Sin(radians);
+		return .(x * cos - y * sin, x * sin + y * cos);
+	}
+
+	public Self InvRotate(Scalar radians)
+	{
+		Scalar cos = PhysicsMath.Cos(radians);
+		Scalar sin = PhysicsMath.Sin(radians);
+		return .(x * cos + y * sin, -x * sin + y * cos);
+	}
+
+	public static Self Min(Self a, Self b) => .(Math.Min(a.x, b.x), Math.Min(a.y, b.y));
+	public static Self Max(Self a, Self b) => .(Math.Max(a.x, b.x), Math.Max(a.y, b.y));
+	public static Self Abs(Self value) => .(Math.Abs(value.x), Math.Abs(value.y));
+
+	public Self Clamp(Self min, Self max) => .(Math.Clamp(x, min.x, max.x), Math.Clamp(y, min.y, max.y));
+
+	public static Self Lerp(Self a, Self b, float t)
+	{
+		return .(Math.Lerp(a.x, b.x, t), Math.Lerp(a.y, b.y, t));
+	}
+
+	public static Self operator+(Self a, Self b) => .(a.x + b.x, a.y + b.y);
+	public static Self operator-(Self a, Self b) => .(a.x - b.x, a.y - b.y);
+	public static Self operator-(Self a) => .(-a.x, -a.y);
+	public static Self operator*(Self a, float scalar) => .(a.x * scalar, a.y * scalar);
+	public static Self operator*(float scalar, Self a) => .(a.x * scalar, a.y * scalar);
+	public static Self operator/(Self a, float scalar) => .(a.x / scalar, a.y / scalar);
+
+	public void operator+=(Self rhs) mut
+	{
+		x += rhs.x;
+		y += rhs.y;
+	}
+
+	public void operator-=(Self rhs) mut
+	{
+		x -= rhs.x;
+		y -= rhs.y;
+	}
+
+	public void operator*=(float scalar) mut
+	{
+		x *= scalar;
+		y *= scalar;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Globals/PhysicsMath.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Globals;
+
+// Scalar is the simulation floating point type. Same-architecture lockstep uses
+// deterministic IEEE-754 float; a fixed-point backend can later replace the
+// alias here without touching collision or solver code.
+public typealias Scalar = float;
+
+// Deterministic math used by every simulation stage. Trigonometry is implemented
+// in pure Beef (Cody-Waite range reduction + polynomials over float) so results
+// never depend on the host libm (glibc vs ucrt vs libSystem). Square root uses
+// the LLVM/CPU sqrt instruction, which IEEE-754 guarantees is correctly rounded.
+public static class PhysicsMath
+{
+	public const Scalar Pi = 3.14159265358979323846f;
+	public const Scalar TwoPi = 6.28318530717958647692f;
+	public const Scalar HalfPi = 1.57079632679489661923f;
+	public const Scalar TwoOverPi = 0.63661977236758134308f;
+
+	public const Scalar Epsilon = 0.000001f;
+
+	// pi/2 split into three float chunks so range reduction keeps the reduced
+	// argument accurate well past one full turn.
+	private const Scalar Pio2High = 1.57079625129699707031f;
+	private const Scalar Pio2Mid = 7.54978941586159635335e-08f;
+	private const Scalar Pio2Low = 5.39030252995776476554e-15f;
+
+	public const uint64 FnvOffsetBasis = 0xCBF29CE484222325;
+	public const uint64 FnvPrime = 0x100000001B3;
+
+	public static Scalar Abs(Scalar value) => Math.Abs(value);
+
+	// Deterministic floor used by the ratchet tooth lattice. Ratchet angles are
+	// small and finite, so the int32 truncation is exact.
+	public static Scalar Floor(Scalar value)
+	{
+		if (value >= 0.0f)
+			return (Scalar)(int32)value;
+
+		int32 truncated = (int32)value;
+		if ((Scalar)truncated == value)
+			return value;
+		return (Scalar)(truncated - 1);
+	}
+
+	// -0.0f compares equal to +0.0f; always publish the canonical +0.0f pattern.
+	public static Scalar NormalizeZero(Scalar value)
+	{
+		if (value == 0.0f)
+			return 0.0f;
+		return value;
+	}
+
+	// IEEE-754 correctly rounded square root (hardware/LLVM intrinsic).
+	public static Scalar Sqrt(Scalar value) => Math.Sqrt(value);
+
+	public static Scalar SafeDiv(Scalar numerator, Scalar denominator)
+	{
+		return SafeDiv(numerator, denominator, Epsilon);
+	}
+
+	public static Scalar SafeDiv(Scalar numerator, Scalar denominator, Scalar epsilon)
+	{
+		if (denominator > epsilon || denominator < -epsilon)
+			return numerator / denominator;
+		return 0.0f;
+	}
+
+	public static Scalar Sin(Scalar radians)
+	{
+		Scalar reduced;
+		int32 quadrant = ReduceByHalfPi(radians, out reduced) & 3;
+
+		switch (quadrant)
+		{
+		case 0: return SinPoly(reduced);
+		case 1: return CosPoly(reduced);
+		case 2: return -SinPoly(reduced);
+		default: return -CosPoly(reduced);
+		}
+	}
+
+	public static Scalar Cos(Scalar radians)
+	{
+		Scalar reduced;
+		int32 quadrant = ReduceByHalfPi(radians, out reduced) & 3;
+
+		switch (quadrant)
+		{
+		case 0: return CosPoly(reduced);
+		case 1: return -SinPoly(reduced);
+		case 2: return -CosPoly(reduced);
+		default: return SinPoly(reduced);
+		}
+	}
+
+	public static Scalar Atan(Scalar value)
+	{
+		if (Math.Abs(value) <= 1.0f)
+			return AtanPoly(value);
+
+		// atan(x) = sign(x) * pi/2 - atan(1 / x) for |x| > 1
+		Scalar result = HalfPi - AtanPoly(1.0f / Math.Abs(value));
+		return value < 0.0f ? -result : result;
+	}
+
+	public static Scalar Atan2(Scalar y, Scalar x)
+	{
+		// -0.0f compares equal to +0.0f, so the branches below already treat it
+		// as the canonical zero without normalizing the arguments.
+		if (x == 0.0f)
+		{
+			if (y > 0.0f)
+				return HalfPi;
+			if (y < 0.0f)
+				return -HalfPi;
+			return 0.0f;
+		}
+
+		Scalar absX = Math.Abs(x);
+		Scalar absY = Math.Abs(y);
+
+		Scalar angle;
+		if (absY <= absX)
+			angle = AtanPoly(absY / absX);
+		else
+			angle = HalfPi - AtanPoly(absX / absY);
+
+		if (x < 0.0f)
+			angle = Pi - angle;
+
+		return y < 0.0f ? -angle : angle;
+	}
+
+	// n = round(radians / (pi/2)), reduced = radians - n * (pi/2), returned n.
+	private static int32 ReduceByHalfPi(Scalar radians, out Scalar reduced)
+	{
+		Scalar scaled = radians * TwoOverPi;
+		Scalar rounded = scaled + (scaled >= 0.0f ? 0.5f : -0.5f);
+		int32 n = (int32)rounded;
+		Scalar nScalar = (Scalar)n;
+
+		reduced = radians - nScalar * Pio2High;
+		reduced -= nScalar * Pio2Mid;
+		reduced -= nScalar * Pio2Low;
+		return n;
+	}
+
+	// sin(x) on [-pi/4, pi/4]
+	private static Scalar SinPoly(Scalar value)
+	{
+		Scalar z = value * value;
+		Scalar poly = 2.7557314297e-06f;
+		poly = poly * z + -1.9841270114e-04f;
+		poly = poly * z + 8.3333337680e-03f;
+		poly = poly * z + -1.6666667163e-01f;
+		return value + value * z * poly;
+	}
+
+	// cos(x) on [-pi/4, pi/4]
+	private static Scalar CosPoly(Scalar value)
+	{
+		Scalar z = value * value;
+		Scalar poly = 2.4801587642e-05f;
+		poly = poly * z + -1.3888889225e-03f;
+		poly = poly * z + 4.1666667908e-02f;
+		poly = poly * z + -5.0e-01f;
+		return 1.0f + z * poly;
+	}
+
+	// atan(x) minimax polynomial on [-1, 1]
+	private static Scalar AtanPoly(Scalar value)
+	{
+		Scalar z = value * value;
+		Scalar poly = 2.866225700e-03f;
+		poly = poly * z + -1.616573670e-02f;
+		poly = poly * z + 4.290961380e-02f;
+		poly = poly * z + -7.528964000e-02f;
+		poly = poly * z + 1.065626393e-01f;
+		poly = poly * z + -1.420889944e-01f;
+		poly = poly * z + 1.999355085e-01f;
+		poly = poly * z + -3.333314528e-01f;
+		return value + value * z * poly;
+	}
+
+	// Canonical IEEE-754 bit pattern for hashing: -0.0f hashes as +0.0f.
+	public static uint32 ScalarBits(Scalar value)
+	{
+		if (value == 0.0f)
+			return 0;
+		return BitConverter.Convert<float, uint32>(value);
+	}
+
+	public static uint64 Fnv1aHash(uint64 hash, uint8 value)
+	{
+		return (hash ^ (uint64)value) * FnvPrime;
+	}
+
+	public static uint64 Fnv1aHash(uint64 hash, uint32 value)
+	{
+		var result = hash;
+		result = (result ^ (uint64)(uint8)value) * FnvPrime;
+		result = (result ^ (uint64)(uint8)(value >> 8)) * FnvPrime;
+		result = (result ^ (uint64)(uint8)(value >> 16)) * FnvPrime;
+		result = (result ^ (uint64)(uint8)(value >> 24)) * FnvPrime;
+		return result;
+	}
+
+	public static uint64 Fnv1aHash(uint64 hash, int32 value) => Fnv1aHash(hash, (uint32)value);
+
+	public static uint64 Fnv1aHash(uint64 hash, uint64 value)
+	{
+		var result = hash;
+		for (int32 i = 0; i < 8; i++)
+			result = (result ^ (uint64)(uint8)(value >> (i * 8))) * FnvPrime;
+		return result;
+	}
+
+	public static uint64 Fnv1aHash(uint64 hash, Scalar value) => Fnv1aHash(hash, ScalarBits(value));
+
+	// splitmix64 finalizer: cheap avalanche for pair keys and state hashes.
+	public static uint64 MixBits(uint64 value)
+	{
+		var result = value;
+		result ^= result >> 33;
+		result *= 0xFF51AFD7ED558CCD;
+		result ^= result >> 33;
+		result *= 0xC4CEB9FE1A85EC53;
+		result ^= result >> 33;
+		return result;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Globals/PhysicsSettings.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Globals;
+
+public class PhysicsSettings
+{
+	// Defaults for a new PhysicsWorld. Each world carries its own gravity vector
+	// and fixed timestep, so these constants only seed world creation and never
+	// override a world that has been retuned.
+	public const float GravityConstant = -9.81f;
+	public const float DeltaTime = 1.0f / 60.0f;
+	public const double MaxFrameTime = 0.25;
+
+	// Sequential impulse solver iteration counts.
+	public const int VelocityIterations = 8;
+	public const int PositionIterations = 3;
+
+	// Collision stabilization (meters).
+	public const float LinearSlop = 0.005f;
+	public const float BroadphaseMargin = 0.05f;
+
+	// Joint stabilization: the length error a rigid distance joint may keep, and
+	// the angular equivalent for limit rows added by later joint types.
+	public const float JointLinearSlop = 0.005f;
+	public const float JointAngularSlop = 0.01f;
+
+	// Sleeping thresholds.
+	public const float TimeToSleep = 0.5f;
+	public const float LinearSleepTolerance = 0.05f;
+	public const float AngularSleepTolerance = 0.05f;
+
+	// Fraction of the per-tick rest time a moving body loses from its sleep timer.
+	// Motion bleeds the timer instead of zeroing it, so one noisy contact tick no
+	// longer keeps an otherwise-still body awake, while sustained motion drains it.
+	public const float SleepTimerDecay = 0.5f;
+
+	// Every dynamic body starts with this angular damping so spin bleeds off like
+	// air drag. The contact solver only applies friction while a contact slips, so
+	// without this a purely rolling ball would roll forever. Callers can override
+	// per body with SetAngularDamping / Rigidbody.angularDamping (0 restores the
+	// ideal frictionless spin).
+	public const float DefaultAngularDamping = 0.5f;
+
+	// Contact rolling resistance. A grounded contact dissipates spin with an
+	// angular impulse bounded by `RollingResistanceScale * angularDrag *
+	// normalImpulse * contactLever`. Because the bound grows with the normal
+	// impulse, a hard impact bleeds spin quickly while a light resting contact
+	// only drags gently; because it scales with angularDrag, setting a body's
+	// angular damping to 0 keeps it free-spinning.
+	public const float RollingResistanceScale = 0.1f;
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/AuxJoints.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of the angular-only auxiliary joints: DampedRotarySpring,
+// RotaryLimit and SimpleMotor. All three constrain exactly one angular degree of
+// freedom and share the same bookkeeping, so a single pool backs them. The
+// relative angle is measured against referenceAngle (captured at creation), and
+// the accumulated spring/limit/motor impulses live here so warm starting,
+// snapshots and the state hash carry them naturally. None of these joints has a
+// linear anchor row.
+public struct AuxJoint
+{
+	public float referenceAngle;       // Relative angle captured at creation
+
+	public float restAngle;            // DampedRotarySpring target displacement
+	public float lowerAngle;           // RotaryLimit lower bound (radians)
+	public float upperAngle;           // RotaryLimit upper bound (radians)
+
+	public float motorSpeed;           // SimpleMotor target relative angular speed
+	public float maxMotorTorque;       // SimpleMotor torque cap (N m)
+
+	public float frequency;            // Spring frequency in Hz (0 = no row)
+	public float dampingRatio;         // Spring damping ratio
+
+	public float springImpulse;        // Accumulated spring-row impulse
+	public float lowerImpulse;         // Accumulated lower-limit impulse (>= 0)
+	public float upperImpulse;         // Accumulated upper-limit impulse (<= 0)
+	public float motorImpulse;         // Accumulated SimpleMotor impulse
+	public float reactionTorqueImpulse; // Limit/motor/spring impulse magnitude
+}
+
+// Compact creation payload shared by the immediate PhysicsWorld APIs and the
+// queued Create* commands. Typed defs (DampedRotarySpringDef, RotaryLimitDef,
+// SimpleMotorDef) convert into this fixed-size value so the command queue stays
+// a plain copyable record.
+public struct AuxJointDef
+{
+	public JointType type;
+	public BodyId bodyA;
+	public BodyId bodyB;               // Invalid = angular reference is the world
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float restAngle;            // DampedRotarySpring
+	public float lowerAngle;           // RotaryLimit
+	public float upperAngle;
+	public float motorSpeed;           // SimpleMotor
+	public float maxMotorTorque;
+	public float frequency;
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static AuxJointDef FromDampedRotarySpring(DampedRotarySpringDef def)
+	{
+		AuxJointDef aux = Common(def.bodyA, def.bodyB, def.referenceAngle, def.captureReferenceAngle,
+			def.collideConnected, def.breakable, def.breakForce, def.breakTorque, def.enabled);
+		aux.type = .DampedRotarySpring;
+		aux.restAngle = def.restAngle;
+		aux.frequency = def.frequency;
+		aux.dampingRatio = def.dampingRatio;
+		return aux;
+	}
+
+	public static AuxJointDef FromRotaryLimit(RotaryLimitDef def)
+	{
+		AuxJointDef aux = Common(def.bodyA, def.bodyB, def.referenceAngle, def.captureReferenceAngle,
+			def.collideConnected, def.breakable, def.breakForce, def.breakTorque, def.enabled);
+		aux.type = .RotaryLimit;
+		aux.lowerAngle = def.lowerAngle;
+		aux.upperAngle = def.upperAngle;
+		return aux;
+	}
+
+	public static AuxJointDef FromSimpleMotor(SimpleMotorDef def)
+	{
+		AuxJointDef aux = Common(def.bodyA, def.bodyB, def.referenceAngle, def.captureReferenceAngle,
+			def.collideConnected, def.breakable, def.breakForce, def.breakTorque, def.enabled);
+		aux.type = .SimpleMotor;
+		aux.motorSpeed = def.motorSpeed;
+		aux.maxMotorTorque = def.maxMotorTorque;
+		return aux;
+	}
+
+	private static AuxJointDef Common(BodyId bodyA, BodyId bodyB, float referenceAngle, bool captureReferenceAngle,
+		bool collideConnected, bool breakable, float breakForce, float breakTorque, bool enabled)
+	{
+		AuxJointDef aux = default;
+		aux.bodyA = bodyA;
+		aux.bodyB = bodyB;
+		aux.referenceAngle = referenceAngle;
+		aux.captureReferenceAngle = captureReferenceAngle;
+		aux.collideConnected = collideConnected;
+		aux.breakable = breakable;
+		aux.breakForce = breakForce;
+		aux.breakTorque = breakTorque;
+		aux.enabled = enabled;
+		return aux;
+	}
+}
+
+// Tuned data of one Box2D-style Motor joint. Two linear rows drive body B's
+// origin toward body A's origin plus linearOffset (expressed in body A's local
+// frame) and one angular row drives the relative angle toward angularOffset.
+// Every row is biased by correctionFactor * error / dt and clamped by
+// maxForce * dt per axis / maxTorque * dt, so the motor approaches the target
+// pose at the requested rate without ever exceeding its force budget. This
+// joint always connects two bodies; it has no anchors. The accumulated impulses
+// live here for warm starting, snapshots and the state hash.
+public struct MotorJoint
+{
+	public Vector2D linearOffset;      // Target B origin in body A local space
+	public float angularOffset;        // Target relative angle B - A (radians)
+
+	public float correctionFactor;     // Fraction of the pose error removed per tick
+	public float maxForce;             // Per-axis linear impulse cap (N)
+	public float maxTorque;            // Angular impulse cap (N m)
+
+	public Vector2D linearImpulse;     // Accumulated linear-row impulses (X/Y)
+	public float angularImpulse;       // Accumulated angular-row impulse
+
+	public float reactionImpulse;      // Linear-impulse magnitude
+	public float reactionTorqueImpulse; // Angular-impulse magnitude
+}
+
+// Authoring data for a Motor joint. linearOffset is given in body A's local
+// frame and angularOffset is the target B - A rotation. correctionFactor 0
+// keeps the rows velocity-only; 1 removes the whole pose error in one tick's
+// velocity bias (capped internally). maxForce/maxTorque cap each row's impulse.
+public struct MotorJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D linearOffset;
+	public float angularOffset;
+
+	public float correctionFactor;
+	public float maxForce;
+	public float maxTorque;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static MotorJointDef Default()
+	{
+		MotorJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.correctionFactor = 0.3f;
+		def.maxForce = 1.0f;
+		def.maxTorque = 1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/DistanceJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Distance / Rope / Spring joint. Anchors are body-local and
+// converted at creation; when the joint is anchored to the world, worldAnchorB
+// holds the fixed world point instead. Impulse is the accumulated warm-start
+// impulse of the joint's single row and lives here (not in the manifold cache),
+// so snapshots and the state hash carry it naturally.
+public struct DistanceJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;   // Fixed world point when bodyB is Invalid
+
+	public float minLength;         // Lower length bound (0 for rope)
+	public float maxLength;         // Upper length bound (rest length for hard joints)
+	public float restLength;        // Spring rest length / hard equality target
+
+	public float frequency;         // Spring frequency in Hz (0 = rigid)
+	public float dampingRatio;      // Spring damping ratio
+
+	public float impulse;           // Accumulated solver impulse (row 0, warm start)
+	public float reactionImpulse;   // Accumulated impulse copied out at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/FrictionJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Friction joint. Two linear rows drive the relative velocity
+// of the body-local anchors to zero and one angular row drives the relative
+// angular velocity to zero, each clamped per axis by maxForce * dt /
+// maxTorque * dt. Unlike a weld, a friction joint adds no position constraint,
+// so it resists sliding and spin without fixing the relative pose. The
+// accumulated impulses live here for warm starting, snapshots and the state
+// hash.
+public struct FrictionJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+
+	public float maxForce;             // Per-axis linear impulse cap (N)
+	public float maxTorque;            // Angular impulse cap (N m)
+
+	public Vector2D linearImpulse;     // Accumulated linear-row impulses (X/Y)
+	public float angularImpulse;       // Accumulated angular-row impulse
+
+	public float reactionImpulse;      // Linear-impulse magnitude
+	public float reactionTorqueImpulse; // Angular-impulse magnitude
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/GearJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Gear joint. It references two existing Revolute or Prismatic
+// joints and couples their measured coordinates with
+// coordinateA + ratio * coordinateB = constant, where a revolute coordinate is
+// its relative angle (rotationB - rotationA - referenceAngle, or body A's angle
+// when world anchored) and a prismatic coordinate is its translation along the
+// slider axis. The joint therefore carries no tuning of its own beyond the ratio
+// and the captured constant; the referenced JointIds are stored generational
+// handles so a snapshot can serialize them directly. Destroying a referenced
+// joint destroys this gear (see JointStorage.Destroy), so the handles never
+// outlive the joint they name.
+public struct GearJoint
+{
+	public JointId jointA;             // Referenced Revolute or Prismatic joint
+	public JointId jointB;             // Referenced Revolute or Prismatic joint
+	public float ratio;                // coordinateA + ratio * coordinateB = constant
+	public float constant;             // Captured at creation
+
+	public float impulse;              // Accumulated solver impulse (warm start)
+	public float reactionImpulse;      // Accumulated impulse copied out at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/GenericJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Per-degree-of-freedom behaviour of a Generic joint, Rapier-style. The two
+// linear degrees of freedom run along body A's local X and Y axes and the
+// angular degree of freedom is the relative rotation, so the three rows span
+// every relative motion of a planar joint.
+public enum JointDofMode : uint8
+{
+	Free = 0,      // No row: the degree of freedom is unconstrained.
+	Locked = 1,    // Equality row at the zero coordinate.
+	Limited = 2,   // Active-set row inside [lower, upper].
+	Spring = 3,    // Soft row pulling the coordinate toward zero.
+	Motor = 4      // Velocity row targeting motorSpeed with a force cap.
+}
+
+// One configurable degree of freedom. Linear axes use Newtons and metres per
+// second; the angular axis uses Newton-metres and radians per second.
+public struct GenericAxis
+{
+	public JointDofMode mode;
+	public float lower;
+	public float upper;
+	public float stiffness;            // Spring stiffness (0 = soft row is free)
+	public float damping;              // Spring damping
+	public float motorSpeed;           // Target relative velocity
+	public float maxMotorForce;        // Force/torque cap for the motor row
+
+	public static GenericAxis FreeAxis()
+	{
+		GenericAxis axis = .();
+		axis.mode = .Free;
+		return axis;
+	}
+
+	public static GenericAxis LockedAxis()
+	{
+		GenericAxis axis = .();
+		axis.mode = .Locked;
+		return axis;
+	}
+
+	public static GenericAxis LimitedAxis(float lower, float upper)
+	{
+		GenericAxis axis = .();
+		axis.mode = .Limited;
+		axis.lower = lower;
+		axis.upper = upper;
+		return axis;
+	}
+
+	public static GenericAxis SpringAxis(float stiffness, float damping)
+	{
+		GenericAxis axis = .();
+		axis.mode = .Spring;
+		axis.stiffness = stiffness;
+		axis.damping = damping;
+		return axis;
+	}
+
+	public static GenericAxis MotorAxis(float speed, float maxForce)
+	{
+		GenericAxis axis = .();
+		axis.mode = .Motor;
+		axis.motorSpeed = speed;
+		axis.maxMotorForce = maxForce;
+		return axis;
+	}
+}
+
+// Tuned data of one Generic joint: two linear degrees of freedom along body A's
+// local X/Y axes plus the relative angular degree of freedom, each configured
+// independently as free, locked, limited, spring or motor. The joint composes
+// the same point/limit/soft/motor row forms as the specialised joints, so a
+// Generic with both linear axes locked and the angular axis free behaves like a
+// hinge, and one with only linear Y and the angular axis locked behaves like a
+// slider. The accumulators are stored here for warm starting, snapshots and the
+// state hash.
+public struct GenericJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+
+	public float referenceAngle;       // Captured relative angle at creation
+
+	public GenericAxis linearX;
+	public GenericAxis linearY;
+	public GenericAxis angular;
+
+	public Vector2D linearImpulse;     // Accumulated X/Y linear-row impulses
+	public float angularImpulse;       // Accumulated angular-row impulse
+
+	public float reactionImpulse;      // Combined linear impulse magnitude
+	public float reactionTorqueImpulse; // |angular impulse|
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/GrooveJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Groove joint. Body A carries a straight groove segment in
+// its local frame and body B's anchor must stay on that segment. The
+// perpendicular row keeps the anchor on the groove line, while a single
+// active-set axial row stops the anchor at either endpoint. The anchor may slide
+// freely between the endpoints but can never leave the segment. The accumulators
+// live here for warm starting, snapshots and the state hash.
+public struct GrooveJoint
+{
+	public Vector2D localAnchorA;      // Groove start (body A local)
+	public Vector2D localGrooveB;      // Groove end (body A local)
+	public Vector2D localAnchorB;      // Body B anchor (body B local)
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+
+	public float perpImpulse;          // Accumulated perpendicular-row impulse
+	public float axialImpulse;         // Axial limit impulse (>= 0 lower, <= 0 upper)
+
+	public float reactionImpulse;      // Combined linear impulse magnitude
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointDefs.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Authoring data for a Distance / Rope / Spring joint. Local anchors are stored
+// directly; FromWorldAnchors() converts a pair of world-space anchors into the
+// local form using the body transforms at creation time. bodyB == Invalid means
+// the joint is anchored to the fixed world point worldAnchorB.
+public struct DistanceJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public float restLength;        // Negative = derive from the anchors
+	public float minLength;         // Negative = 0
+	public float maxLength;         // Negative = restLength
+	public bool hasLengthBounds;    // false = hard equality at restLength
+
+	public bool useSpring;
+	public float frequency;
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static DistanceJointDef Default()
+	{
+		DistanceJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.restLength = -1.0f;
+		def.minLength = -1.0f;
+		def.maxLength = -1.0f;
+		def.hasLengthBounds = false;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Rigid distance joint: the anchor distance is held exactly at restLength
+	// (derived from the current anchors when negative).
+	public static DistanceJointDef Hard(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float restLength = -1.0f)
+	{
+		DistanceJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.restLength = restLength;
+		return def;
+	}
+
+	// Rope joint: free to compress, pulls only when the length exceeds maxLength.
+	public static DistanceJointDef Rope(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float maxLength)
+	{
+		DistanceJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.minLength = 0.0f;
+		def.maxLength = maxLength;
+		def.restLength = maxLength;
+		def.hasLengthBounds = true;
+		return def;
+	}
+
+	// Soft spring joint targeting restLength with a frequency (Hz) and damping
+	// ratio. frequency 0 falls back to a rigid joint.
+	public static DistanceJointDef Spring(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB, float restLength, float frequency, float dampingRatio)
+	{
+		DistanceJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.restLength = restLength;
+		def.useSpring = true;
+		def.frequency = frequency;
+		def.dampingRatio = dampingRatio;
+		return def;
+	}
+
+	// Converts a pair of world-space anchors into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a world-anchored joint whose
+	// fixed point is worldAnchorB.
+	public static DistanceJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB)
+	{
+		DistanceJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchorA - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchorA;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+		{
+			def.localAnchorB = (worldAnchorB - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		}
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchorB;
+		}
+
+		def.restLength = (worldAnchorB - worldAnchorA).Length;
+		return def;
+	}
+}
+
+// Authoring data for a Revolute (hinge/pin) joint. The two body-local anchors
+// become coincident; the relative angle may be limited and/or driven by a motor.
+// bodyB == Invalid anchors the joint to worldAnchorB, in which case the joint
+// angle follows body A's rotation relative to the captured reference angle.
+public struct RevoluteJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public float referenceAngle;    // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle; // true = derive from the body rotations
+
+	public bool enableLimit;
+	public float lowerAngle;
+	public float upperAngle;
+
+	public bool enableMotor;
+	public float motorSpeed;
+	public float maxMotorTorque;
+
+	public float frequency;         // Soft-limit frequency (0 = hard limit)
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RevoluteJointDef Default()
+	{
+		RevoluteJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.lowerAngle = -PhysicsMath.Pi;
+		def.upperAngle = PhysicsMath.Pi;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a world-anchored hinge whose
+	// fixed point is worldAnchorB.
+	public static RevoluteJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
+	{
+		RevoluteJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a DampedRotarySpring: one soft angular row pulls the
+// relative angle to restAngle (measured from the reference angle captured at
+// creation) with a frequency in Hz and a damping ratio. There is no anchor row,
+// so the bodies' relative position is untouched. bodyB == Invalid makes the
+// spring act between body A and the fixed world orientation.
+public struct DampedRotarySpringDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float restAngle;            // Target relative angle offset (radians)
+	public float frequency;            // Spring frequency in Hz (0 = no row)
+	public float dampingRatio;         // 0 = undamped, 1 = critical
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static DampedRotarySpringDef Default()
+	{
+		DampedRotarySpringDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.frequency = 2.0f;
+		def.dampingRatio = 0.5f;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a RotaryLimit: clamps the relative angle to
+// [lowerAngle, upperAngle] without anchoring either body. bodyB == Invalid
+// limits body A's rotation relative to its creation orientation.
+public struct RotaryLimitDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float lowerAngle;           // Lower bound (radians)
+	public float upperAngle;           // Upper bound (radians)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RotaryLimitDef Default()
+	{
+		RotaryLimitDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.lowerAngle = -PhysicsMath.Pi;
+		def.upperAngle = PhysicsMath.Pi;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a SimpleMotor: drives the relative angular velocity to
+// motorSpeed, with each tick's angular impulse capped at maxMotorTorque * dt.
+// The motor adds no positional or angular constraint of its own.
+public struct SimpleMotorDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float motorSpeed;           // Target relative angular velocity (rad/s)
+	public float maxMotorTorque;       // Torque cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static SimpleMotorDef Default()
+	{
+		SimpleMotorDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.maxMotorTorque = 1.0f;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a Prismatic (slider) joint. The anchors are kept on the
+// axis, the relative angle is held at referenceAngle, and the translation along
+// the axis may be limited and/or driven by a motor. localAxisA is a direction in
+// body A's local space; FromWorldAnchor() converts a world axis into it.
+public struct PrismaticJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public Vector2D localAxisA;        // Unit slider axis in body A local space
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public bool enableLimit;
+	public float lowerTranslation;     // Lower limit along the axis (m)
+	public float upperTranslation;     // Upper limit along the axis (m)
+
+	public bool enableMotor;
+	public float motorSpeed;           // Target axial speed (m/s)
+	public float maxMotorForce;        // Axial force cap (N)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static PrismaticJointDef Default()
+	{
+		PrismaticJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localAxisA = .(1.0f, 0.0f);
+		def.captureReferenceAngle = true;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor and a world-space axis into the
+	// body-local form. A missing (invalid/stale) body B turns the joint into a
+	// slider anchored to the fixed point worldAnchorB.
+	public static PrismaticJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		PrismaticJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		Vector2D axis = worldAxis.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(1.0f, 0.0f);
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localAxisA = axis.InvRotate(storage.rotations[indexA]).Normalized;
+		}
+		else
+		{
+			def.localAnchorA = worldAnchor;
+			def.localAxisA = axis;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Wheel joint. The perpendicular row locks the wheel to the
+// axle, the spring row along the axis is the suspension, and the motor drives
+// the relative angular velocity. localAxisA is the suspension direction in body
+// A's local space; FromWorldAnchor() converts a world axis into it.
+public struct WheelJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public Vector2D localAxisA;        // Unit suspension axis in body A local space
+
+	public float frequency;            // Suspension frequency in Hz (0 = rigid)
+	public float dampingRatio;         // Suspension damping ratio
+
+	public bool enableMotor;
+	public float motorSpeed;           // Target relative angular velocity (rad/s)
+	public float maxMotorTorque;       // Torque cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static WheelJointDef Default()
+	{
+		WheelJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localAxisA = .(0.0f, 1.0f);
+		def.frequency = 4.0f;
+		def.dampingRatio = 0.7f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor and a world-space suspension axis
+	// into the body-local form. A missing (invalid/stale) body B turns the joint
+	// into a wheel anchored to the fixed point worldAnchorB.
+	public static WheelJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		WheelJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		Vector2D axis = worldAxis.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(0.0f, 1.0f);
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localAxisA = axis.InvRotate(storage.rotations[indexA]).Normalized;
+		}
+		else
+		{
+			def.localAnchorA = worldAnchor;
+			def.localAxisA = axis;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Weld (fixed) joint. Two body-local anchors become
+// coincident and the relative angle is held at the captured reference angle, so
+// the bodies move as one rigid body. A positive stiffness/damping pair turns
+// every row soft (deflect-and-recover). bodyB == Invalid anchors the joint to
+// the fixed world point worldAnchorB.
+public struct WeldJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float stiffness;            // Soft-weld stiffness (0 = rigid)
+	public float damping;              // Soft-weld damping
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static WeldJointDef Default()
+	{
+		WeldJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a weld to the fixed point.
+	public static WeldJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
+	{
+		WeldJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Friction joint. Two linear rows damp the relative
+// velocity of the body-local anchors and one angular row damps the relative
+// angular velocity, each clamped by maxForce * dt / maxTorque * dt. The joint
+// adds no position constraint. bodyB == Invalid anchors the linear rows to the
+// fixed world point worldAnchorB.
+public struct FrictionJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public float maxForce;             // Per-axis linear impulse cap (N)
+	public float maxTorque;            // Angular impulse cap (N m)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static FrictionJointDef Default()
+	{
+		FrictionJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.maxForce = 0.0f;
+		def.maxTorque = 0.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a single shared world anchor into the body-local form. A missing
+	// (invalid/stale) body B turns the joint into a damper against the fixed
+	// world point worldAnchorB.
+	public static FrictionJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
+	{
+		FrictionJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
+// towards the world-space target by two soft rows; maxForce caps the impulse.
+public struct MouseJointDef
+{
+	public BodyId body;
+
+	public Vector2D localAnchor;    // Body-local grabbed point (Zero = center)
+	public Vector2D target;         // World-space target
+
+	public float maxForce;
+	public float frequency;
+	public float dampingRatio;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static MouseJointDef Default()
+	{
+		MouseJointDef def = .();
+		def.body = BodyId.Invalid;
+		def.maxForce = 1000.0f;
+		def.frequency = 5.0f;
+		def.dampingRatio = 0.7f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a Pulley joint. Each body has a body-local anchor pulled
+// towards its own fixed ground anchor; the rope lengths obey
+// lengthA + ratio * lengthB = constant. lengthA/lengthB may be supplied
+// explicitly (a negative value derives them from the current anchor distances)
+// and constant may be supplied explicitly (a negative value derives it from the
+// two lengths). The pulley always connects two live bodies. FromWorldAnchors()
+// converts the two world-space body anchor points into the local form.
+public struct PulleyJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D groundAnchorA;      // Fixed world point for body A's rope
+	public Vector2D groundAnchorB;      // Fixed world point for body B's rope
+	public Vector2D localAnchorA;       // Body-A-local anchor
+	public Vector2D localAnchorB;       // Body-B-local anchor
+
+	public float lengthA;               // Negative = derive from the anchors
+	public float lengthB;               // Negative = derive from the anchors
+	public float ratio;                 // lengthA + ratio * lengthB = constant
+	public float constant;              // Negative = derive as lengthA + ratio * lengthB
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static PulleyJointDef Default()
+	{
+		PulleyJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.lengthA = -1.0f;
+		def.lengthB = -1.0f;
+		def.ratio = 1.0f;
+		def.constant = -1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a pair of world-space body anchors into the body-local form. The
+	// ground anchors are already world points and are stored unchanged.
+	public static PulleyJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
+		Vector2D groundAnchorA, Vector2D groundAnchorB, Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f)
+	{
+		PulleyJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.groundAnchorA = groundAnchorA;
+		def.groundAnchorB = groundAnchorB;
+		def.ratio = ratio;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchorA - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchorA;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchorB - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+			def.localAnchorB = worldAnchorB;
+
+		return def;
+	}
+}
+
+// Authoring data for a Gear joint. It names two existing Revolute or Prismatic
+// joints and couples their coordinates by ratio; the constant is captured from
+// the current transforms at creation. Creation fails (returns JointId.Invalid)
+// when either reference is missing, is not a Revolute/Prismatic joint, or names
+// the same moving body twice.
+public struct GearJointDef
+{
+	public JointId jointA;
+	public JointId jointB;
+	public float ratio;                 // coordinateA + ratio * coordinateB = constant
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GearJointDef Default()
+	{
+		GearJointDef def = .();
+		def.jointA = JointId.Invalid;
+		def.jointB = JointId.Invalid;
+		def.ratio = 1.0f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a Groove joint. The groove is the segment from
+// localAnchorA (start) to localGrooveB (end) in body A's local frame; body B's
+// anchor is free to slide along it but cannot leave it. FromWorldAnchors()
+// converts a world-space groove segment plus world anchor into the local form,
+// and an invalid body B turns the moving anchor into the fixed world point
+// worldAnchorB.
+public struct GrooveJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;      // Groove start (body A local)
+	public Vector2D localGrooveB;      // Groove end (body A local)
+	public Vector2D localAnchorB;      // Body B anchor (body B local)
+	public Vector2D worldAnchorB;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GrooveJointDef Default()
+	{
+		GrooveJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.localGrooveB = .(1.0f, 0.0f);
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a world-space groove segment and a world-space body anchor into
+	// the body-local form used by the solver.
+	public static GrooveJointDef FromWorldAnchors(BodyStorage storage, BodyId bodyA, BodyId bodyB,
+		Vector2D worldGrooveA, Vector2D worldGrooveB, Vector2D worldAnchorB)
+	{
+		GrooveJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+		{
+			def.localAnchorA = (worldGrooveA - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+			def.localGrooveB = (worldGrooveB - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		}
+		else
+		{
+			def.localAnchorA = worldGrooveA;
+			def.localGrooveB = worldGrooveB;
+		}
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchorB - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchorB;
+		}
+
+		return def;
+	}
+}
+
+// Authoring data for a Ratchet joint. The relative angle may increase freely,
+// while backward rotation is blocked at the current tooth. `pitch` is the tooth
+// spacing in radians and `phase` shifts the tooth pattern; both are stored in
+// the relative-angle frame defined by referenceAngle.
+public struct RatchetJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public float pitch;                // Tooth spacing (rad), must be positive
+	public float phase;                // Tooth offset (rad)
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static RatchetJointDef Default()
+	{
+		RatchetJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.pitch = 0.1f;
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+}
+
+// Authoring data for a Generic joint. The three degrees of freedom are body A's
+// local X and Y translation and the relative angle. The Default() leaves every
+// degree of freedom free; Hinge() and Slider() build the two common
+// compositions used by the tests.
+public struct GenericJointDef
+{
+	public BodyId bodyA;
+	public BodyId bodyB;
+
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;
+
+	public float referenceAngle;       // Used when captureReferenceAngle is false
+	public bool captureReferenceAngle;
+
+	public GenericAxis linearX;
+	public GenericAxis linearY;
+	public GenericAxis angular;
+
+	public bool collideConnected;
+	public bool breakable;
+	public float breakForce;
+	public float breakTorque;
+	public bool enabled;
+
+	public static GenericJointDef Default()
+	{
+		GenericJointDef def = .();
+		def.bodyA = BodyId.Invalid;
+		def.bodyB = BodyId.Invalid;
+		def.captureReferenceAngle = true;
+		def.linearX = GenericAxis.FreeAxis();
+		def.linearY = GenericAxis.FreeAxis();
+		def.angular = GenericAxis.FreeAxis();
+		def.collideConnected = false;
+		def.breakable = false;
+		def.breakForce = float.MaxValue;
+		def.breakTorque = float.MaxValue;
+		def.enabled = true;
+		return def;
+	}
+
+	// Converts a shared world anchor into the body-local form. A missing body B
+	// turns the joint into one anchored to the fixed world point.
+	public static GenericJointDef FromWorldAnchor(BodyStorage storage, BodyId bodyA, BodyId bodyB, Vector2D worldAnchor)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+
+		int indexA;
+		if (storage.TryGetIndex(bodyA, out indexA))
+			def.localAnchorA = (worldAnchor - storage.positions[indexA]).InvRotate(storage.rotations[indexA]);
+		else
+			def.localAnchorA = worldAnchor;
+
+		int indexB;
+		if (storage.TryGetIndex(bodyB, out indexB))
+			def.localAnchorB = (worldAnchor - storage.positions[indexB]).InvRotate(storage.rotations[indexB]);
+		else
+		{
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+		}
+
+		return def;
+	}
+
+	// Hinge composition: both linear axes locked, rotation free.
+	public static GenericJointDef Hinge(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.linearX = GenericAxis.LockedAxis();
+		def.linearY = GenericAxis.LockedAxis();
+		return def;
+	}
+
+	// Slider composition: translation along body A's local X axis, with the
+	// perpendicular translation and the relative rotation locked.
+	public static GenericJointDef Slider(BodyId bodyA, BodyId bodyB, Vector2D localAnchorA, Vector2D localAnchorB)
+	{
+		GenericJointDef def = Default();
+		def.bodyA = bodyA;
+		def.bodyB = bodyB;
+		def.localAnchorA = localAnchorA;
+		def.localAnchorB = localAnchorB;
+		def.linearY = GenericAxis.LockedAxis();
+		def.angular = GenericAxis.LockedAxis();
+		return def;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointEvents.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// One break reported by the joint solver after the velocity solve. Events are
+// collected serially, sorted by JointId, and converted into DestroyJoint
+// commands stamped tickCount + 1 so a break never changes the current tick's
+// state hash on any worker count.
+public struct JointBreakEvent
+{
+	public JointId joint;
+	public float reactionForce;
+	public float reactionTorque;
+}
+
+// Reusable per-tick break-event buffer. Cleared at the start of every Step().
+public class JointEventBuffer
+{
+	public List<JointBreakEvent> breakEvents = new .() ~ delete _;
+
+	public void Clear()
+	{
+		breakEvents.Clear();
+	}
+
+	public void Add(JointId joint, float reactionForce, float reactionTorque)
+	{
+		JointBreakEvent event = .();
+		event.joint = joint;
+		event.reactionForce = reactionForce;
+		event.reactionTorque = reactionTorque;
+		breakEvents.Add(event);
+	}
+
+	// Sorts events by JointId so downstream destroy commands are deterministic.
+	public void SortByJointId()
+	{
+		for (int i = 1; i < breakEvents.Count; i++)
+		{
+			JointBreakEvent value = breakEvents[i];
+			int j = i - 1;
+			while (j >= 0 && Compare(breakEvents[j], value) > 0)
+			{
+				breakEvents[j + 1] = breakEvents[j];
+				j--;
+			}
+			breakEvents[j + 1] = value;
+		}
+	}
+
+	private static int Compare(JointBreakEvent lhs, JointBreakEvent rhs)
+	{
+		if (lhs.joint.index < rhs.joint.index)
+			return -1;
+		if (lhs.joint.index > rhs.joint.index)
+			return 1;
+		if (lhs.joint.generation < rhs.joint.generation)
+			return -1;
+		if (lhs.joint.generation > rhs.joint.generation)
+			return 1;
+		return 0;
+	}
+
+	public int GetBufferCapacity()
+	{
+		return breakEvents.Capacity;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointId.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Generational handle into JointStorage. The slot index addresses the JointMeta
+// arrays while the generation invalidates handles whose joint has been destroyed
+// and whose slot has since been reused by an unrelated joint.
+public struct JointId
+{
+	public uint32 index;
+	public uint32 generation;
+
+	public this(uint32 index, uint32 generation)
+	{
+		this.index = index;
+		this.generation = generation;
+	}
+
+	public bool IsValid => generation != 0 && index != uint32.MaxValue;
+
+	public static JointId Invalid => .(uint32.MaxValue, 0);
+
+	public bool Equals(JointId other)
+	{
+		return index == other.index && generation == other.generation;
+	}
+
+	public int GetHashCode()
+	{
+		uint64 hash = ((uint64)generation << 32) | (uint64)index;
+		return (int)(hash ^ (hash >> 32));
+	}
+
+	public static bool operator==(JointId lhs, JointId rhs)
+	{
+		return lhs.index == rhs.index && lhs.generation == rhs.generation;
+	}
+
+	public static bool operator!=(JointId lhs, JointId rhs)
+	{
+		return !(lhs == rhs);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointSolver.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Per-row bookkeeping for the NGS position pass and the publish phase.
+// For Distance rows mode is: 0 = rigid equality, 1 = rope max (pull only),
+// 2 = rope min (push only), 3 = soft spring row (no NGS). For Revolute rows the
+// same field carries the row role (point X/Y, lower/upper limit, motor) and for
+// Mouse rows it carries the soft axis (X/Y).
+public struct JointRowInfo
+{
+	public int jointIndex;
+	public uint8 mode;
+	public float target;
+	public bool positionSolve;
+}
+
+// Accumulated Jacobian of a Gear row. A gear couples the coordinates of two
+// referenced joints, so up to four distinct bodies contribute; contributions on
+// the same body are merged into one slot. Built as a local value inside the
+// assembly and NGS callbacks, so two gear blocks running on different workers
+// never share scratch state.
+public struct GearTerms
+{
+	public const int MaxBodies = 4;
+
+	public int count;
+	public float coordinate;
+	public int[MaxBodies] indices;
+	public Vector2D[MaxBodies] linears;
+	public float[MaxBodies] angulars;
+
+	public void Add(int index, Vector2D linear, float angular) mut
+	{
+		if (index < 0)
+			return;
+
+		for (int i = 0; i < count; i++)
+		{
+			if (indices[i] == index)
+			{
+				linears[i] += linear;
+				angulars[i] += angular;
+				return;
+			}
+		}
+
+		if (count >= MaxBodies)
+			return;
+
+		indices[count] = index;
+		linears[count] = linear;
+		angulars[count] = angular;
+		count++;
+	}
+
+	public float ComputeInverseMass(BodyStorage storage)
+	{
+		float inverseMass = 0.0f;
+		for (int i = 0; i < count; i++)
+		{
+			int index = indices[i];
+			inverseMass += storage.invMasses[index] * linears[i].LengthSquared
+				+ storage.invInertias[index] * angulars[i] * angulars[i];
+		}
+		return inverseMass;
+	}
+}
+
+// Builds the shared ConstraintRow array for active joints, warm starts it, runs
+// the sequential-impulse velocity and NGS position passes, then writes the
+// accumulated impulses, reaction forces and break events back. Rows are grouped
+// per joint and assembled in deterministic (JointType, jointIndex) order. The
+// world colors each group together with the contact blocks and dispatches it
+// like any other block, so a joint's rows always execute in order on one worker.
+public class JointSolver
+{
+	const float Epsilon = 0.00001f;
+
+	// NGS joint recovery. Matches the contact position solver's fraction/cap so
+	// anchors converge at the same rate as contact penetration.
+	const float JointPositionRecovery = 0.2f;
+	const float MaxJointPositionCorrection = 0.2f;
+
+	// Row roles carried by JointRowInfo.mode for the non-distance types.
+	const uint8 RolePointX = 0;
+	const uint8 RolePointY = 1;
+	const uint8 RoleLimitLower = 2;
+	const uint8 RoleLimitUpper = 3;
+	const uint8 RoleMotor = 4;
+	const uint8 RoleSpring = 5;
+
+	// Prismatic/Wheel rows whose impulses are not angular-only. The perpendicular
+	// rows and the prismatic angular-equality row need their own roles so Publish
+	// can write each accumulator back to the matching field.
+	const uint8 RolePrismaticPerp = 6;
+	const uint8 RolePrismaticAngular = 7;
+	const uint8 RoleWheelPerp = 8;
+	const uint8 RoleAngular = 9;
+
+	// Single-row coupled joints: the pulley length relation and the gear
+	// coordinate relation each own one row.
+	const uint8 RolePulley = 10;
+	const uint8 RoleGear = 11;
+
+	// Groove, ratchet and generic rows. The generic joint uses one role per
+	// degree of freedom so Publish can rebuild its per-axis accumulators.
+	const uint8 RoleGroovePerp = 12;
+	const uint8 RoleGrooveAxial = 13;
+	const uint8 RoleRatchet = 14;
+	const uint8 RoleGenericX = 15;
+	const uint8 RoleGenericY = 16;
+	const uint8 RoleGenericAngular = 17;
+
+	// Box2D's b2_maxAngularCorrection (8 degrees), used by the Motor joint's
+	// angular velocity bias so a large pose error cannot inject a huge velocity.
+	const float MaxMotorAngularCorrection = 0.13962634f;
+
+	const uint8 MouseRowX = 0;
+	const uint8 MouseRowY = 1;
+
+	private List<ConstraintRow> rows = new .() ~ delete _;
+	private List<JointRowInfo> rowInfos = new .() ~ delete _;
+
+	// Per joint slot: first row index and row count of the current tick (-1 / 0
+	// when the joint produced no rows, e.g. a slack rope).
+	private List<int> rowStarts = new .() ~ delete _;
+	private List<int> rowCounts = new .() ~ delete _;
+
+	private List<int> assemblyOrder = new .() ~ delete _;
+
+	// Non-owning references captured by Assemble(); the solve callbacks run on
+	// worker threads and only read from them.
+	private JointStorage joints;
+	private BodyStorage storage;
+
+	public int RowCount => rows.Count;
+
+	public int GetRowStart(int jointIndex)
+	{
+		if (jointIndex < 0 || jointIndex >= rowStarts.Count)
+			return -1;
+		return rowStarts[jointIndex];
+	}
+
+	public int GetRowCount(int jointIndex)
+	{
+		if (jointIndex < 0 || jointIndex >= rowCounts.Count)
+			return 0;
+		return rowCounts[jointIndex];
+	}
+
+	// Body slots of a joint's first row. The coloring pass uses these instead of
+	// the meta bodies so a Gear joint (whose row can weigh four bodies) blocks
+	// every body it actually writes. Returns false when the joint produced no
+	// rows this tick.
+	public bool TryGetRowBodySlots(int jointIndex, out int indexA, out int indexB, out int indexC, out int indexD)
+	{
+		indexA = -1;
+		indexB = -1;
+		indexC = -1;
+		indexD = -1;
+
+		if (jointIndex < 0 || jointIndex >= rowStarts.Count)
+			return false;
+
+		int start = rowStarts[jointIndex];
+		if (start < 0 || start >= rows.Count)
+			return false;
+
+		ConstraintRow row = rows[start];
+		indexA = row.indexA;
+		indexB = row.indexB;
+		indexC = row.indexC;
+		indexD = row.indexD;
+		return true;
+	}
+
+	// Clears last tick's rows and rebuilds them from the active, enabled joints.
+	public void Assemble(BodyStorage storage, JointStorage joints, float deltaTime)
+	{
+		this.storage = storage;
+		this.joints = joints;
+
+		rows.Clear();
+		rowInfos.Clear();
+		assemblyOrder.Clear();
+
+		rowStarts.Resize(joints.metas.Count);
+		rowCounts.Resize(joints.metas.Count);
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			rowStarts[i] = -1;
+			rowCounts[i] = 0;
+		}
+
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			JointMeta meta = joints.metas[i];
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (meta.type == .None)
+				continue;
+			assemblyOrder.Add(i);
+		}
+
+		// Deterministic (uint8)type, jointIndex order.
+		for (int i = 1; i < assemblyOrder.Count; i++)
+		{
+			int value = assemblyOrder[i];
+			int j = i - 1;
+			while (j >= 0 && CompareJoints(joints.metas[assemblyOrder[j]], joints.metas[value]) > 0)
+			{
+				assemblyOrder[j + 1] = assemblyOrder[j];
+				j--;
+			}
+			assemblyOrder[j + 1] = value;
+		}
+
+		for (int i = 0; i < assemblyOrder.Count; i++)
+		{
+			int jointIndex = assemblyOrder[i];
+			rowStarts[jointIndex] = rows.Count;
+			AssembleJoint(jointIndex, deltaTime);
+			rowCounts[jointIndex] = rows.Count - rowStarts[jointIndex];
+		}
+	}
+
+	private static int CompareJoints(JointMeta lhs, JointMeta rhs)
+	{
+		if ((uint8)lhs.type < (uint8)rhs.type)
+			return -1;
+		if ((uint8)lhs.type > (uint8)rhs.type)
+			return 1;
+		return 0;
+	}
+
+	private void AssembleJoint(int jointIndex, float deltaTime)
+	{
+		JointMeta meta = joints.metas[jointIndex];
+		switch (meta.type)
+		{
+		case .Distance:
+			AssembleDistance(jointIndex, meta, deltaTime);
+		case .Revolute:
+			AssembleRevolute(jointIndex, meta, deltaTime);
+		case .Prismatic:
+			AssemblePrismatic(jointIndex, meta, deltaTime);
+		case .Wheel:
+			AssembleWheel(jointIndex, meta, deltaTime);
+		case .Mouse:
+			AssembleMouse(jointIndex, meta, deltaTime);
+		case .DampedRotarySpring:
+			AssembleDampedRotarySpring(jointIndex, meta, deltaTime);
+		case .RotaryLimit:
+			AssembleRotaryLimit(jointIndex, meta, deltaTime);
+		case .SimpleMotor:
+			AssembleSimpleMotor(jointIndex, meta, deltaTime);
+		case .Weld:
+			AssembleWeld(jointIndex, meta, deltaTime);
+		case .Friction:
+			AssembleFriction(jointIndex, meta, deltaTime);
+		case .Motor:
+			AssembleMotor(jointIndex, meta, deltaTime);
+		case .Pulley:
+			AssemblePulley(jointIndex, meta, deltaTime);
+		case .Gear:
+			AssembleGear(jointIndex, meta, deltaTime);
+		case .Groove:
+			AssembleGroove(jointIndex, meta, deltaTime);
+		case .Ratchet:
+			AssembleRatchet(jointIndex, meta, deltaTime);
+		case .Generic:
+			AssembleGeneric(jointIndex, meta, deltaTime);
+		default:
+			break;
+		}
+	}
+
+	// Local transform snapshot shared by the Groove and Generic assemblers. It is
+	// a stack value, so two blocks running on different workers never share it.
+	private struct JointFrame
+	{
+		public int indexA;
+		public int indexB;
+		public bool hasBodyB;
+
+		public Vector2D positionA;
+		public Vector2D positionB;
+		public Vector2D worldA;
+		public Vector2D worldB;
+		public Vector2D rA;
+		public Vector2D rB;
+		public Vector2D d;
+
+		public float rotationA;
+		public float rotationB;
+		public float invMassA;
+		public float invMassB;
+		public float invInertiaA;
+		public float invInertiaB;
+	}
+
+	// Box2D soft-constraint coefficients shared by every spring-style row: the
+	// natural frequency in radians (omega = 2*pi*f), the damping and spring terms
+	// scaled by the row's inverse mass, and the resulting gamma/bias. Adding gamma
+	// to the row's inverse K softens it exactly as Box2D's b2Softness does.
+	private static void ComputeSoftRow(float deltaTime, float inverseK, float frequency, float dampingRatio, float error, out float gamma, out float bias)
+	{
+		float omega = PhysicsMath.TwoPi * frequency;
+		float invK = 1.0f / inverseK;
+		float dampingTerm = 2.0f * invK * dampingRatio * omega;
+		float springTerm = invK * omega * omega;
+		float gammaDenominator = deltaTime * (dampingTerm + deltaTime * springTerm);
+		gamma = gammaDenominator != 0.0f ? 1.0f / gammaDenominator : 0.0f;
+		bias = error * deltaTime * springTerm * gamma;
+	}
+
+	// Appends one row plus its bookkeeping. Keeping this in one place guarantees
+	// rows and rowInfos stay index-aligned for the position pass and publish.
+	private void AddRow(ConstraintRow row, int jointIndex, uint8 role, float target, bool positionSolve)
+	{
+		rows.Add(row);
+		JointRowInfo info = .();
+		info.jointIndex = jointIndex;
+		info.mode = role;
+		info.target = target;
+		info.positionSolve = positionSolve;
+		rowInfos.Add(info);
+	}
+
+	// Distance / Rope / Spring assembly: one linear row along the anchor axis.
+	// Rigid joints solve the length error in NGS; rope rows are clamped so they
+	// can only pull at maxLength or push at minLength; spring rows are soft and
+	// skip NGS entirely.
+	private void AssembleDistance(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.distanceJoints.Count)
+			return;
+
+		var joint = ref joints.distanceJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D worldB;
+		if (hasBodyB)
+			worldB = storage.positions[indexB] + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D delta = worldB - worldA;
+		float length = delta.Length;
+		Vector2D axis = length > Epsilon ? delta / length : .(0.0f, 1.0f);
+
+		bool soft = meta.flags.HasFlag(.UseSpring) && joint.frequency > 0.0f;
+
+		uint8 mode;
+		float target;
+		float lower = -float.MaxValue;
+		float upper = float.MaxValue;
+		bool positionSolve = true;
+
+		if (soft)
+		{
+			mode = 3;
+			target = joint.restLength;
+			positionSolve = false;
+		}
+		else if (joint.maxLength - joint.minLength <= Epsilon)
+		{
+			// Rigid distance joint: exact equality at the rest length.
+			mode = 0;
+			target = joint.maxLength;
+		}
+		else if (length > joint.maxLength + PhysicsSettings.JointLinearSlop)
+		{
+			// Rope taut: pull only.
+			mode = 1;
+			target = joint.maxLength;
+			upper = 0.0f;
+		}
+		else if (length < joint.minLength - PhysicsSettings.JointLinearSlop)
+		{
+			// Below the lower bound: push only.
+			mode = 2;
+			target = joint.minLength;
+			lower = 0.0f;
+		}
+		else
+		{
+			// Slack rope: no constraint this tick.
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - storage.positions[indexB] : .Zero;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float angularA = -Vector2D.Cross(rA, axis);
+		float angularB = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+
+		float inverseK = invMassA + invMassB
+			+ invInertiaA * angularA * angularA
+			+ invInertiaB * angularB * angularB;
+		if (inverseK <= Epsilon)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		float bias = 0.0f;
+		float gamma = 0.0f;
+		if (soft)
+		{
+			ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, length - target, out gamma, out bias);
+			inverseK += gamma;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = hasBodyB ? indexB : -1;
+		row.linearA = -axis;
+		row.linearB = axis;
+		row.angularA = angularA;
+		row.angularB = angularB;
+		row.effectiveMass = 1.0f / inverseK;
+		row.bias = bias;
+		row.gamma = gamma;
+		row.lowerImpulse = lower;
+		row.upperImpulse = upper;
+		row.accumulatedImpulse = Math.Clamp(joint.impulse, lower, upper);
+
+		JointRowInfo info = .();
+		info.jointIndex = jointIndex;
+		info.mode = mode;
+		info.target = target;
+		info.positionSolve = positionSolve;
+
+		rows.Add(row);
+		rowInfos.Add(info);
+	}
+
+	// Revolute assembly: two point rows keeping the anchors coincident, an
+	// optional active-set angle-limit row, and an optional motor row capped by
+	// maxMotorTorque * dt. The limit row is selected from the current angle with
+	// an angular-slop margin to avoid chattering at a bound; soft limits use a
+	// spring bias/gamma and skip NGS.
+	private void AssembleRevolute(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.revoluteJoints.Count)
+			return;
+
+		var joint = ref joints.revoluteJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.pointImpulse = .Zero;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+		float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+
+		// Point row X.
+		ConstraintRow rowX = ConstraintRow.New();
+		rowX.indexA = indexA;
+		rowX.indexB = hasBodyB ? indexB : -1;
+		rowX.linearA = .(-1.0f, 0.0f);
+		rowX.linearB = .(1.0f, 0.0f);
+		rowX.angularA = rA.y;
+		rowX.angularB = -rB.y;
+		rowX.effectiveMass = k11 > Epsilon ? 1.0f / k11 : 0.0f;
+		rowX.lowerImpulse = -float.MaxValue;
+		rowX.upperImpulse = float.MaxValue;
+		rowX.accumulatedImpulse = rowX.effectiveMass > 0.0f ? joint.pointImpulse.x : 0.0f;
+		AddRow(rowX, jointIndex, RolePointX, 0.0f, true);
+
+		// Point row Y.
+		ConstraintRow rowY = ConstraintRow.New();
+		rowY.indexA = indexA;
+		rowY.indexB = hasBodyB ? indexB : -1;
+		rowY.linearA = .(0.0f, -1.0f);
+		rowY.linearB = .(0.0f, 1.0f);
+		rowY.angularA = -rA.x;
+		rowY.angularB = rB.x;
+		rowY.effectiveMass = k22 > Epsilon ? 1.0f / k22 : 0.0f;
+		rowY.lowerImpulse = -float.MaxValue;
+		rowY.upperImpulse = float.MaxValue;
+		rowY.accumulatedImpulse = rowY.effectiveMass > 0.0f ? joint.pointImpulse.y : 0.0f;
+		AddRow(rowY, jointIndex, RolePointY, 0.0f, true);
+
+		float angularMass = invInertiaA + invInertiaB;
+		float angle = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+
+		bool useLimit = meta.flags.HasFlag(.EnableLimit);
+		bool softLimit = joint.frequency > 0.0f;
+
+		if (useLimit && angularMass > Epsilon)
+		{
+			float slop = PhysicsSettings.JointAngularSlop;
+			bool isLower = softLimit
+				? angle < joint.lowerAngle
+				: angle <= joint.lowerAngle + slop;
+			bool isUpper = !isLower && (softLimit
+				? angle > joint.upperAngle
+				: angle >= joint.upperAngle - slop);
+
+			if (isLower || isUpper)
+			{
+				float target = isLower ? joint.lowerAngle : joint.upperAngle;
+				float c = angle - target;
+				float inverseK = angularMass;
+				float bias = 0.0f;
+				float gamma = 0.0f;
+
+				if (softLimit)
+				{
+					ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, c, out gamma, out bias);
+					inverseK += gamma;
+				}
+
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.angularA = hasBodyB ? -1.0f : 1.0f;
+				row.angularB = hasBodyB ? 1.0f : 0.0f;
+				row.effectiveMass = 1.0f / inverseK;
+				row.bias = bias;
+				row.gamma = gamma;
+				row.lowerImpulse = isLower ? 0.0f : -float.MaxValue;
+				row.upperImpulse = isLower ? float.MaxValue : 0.0f;
+
+				float accumulated = isLower ? joint.lowerImpulse : joint.upperImpulse;
+				row.accumulatedImpulse = Math.Clamp(accumulated, row.lowerImpulse, row.upperImpulse);
+
+				AddRow(row, jointIndex, isLower ? RoleLimitLower : RoleLimitUpper, target, !softLimit);
+			}
+			else
+			{
+				joint.lowerImpulse = 0.0f;
+				joint.upperImpulse = 0.0f;
+			}
+		}
+		else
+		{
+			// Disabled limits must not warm-start stale impulses when re-enabled.
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+		}
+
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f;
+		if (useMotor && angularMass > Epsilon)
+		{
+			float maxImpulse = joint.maxMotorTorque * deltaTime;
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.bias = -joint.motorSpeed;
+			row.lowerImpulse = -maxImpulse;
+			row.upperImpulse = maxImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+			AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+		}
+		else
+			joint.motorImpulse = 0.0f;
+	}
+
+	// Prismatic assembly: one perpendicular row keeps the anchors on the axis,
+	// one angular row holds the relative angle, an optional active-set limit row
+	// clamps the translation, and an optional motor row drives the translation
+	// capped by maxMotorForce * dt. The slider axis is a body-A-local direction
+	// rotated into the world, so a rotating body A carries its axis with it.
+	private void AssemblePrismatic(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.prismaticJoints.Count)
+			return;
+
+		var joint = ref joints.prismaticJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.perpImpulse = 0.0f;
+			joint.angularImpulse = 0.0f;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		// Perpendicular row: the anchors may not separate across the axis.
+		float s1 = Vector2D.Cross(d + rA, perp);
+		float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
+		float perpInverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+		if (perpInverseK > Epsilon)
+		{
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -perp;
+			row.linearB = perp;
+			row.angularA = -s1;
+			row.angularB = s2;
+			row.effectiveMass = 1.0f / perpInverseK;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.perpImpulse;
+			AddRow(row, jointIndex, RolePrismaticPerp, 0.0f, true);
+		}
+		else
+			joint.perpImpulse = 0.0f;
+
+		// Angular row: the relative angle is held at referenceAngle. A world
+		// anchored slider instead holds body A's absolute rotation.
+		float angularMass = invInertiaA + invInertiaB;
+		if (angularMass > Epsilon)
+		{
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.angularImpulse;
+			AddRow(row, jointIndex, RolePrismaticAngular, joint.referenceAngle, true);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+
+		// Axial jacobian shared by the limit and motor rows.
+		float a1 = Vector2D.Cross(d + rA, axis);
+		float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+
+		float translation = Vector2D.Dot(axis, d);
+		bool useLimit = meta.flags.HasFlag(.EnableLimit);
+
+		if (useLimit && axialInverseK > Epsilon)
+		{
+			float slop = PhysicsSettings.JointLinearSlop;
+			bool isLower = translation <= joint.lowerTranslation + slop;
+			bool isUpper = !isLower && translation >= joint.upperTranslation - slop;
+
+			if (isLower || isUpper)
+			{
+				float target = isLower ? joint.lowerTranslation : joint.upperTranslation;
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = -axis;
+				row.linearB = axis;
+				row.angularA = -a1;
+				row.angularB = a2;
+				row.effectiveMass = 1.0f / axialInverseK;
+				row.lowerImpulse = isLower ? 0.0f : -float.MaxValue;
+				row.upperImpulse = isLower ? float.MaxValue : 0.0f;
+
+				float accumulated = isLower ? joint.lowerImpulse : joint.upperImpulse;
+				row.accumulatedImpulse = Math.Clamp(accumulated, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, isLower ? RoleLimitLower : RoleLimitUpper, target, true);
+			}
+			else
+			{
+				joint.lowerImpulse = 0.0f;
+				joint.upperImpulse = 0.0f;
+			}
+		}
+		else
+		{
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+		}
+
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorForce > 0.0f;
+		if (useMotor && axialInverseK > Epsilon)
+		{
+			float maxImpulse = joint.maxMotorForce * deltaTime;
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -axis;
+			row.linearB = axis;
+			row.angularA = -a1;
+			row.angularB = a2;
+			row.effectiveMass = 1.0f / axialInverseK;
+			row.bias = -joint.motorSpeed;
+			row.lowerImpulse = -maxImpulse;
+			row.upperImpulse = maxImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+			AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+		}
+		else
+			joint.motorImpulse = 0.0f;
+	}
+
+	// Wheel assembly: one perpendicular row locks the wheel to its axle, one soft
+	// spring row along the axis is the suspension (rest translation 0), and one
+	// motor row drives the relative angular velocity capped by maxMotorTorque *
+	// dt. A zero suspension frequency turns the axial row into a rigid equality.
+	private void AssembleWheel(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.wheelJoints.Count)
+			return;
+
+		var joint = ref joints.wheelJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.perpImpulse = 0.0f;
+			joint.springImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		// Perpendicular row: the wheel may not leave its axle sideways.
+		float sAy = Vector2D.Cross(d + rA, perp);
+		float sBy = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
+		float perpInverseK = invMassA + invMassB + invInertiaA * sAy * sAy + invInertiaB * sBy * sBy;
+		if (perpInverseK > Epsilon)
+		{
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -perp;
+			row.linearB = perp;
+			row.angularA = -sAy;
+			row.angularB = sBy;
+			row.effectiveMass = 1.0f / perpInverseK;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.perpImpulse;
+			AddRow(row, jointIndex, RoleWheelPerp, 0.0f, true);
+		}
+		else
+			joint.perpImpulse = 0.0f;
+
+		// Suspension row along the axle. The measured error is the current
+		// anchor separation projected onto the axis, so the rest position is
+		// anchor coincidence.
+		float sAx = Vector2D.Cross(d + rA, axis);
+		float sBx = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+		float springInverseK = invMassA + invMassB + invInertiaA * sAx * sAx + invInertiaB * sBx * sBx;
+
+		if (springInverseK > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			bool soft = joint.frequency > 0.0f;
+			if (soft)
+			{
+				ComputeSoftRow(deltaTime, springInverseK, joint.frequency, joint.dampingRatio, Vector2D.Dot(axis, d), out gamma, out bias);
+				springInverseK += gamma;
+			}
+
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = -axis;
+			row.linearB = axis;
+			row.angularA = -sAx;
+			row.angularB = sBx;
+			row.effectiveMass = 1.0f / springInverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.springImpulse;
+			AddRow(row, jointIndex, RoleSpring, 0.0f, !soft);
+		}
+		else
+			joint.springImpulse = 0.0f;
+
+		// Motor row: relative angular velocity driven to motorSpeed.
+		float angularMass = invInertiaA + invInertiaB;
+		bool useMotor = meta.flags.HasFlag(.EnableMotor) && joint.maxMotorTorque > 0.0f;
+		if (useMotor && angularMass > Epsilon)
+		{
+			float maxImpulse = joint.maxMotorTorque * deltaTime;
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.bias = -joint.motorSpeed;
+			row.lowerImpulse = -maxImpulse;
+			row.upperImpulse = maxImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+			AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+		}
+		else
+			joint.motorImpulse = 0.0f;
+	}
+
+	// Mouse assembly: two independent soft rows pulling the body-local anchor to
+	// the world target. Each row is force-capped at maxForce * dt and skipped by
+	// NGS; the spring frequency/damping produce the Box2D-style gamma/bias.
+	private void AssembleMouse(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.mouseJoints.Count)
+			return;
+
+		var joint = ref joints.mouseJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.pointImpulse = .Zero;
+			return;
+		}
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		Vector2D rA = worldA - positionA;
+
+		Vector2D delta = joint.target - worldA;
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float maxImpulse = joint.maxForce * deltaTime;
+
+		AssembleMouseAxis(jointIndex, indexA, rA, delta, .(1.0f, 0.0f), invMassA, invInertiaA, ref joint, deltaTime, maxImpulse, MouseRowX);
+		AssembleMouseAxis(jointIndex, indexA, rA, delta, .(0.0f, 1.0f), invMassA, invInertiaA, ref joint, deltaTime, maxImpulse, MouseRowY);
+	}
+
+	private void AssembleMouseAxis(int jointIndex, int indexA, Vector2D rA, Vector2D delta, Vector2D axis, float invMassA, float invInertiaA, ref MouseJoint joint, float deltaTime, float maxImpulse, uint8 role)
+	{
+		float angularA = -Vector2D.Cross(rA, axis);
+		float inverseK = invMassA + invInertiaA * angularA * angularA;
+		if (inverseK <= Epsilon)
+			return;
+
+		float gamma;
+		float bias;
+		ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, Vector2D.Dot(delta, axis), out gamma, out bias);
+		inverseK += gamma;
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = -1;
+		row.linearA = -axis;
+		row.angularA = angularA;
+		row.effectiveMass = 1.0f / inverseK;
+		row.bias = bias;
+		row.gamma = gamma;
+		row.lowerImpulse = -maxImpulse;
+		row.upperImpulse = maxImpulse;
+		float accumulated = role == MouseRowX ? joint.pointImpulse.x : joint.pointImpulse.y;
+		row.accumulatedImpulse = Math.Clamp(accumulated, row.lowerImpulse, row.upperImpulse);
+		AddRow(row, jointIndex, role, 0.0f, false);
+	}
+
+	// DampedRotarySpring assembly: one soft angular row whose error is the
+	// relative angle displacement past restAngle. The row drives relative angular
+	// velocity and is skipped by NGS; Box2D's gamma/bias give the requested
+	// frequency and damping ratio.
+	private void AssembleDampedRotarySpring(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.auxJoints.Count)
+			return;
+
+		var joint = ref joints.auxJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.springImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float angularMass = storage.invInertias[indexA]
+			+ (hasBodyB ? storage.invInertias[indexB] : 0.0f);
+		if (joint.frequency <= 0.0f || angularMass <= Epsilon)
+		{
+			joint.springImpulse = 0.0f;
+			return;
+		}
+
+		float relativeAngle = hasBodyB
+			? storage.rotations[indexB] - storage.rotations[indexA]
+			: storage.rotations[indexA];
+		float error = relativeAngle - joint.referenceAngle - joint.restAngle;
+
+		float inverseK = angularMass;
+		float gamma;
+		float bias;
+		ComputeSoftRow(deltaTime, inverseK, joint.frequency, joint.dampingRatio, error, out gamma, out bias);
+		inverseK += gamma;
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = hasBodyB ? indexB : -1;
+		row.angularA = hasBodyB ? -1.0f : 1.0f;
+		row.angularB = hasBodyB ? 1.0f : 0.0f;
+		row.effectiveMass = 1.0f / inverseK;
+		row.bias = bias;
+		row.gamma = gamma;
+		row.lowerImpulse = -float.MaxValue;
+		row.upperImpulse = float.MaxValue;
+		row.accumulatedImpulse = joint.springImpulse;
+		AddRow(row, jointIndex, RoleSpring, joint.restAngle, false);
+	}
+
+	// RotaryLimit assembly: one hard angular row selected from the current
+	// relative angle, with an angular-slop active set so the bound does not
+	// chatter. There is no anchor row; NGS corrects the angle when the row is
+	// active.
+	private void AssembleRotaryLimit(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.auxJoints.Count)
+			return;
+
+		var joint = ref joints.auxJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float angularMass = storage.invInertias[indexA]
+			+ (hasBodyB ? storage.invInertias[indexB] : 0.0f);
+		if (!meta.flags.HasFlag(.EnableLimit) || angularMass <= Epsilon)
+		{
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			return;
+		}
+
+		float relativeAngle = hasBodyB
+			? storage.rotations[indexB] - storage.rotations[indexA]
+			: storage.rotations[indexA];
+		float angle = relativeAngle - joint.referenceAngle;
+
+		float slop = PhysicsSettings.JointAngularSlop;
+		bool isLower = angle <= joint.lowerAngle + slop;
+		bool isUpper = !isLower && angle >= joint.upperAngle - slop;
+		if (!isLower && !isUpper)
+		{
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			return;
+		}
+
+		float target = isLower ? joint.lowerAngle : joint.upperAngle;
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = hasBodyB ? indexB : -1;
+		row.angularA = hasBodyB ? -1.0f : 1.0f;
+		row.angularB = hasBodyB ? 1.0f : 0.0f;
+		row.effectiveMass = 1.0f / angularMass;
+		row.lowerImpulse = isLower ? 0.0f : -float.MaxValue;
+		row.upperImpulse = isLower ? float.MaxValue : 0.0f;
+
+		float accumulated = isLower ? joint.lowerImpulse : joint.upperImpulse;
+		row.accumulatedImpulse = Math.Clamp(accumulated, row.lowerImpulse, row.upperImpulse);
+
+		AddRow(row, jointIndex, isLower ? RoleLimitLower : RoleLimitUpper, target, true);
+	}
+
+	// SimpleMotor assembly: one angular row driving the relative angular
+	// velocity to motorSpeed. The per-tick impulse is capped at
+	// maxMotorTorque * dt, so the motor can never exceed its torque budget.
+	private void AssembleSimpleMotor(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.auxJoints.Count)
+			return;
+
+		var joint = ref joints.auxJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float angularMass = storage.invInertias[indexA]
+			+ (hasBodyB ? storage.invInertias[indexB] : 0.0f);
+		if (!meta.flags.HasFlag(.EnableMotor) || joint.maxMotorTorque <= 0.0f || angularMass <= Epsilon)
+		{
+			joint.motorImpulse = 0.0f;
+			return;
+		}
+
+		float maxImpulse = joint.maxMotorTorque * deltaTime;
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = hasBodyB ? indexB : -1;
+		row.angularA = hasBodyB ? -1.0f : 1.0f;
+		row.angularB = hasBodyB ? 1.0f : 0.0f;
+		row.effectiveMass = 1.0f / angularMass;
+		row.bias = -joint.motorSpeed;
+		row.lowerImpulse = -maxImpulse;
+		row.upperImpulse = maxImpulse;
+		row.accumulatedImpulse = Math.Clamp(joint.motorImpulse, -maxImpulse, maxImpulse);
+		AddRow(row, jointIndex, RoleMotor, joint.motorSpeed, false);
+	}
+
+	// Direct spring/damper softness for the weld rows: stiffness k (N/m for a
+	// linear row, N m/rad for the angular row) and damping c (N s/m, N m s/rad).
+	// This is ComputeSoftRow with the physical spring and damper substituted for
+	// (frequency, dampingRatio): gamma = 1 / (dt * (c + dt * k)) and
+	// bias = error * dt * k * gamma, which has exactly the units the row solve
+	// expects.
+	private static void ComputeStiffnessRow(float deltaTime, float stiffness, float damping, float error, out float gamma, out float bias)
+	{
+		float denominator = deltaTime * (damping + deltaTime * stiffness);
+		gamma = denominator != 0.0f ? 1.0f / denominator : 0.0f;
+		bias = error * deltaTime * stiffness * gamma;
+	}
+
+	// Weld assembly: two point rows make the anchors coincident and one angular
+	// row holds referenceAngle. A positive stiffness/damping pair turns all three
+	// rows into soft spring rows that skip NGS; stiffness 0 keeps the weld rigid
+	// and NGS removes the remaining pose error. A world-anchored weld holds body
+	// A's absolute rotation at referenceAngle.
+	private void AssembleWeld(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.weldJoints.Count)
+			return;
+
+		var joint = ref joints.weldJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.pointImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D separation = worldB - worldA;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		bool soft = joint.stiffness > 0.0f;
+
+		// Point row X.
+		float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+		if (k11 > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = k11;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, separation.x, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = .(-1.0f, 0.0f);
+			row.linearB = .(1.0f, 0.0f);
+			row.angularA = rA.y;
+			row.angularB = -rB.y;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.pointImpulse.x;
+			AddRow(row, jointIndex, RolePointX, 0.0f, !soft);
+		}
+		else
+			joint.pointImpulse.x = 0.0f;
+
+		// Point row Y.
+		float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+		if (k22 > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = k22;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, separation.y, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.linearA = .(0.0f, -1.0f);
+			row.linearB = .(0.0f, 1.0f);
+			row.angularA = -rA.x;
+			row.angularB = rB.x;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.pointImpulse.y;
+			AddRow(row, jointIndex, RolePointY, 0.0f, !soft);
+		}
+		else
+			joint.pointImpulse.y = 0.0f;
+
+		// Angular row: the relative angle (or body A's absolute angle when world
+		// anchored) is held at referenceAngle.
+		float angularMass = invInertiaA + invInertiaB;
+		float angle = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+		if (angularMass > Epsilon)
+		{
+			float gamma = 0.0f;
+			float bias = 0.0f;
+			float inverseK = angularMass;
+			if (soft)
+			{
+				ComputeStiffnessRow(deltaTime, joint.stiffness, joint.damping, angle, out gamma, out bias);
+				inverseK += gamma;
+			}
+
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / inverseK;
+			row.bias = bias;
+			row.gamma = gamma;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.angularImpulse;
+			AddRow(row, jointIndex, RoleAngular, joint.referenceAngle, !soft);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
+	// Friction assembly: two linear rows drive the relative anchor velocity to
+	// zero and one angular row drives the relative angular velocity to zero. Each
+	// row is clamped per axis by maxForce * dt / maxTorque * dt and has no bias,
+	// so the joint resists motion without fixing the pose (no NGS).
+	private void AssembleFriction(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.frictionJoints.Count)
+			return;
+
+		var joint = ref joints.frictionJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float maxLinearImpulse = joint.maxForce * deltaTime;
+		if (maxLinearImpulse > 0.0f)
+		{
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			if (k11 > Epsilon)
+			{
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = .(-1.0f, 0.0f);
+				row.linearB = .(1.0f, 0.0f);
+				row.angularA = rA.y;
+				row.angularB = -rB.y;
+				row.effectiveMass = 1.0f / k11;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.x, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointX, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.x = 0.0f;
+
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			if (k22 > Epsilon)
+			{
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = hasBodyB ? indexB : -1;
+				row.linearA = .(0.0f, -1.0f);
+				row.linearB = .(0.0f, 1.0f);
+				row.angularA = -rA.x;
+				row.angularB = rB.x;
+				row.effectiveMass = 1.0f / k22;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.y, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointY, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.y = 0.0f;
+		}
+		else
+			joint.linearImpulse = .Zero;
+
+		float maxAngularImpulse = joint.maxTorque * deltaTime;
+		float angularMass = invInertiaA + invInertiaB;
+		if (maxAngularImpulse > 0.0f && angularMass > Epsilon)
+		{
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = hasBodyB ? indexB : -1;
+			row.angularA = hasBodyB ? -1.0f : 1.0f;
+			row.angularB = hasBodyB ? 1.0f : 0.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.lowerImpulse = -maxAngularImpulse;
+			row.upperImpulse = maxAngularImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.angularImpulse, row.lowerImpulse, row.upperImpulse);
+			AddRow(row, jointIndex, RoleAngular, 0.0f, false);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
+	// Box2D-style Motor assembly: two linear rows drive body B's origin toward
+	// body A's origin plus linearOffset (body A local space) and one angular row
+	// drives the relative angle toward angularOffset. The pose error enters as a
+	// correctionFactor-scaled velocity bias capped by Box2D's maximum linear and
+	// angular correction, and every row is clamped by maxForce * dt per axis /
+	// maxTorque * dt. There is no NGS.
+	private void AssembleMotor(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.motorJoints.Count)
+			return;
+
+		var joint = ref joints.motorJoints[poolIndex];
+
+		int indexA;
+		int indexB = -1;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA) || !storage.TryGetIndex(meta.bodyB, out indexB))
+		{
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		float rotationB = storage.rotations[indexB];
+
+		// rA points from body A's origin to the target point of body B's origin,
+		// so the linear error is the actual offset minus the requested one. The
+		// angular terms of body B vanish because its anchor is its own origin.
+		Vector2D rA = joint.linearOffset.Rotate(rotationA);
+		Vector2D rB = .Zero;
+		Vector2D error = positionB - positionA - rA;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaB = storage.invInertias[indexB];
+
+		float inverseDt = deltaTime > 0.0f ? 1.0f / deltaTime : 0.0f;
+		float maxLinearImpulse = joint.maxForce * deltaTime;
+		if (maxLinearImpulse > 0.0f)
+		{
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			if (k11 > Epsilon)
+			{
+				float bias = Math.Clamp(joint.correctionFactor * error.x, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = indexB;
+				row.linearA = .(-1.0f, 0.0f);
+				row.linearB = .(1.0f, 0.0f);
+				row.angularA = rA.y;
+				row.angularB = -rB.y;
+				row.effectiveMass = 1.0f / k11;
+				row.bias = bias;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.x, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointX, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.x = 0.0f;
+
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			if (k22 > Epsilon)
+			{
+				float bias = Math.Clamp(joint.correctionFactor * error.y, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+
+				ConstraintRow row = ConstraintRow.New();
+				row.indexA = indexA;
+				row.indexB = indexB;
+				row.linearA = .(0.0f, -1.0f);
+				row.linearB = .(0.0f, 1.0f);
+				row.angularA = -rA.x;
+				row.angularB = rB.x;
+				row.effectiveMass = 1.0f / k22;
+				row.bias = bias;
+				row.lowerImpulse = -maxLinearImpulse;
+				row.upperImpulse = maxLinearImpulse;
+				row.accumulatedImpulse = Math.Clamp(joint.linearImpulse.y, row.lowerImpulse, row.upperImpulse);
+				AddRow(row, jointIndex, RolePointY, 0.0f, false);
+			}
+			else
+				joint.linearImpulse.y = 0.0f;
+		}
+		else
+			joint.linearImpulse = .Zero;
+
+		float maxAngularImpulse = joint.maxTorque * deltaTime;
+		float angularMass = invInertiaA + invInertiaB;
+		if (maxAngularImpulse > 0.0f && angularMass > Epsilon)
+		{
+			float angleError = rotationB - rotationA - joint.angularOffset;
+			float bias = Math.Clamp(joint.correctionFactor * angleError, -MaxMotorAngularCorrection, MaxMotorAngularCorrection) * inverseDt;
+
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = indexA;
+			row.indexB = indexB;
+			row.angularA = -1.0f;
+			row.angularB = 1.0f;
+			row.effectiveMass = 1.0f / angularMass;
+			row.bias = bias;
+			row.lowerImpulse = -maxAngularImpulse;
+			row.upperImpulse = maxAngularImpulse;
+			row.accumulatedImpulse = Math.Clamp(joint.angularImpulse, row.lowerImpulse, row.upperImpulse);
+			AddRow(row, jointIndex, RoleAngular, joint.angularOffset, false);
+		}
+		else
+			joint.angularImpulse = 0.0f;
+	}
+
+	// Pulley assembly: one row holds lengthA + ratio * lengthB at the captured
+	// constant. Each rope direction is measured from its fixed ground anchor to
+	// the body anchor; the Jacobian on body B is scaled by ratio, which is what
+	// gives body B ratio times the rope tension of body A (block-and-tackle).
+	// The current rope lengths are refreshed so queries and hashes see the state.
+	private void AssemblePulley(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.pulleyJoints.Count)
+			return;
+
+		var joint = ref joints.pulleyJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		int indexB;
+		if (!storage.TryGetIndex(meta.bodyB, out indexB) || indexA == indexB)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
+		Vector2D worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+
+		Vector2D ropeA = worldA - joint.groundAnchorA;
+		Vector2D ropeB = worldB - joint.groundAnchorB;
+		float lengthA = ropeA.Length;
+		float lengthB = ropeB.Length;
+		Vector2D uA = lengthA > Epsilon ? ropeA / lengthA : .(0.0f, 1.0f);
+		Vector2D uB = lengthB > Epsilon ? ropeB / lengthB : .(0.0f, 1.0f);
+
+		joint.lengthA = lengthA;
+		joint.lengthB = lengthB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = worldB - positionB;
+		float ruA = Vector2D.Cross(rA, uA);
+		float ruB = Vector2D.Cross(rB, uB);
+
+		float ratio = joint.ratio;
+		float inverseK = storage.invMasses[indexA] + storage.invInertias[indexA] * ruA * ruA
+			+ ratio * ratio * (storage.invMasses[indexB] + storage.invInertias[indexB] * ruB * ruB);
+		if (inverseK <= Epsilon)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = indexB;
+		row.linearA = -uA;
+		row.angularA = -ruA;
+		row.linearB = -uB * ratio;
+		row.angularB = -ruB * ratio;
+		row.effectiveMass = 1.0f / inverseK;
+		row.lowerImpulse = -float.MaxValue;
+		row.upperImpulse = float.MaxValue;
+		row.accumulatedImpulse = joint.impulse;
+		AddRow(row, jointIndex, RolePulley, joint.constant, true);
+	}
+
+	// Gear assembly: one row enforces coordinateA + ratio * coordinateB = constant.
+	// The row collects the referenced joints' coordinate Jacobians, so it can
+	// weigh up to four bodies. Body A of each referenced joint contributes the
+	// opposite sign of body B, exactly like the referenced joint's own rows.
+	private void AssembleGear(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.gearJoints.Count)
+			return;
+
+		var joint = ref joints.gearJoints[poolIndex];
+
+		GearTerms terms = .();
+		if (!AddGearReference(ref terms, joint.jointA, 1.0f)
+			|| !AddGearReference(ref terms, joint.jointB, joint.ratio))
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		float inverseK = terms.ComputeInverseMass(storage);
+		if (inverseK <= Epsilon)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		if (terms.count > 0)
+		{
+			row.indexA = terms.indices[0];
+			row.linearA = terms.linears[0];
+			row.angularA = terms.angulars[0];
+		}
+		if (terms.count > 1)
+		{
+			row.indexB = terms.indices[1];
+			row.linearB = terms.linears[1];
+			row.angularB = terms.angulars[1];
+		}
+		if (terms.count > 2)
+		{
+			row.indexC = terms.indices[2];
+			row.linearC = terms.linears[2];
+			row.angularC = terms.angulars[2];
+		}
+		if (terms.count > 3)
+		{
+			row.indexD = terms.indices[3];
+			row.linearD = terms.linears[3];
+			row.angularD = terms.angulars[3];
+		}
+
+		row.effectiveMass = 1.0f / inverseK;
+		row.lowerImpulse = -float.MaxValue;
+		row.upperImpulse = float.MaxValue;
+		row.accumulatedImpulse = joint.impulse;
+		AddRow(row, jointIndex, RoleGear, joint.constant, true);
+	}
+
+	// Adds one referenced joint's coordinate Jacobian to the gear terms, scaled
+	// by weight. Revolute coordinates are angles; prismatic coordinates are the
+	// translation along the slider axis (the same measure AssemblePrismatic uses).
+	private bool AddGearReference(ref GearTerms terms, JointId id, float weight)
+	{
+		int jointIndex;
+		if (!joints.TryGetMeta(id, out jointIndex))
+			return false;
+
+		JointMeta meta = joints.metas[jointIndex];
+		if (meta.poolIndex < 0)
+			return false;
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		if (meta.type == .Revolute)
+		{
+			if (meta.poolIndex >= joints.revoluteJoints.Count)
+				return false;
+
+			RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
+			if (hasBodyB)
+			{
+				terms.coordinate = storage.rotations[indexB] - storage.rotations[indexA] - joint.referenceAngle;
+				terms.Add(indexA, .Zero, -weight);
+				terms.Add(indexB, .Zero, weight);
+			}
+			else
+			{
+				terms.coordinate = storage.rotations[indexA] - joint.referenceAngle;
+				terms.Add(indexA, .Zero, weight);
+			}
+			return true;
+		}
+
+		if (meta.type == .Prismatic)
+		{
+			if (meta.poolIndex >= joints.prismaticJoints.Count)
+				return false;
+
+			PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
+			Vector2D positionA = storage.positions[indexA];
+			float rotationA = storage.rotations[indexA];
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+			Vector2D worldB;
+			Vector2D rB = .Zero;
+			if (hasBodyB)
+			{
+				Vector2D positionB = storage.positions[indexB];
+				worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+				rB = worldB - positionB;
+			}
+			else
+				worldB = joint.worldAnchorB;
+
+			Vector2D rA = worldA - positionA;
+			Vector2D d = worldB - worldA;
+			Vector2D axis = joint.localAxisA.Rotate(rotationA);
+
+			terms.coordinate = Vector2D.Dot(axis, d);
+			float angularA = -Vector2D.Cross(d + rA, axis);
+			terms.Add(indexA, -axis * weight, angularA * weight);
+			if (hasBodyB)
+				terms.Add(indexB, axis * weight, Vector2D.Cross(rB, axis) * weight);
+			return true;
+		}
+
+		return false;
+	}
+
+	// True when a referenced joint (still) is a revolute joint; used to pick the
+	// angular slop for the gear's NGS correction.
+	private bool IsRevoluteReference(JointId id)
+	{
+		int jointIndex;
+		return joints.TryGetMeta(id, out jointIndex) && joints.metas[jointIndex].type == .Revolute;
+	}
+
+	// Computes the start-of-tick transforms shared by the Groove and Generic
+	// assemblers. Returns false when body A is gone, which releases every row of
+	// the joint for this tick.
+	private bool BuildJointFrame(JointMeta meta, Vector2D localAnchorA, Vector2D localAnchorB, Vector2D worldAnchorB, out JointFrame frame)
+	{
+		frame = default;
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		frame.indexA = indexA;
+		frame.indexB = hasBodyB ? indexB : -1;
+		frame.hasBodyB = hasBodyB;
+
+		frame.positionA = storage.positions[indexA];
+		frame.rotationA = storage.rotations[indexA];
+		frame.worldA = frame.positionA + localAnchorA.Rotate(frame.rotationA);
+
+		if (hasBodyB)
+		{
+			frame.positionB = storage.positions[indexB];
+			frame.rotationB = storage.rotations[indexB];
+			frame.worldB = frame.positionB + localAnchorB.Rotate(frame.rotationB);
+		}
+		else
+			frame.worldB = worldAnchorB;
+
+		frame.rA = frame.worldA - frame.positionA;
+		frame.rB = hasBodyB ? frame.worldB - frame.positionB : .Zero;
+		frame.d = frame.worldB - frame.worldA;
+
+		frame.invMassA = storage.invMasses[indexA];
+		frame.invInertiaA = storage.invInertias[indexA];
+		frame.invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		frame.invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+		return true;
+	}
+
+	// Groove assembly: one perpendicular row keeps body B's anchor on the groove
+	// line and one active-set axial row clamps the anchor to [0, grooveLength].
+	// The axial row is only present when the anchor reaches an endpoint, exactly
+	// like a prismatic limit, so the anchor slides freely inside the segment.
+	private void AssembleGroove(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.grooveJoints.Count)
+			return;
+
+		var joint = ref joints.grooveJoints[poolIndex];
+
+		JointFrame frame;
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+		{
+			joint.perpImpulse = 0.0f;
+			joint.axialImpulse = 0.0f;
+			return;
+		}
+
+		Vector2D grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
+		Vector2D grooveDelta = grooveEnd - frame.worldA;
+		float grooveLength = grooveDelta.Length;
+		if (grooveLength <= Epsilon)
+		{
+			joint.perpImpulse = 0.0f;
+			joint.axialImpulse = 0.0f;
+			return;
+		}
+
+		Vector2D axis = grooveDelta / grooveLength;
+		Vector2D perp = .(axis.y, -axis.x);
+
+		// Perpendicular row: the anchor may not leave the groove line.
+		float s1 = Vector2D.Cross(frame.d + frame.rA, perp);
+		float s2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, perp) : 0.0f;
+		float perpInverseK = frame.invMassA + frame.invMassB
+			+ frame.invInertiaA * s1 * s1 + frame.invInertiaB * s2 * s2;
+		if (perpInverseK > Epsilon)
+		{
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = frame.indexA;
+			row.indexB = frame.indexB;
+			row.linearA = -perp;
+			row.linearB = perp;
+			row.angularA = -s1;
+			row.angularB = s2;
+			row.effectiveMass = 1.0f / perpInverseK;
+			row.lowerImpulse = -float.MaxValue;
+			row.upperImpulse = float.MaxValue;
+			row.accumulatedImpulse = joint.perpImpulse;
+			AddRow(row, jointIndex, RoleGroovePerp, 0.0f, true);
+		}
+		else
+			joint.perpImpulse = 0.0f;
+
+		// Axial active-set row: lower bound 0 (impulse >= 0) at the groove start
+		// and upper bound grooveLength (impulse <= 0) at the end.
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
+		float axialInverseK = frame.invMassA + frame.invMassB
+			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
+
+		float offset = Vector2D.Dot(axis, frame.d);
+		float slop = PhysicsSettings.JointLinearSlop;
+		bool atLower = offset <= slop;
+		bool atUpper = !atLower && offset >= grooveLength - slop;
+
+		if ((atLower || atUpper) && axialInverseK > Epsilon)
+		{
+			float target = atLower ? 0.0f : grooveLength;
+			ConstraintRow row = ConstraintRow.New();
+			row.indexA = frame.indexA;
+			row.indexB = frame.indexB;
+			row.linearA = -axis;
+			row.linearB = axis;
+			row.angularA = -a1;
+			row.angularB = a2;
+			row.effectiveMass = 1.0f / axialInverseK;
+			row.lowerImpulse = atLower ? 0.0f : -float.MaxValue;
+			row.upperImpulse = atLower ? float.MaxValue : 0.0f;
+			row.accumulatedImpulse = Math.Clamp(joint.axialImpulse, row.lowerImpulse, row.upperImpulse);
+			AddRow(row, jointIndex, RoleGrooveAxial, target, true);
+		}
+		else
+			joint.axialImpulse = 0.0f;
+	}
+
+	// Ratchet assembly: a single unilateral angular row with a non-negative
+	// impulse blocks backward rotation below the latched tooth. Forward rotation
+	// advances the tooth by whole pitches (clearing the warm-start impulse because
+	// the target moved), so the pawl climbs freely and never drives backward.
+	private void AssembleRatchet(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.ratchetJoints.Count)
+			return;
+
+		var joint = ref joints.ratchetJoints[poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float rotationA = storage.rotations[indexA];
+		float rotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float theta = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+
+		// Climb whole teeth when the relative angle moved forward past the next
+		// tooth. The floor is exact and monotone, so every worker agrees.
+		if (theta > joint.toothAngle + joint.pitch)
+		{
+			float teeth = PhysicsMath.Floor((theta - joint.toothAngle) / joint.pitch);
+			if (teeth > 0.0f)
+			{
+				joint.toothAngle += teeth * joint.pitch;
+				joint.impulse = 0.0f;
+			}
+		}
+
+		float angularMass = storage.invInertias[indexA] + (hasBodyB ? storage.invInertias[indexB] : 0.0f);
+		if (angularMass <= Epsilon)
+		{
+			joint.impulse = 0.0f;
+			return;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = indexA;
+		row.indexB = hasBodyB ? indexB : -1;
+		row.angularA = hasBodyB ? -1.0f : 1.0f;
+		row.angularB = hasBodyB ? 1.0f : 0.0f;
+		row.effectiveMass = 1.0f / angularMass;
+		row.lowerImpulse = 0.0f;
+		row.upperImpulse = float.MaxValue;
+		row.accumulatedImpulse = Math.Max(joint.impulse, 0.0f);
+		AddRow(row, jointIndex, RoleRatchet, joint.toothAngle, true);
+	}
+
+	// Generic assembly: body A's local X/Y linear degrees of freedom plus the
+	// relative angle, each configured independently. Locked axes get an equality
+	// row removed by NGS, limited axes an active-set row, spring axes the soft
+	// row form and motor axes a capped velocity row.
+	private void AssembleGeneric(int jointIndex, JointMeta meta, float deltaTime)
+	{
+		int poolIndex = meta.poolIndex;
+		if (poolIndex < 0 || poolIndex >= joints.genericJoints.Count)
+			return;
+
+		var joint = ref joints.genericJoints[poolIndex];
+
+		JointFrame frame;
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+		{
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+			return;
+		}
+
+		Vector2D axisX = Vector2D(1.0f, 0.0f).Rotate(frame.rotationA);
+		Vector2D axisY = Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
+
+		float impulseX;
+		AppendGenericLinearRow(jointIndex, ref frame, axisX, joint.linearX, joint.linearImpulse.x,
+			RoleGenericX, deltaTime, out impulseX);
+
+		float impulseY;
+		AppendGenericLinearRow(jointIndex, ref frame, axisY, joint.linearY, joint.linearImpulse.y,
+			RoleGenericY, deltaTime, out impulseY);
+
+		float theta = frame.hasBodyB
+			? frame.rotationB - frame.rotationA - joint.referenceAngle
+			: frame.rotationA - joint.referenceAngle;
+
+		float angularImpulse;
+		AppendGenericAngularRow(jointIndex, ref frame, theta, joint.angular, joint.angularImpulse, deltaTime, out angularImpulse);
+
+		joint.linearImpulse = .(impulseX, impulseY);
+		joint.angularImpulse = angularImpulse;
+	}
+
+	// Appends one Generic linear row and reports the accumulator to store back.
+	// The axis is a world-space unit vector that rotates with body A.
+	private void AppendGenericLinearRow(int jointIndex, ref JointFrame frame, Vector2D axis, GenericAxis config,
+		float accumulated, uint8 role, float deltaTime, out float storedImpulse)
+	{
+		storedImpulse = 0.0f;
+
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
+		float inverseK = frame.invMassA + frame.invMassB
+			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
+		if (inverseK <= Epsilon)
+			return;
+
+		float coordinate = Vector2D.Dot(axis, frame.d);
+		float target = 0.0f;
+		float lower = -float.MaxValue;
+		float upper = float.MaxValue;
+		float bias = 0.0f;
+		float gamma = 0.0f;
+		bool positionSolve = true;
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		switch (config.mode)
+		{
+		case .Locked:
+			target = 0.0f;
+		case .Limited:
+			if (coordinate > config.upper + slop)
+			{
+				target = config.upper;
+				upper = 0.0f;
+			}
+			else if (coordinate < config.lower - slop)
+			{
+				target = config.lower;
+				lower = 0.0f;
+			}
+			else
+				return;
+		case .Spring:
+			{
+				if (config.stiffness <= 0.0f && config.damping <= 0.0f)
+					return;
+				ComputeStiffnessRow(deltaTime, config.stiffness, config.damping, coordinate, out gamma, out bias);
+				inverseK += gamma;
+				positionSolve = false;
+			}
+		case .Motor:
+			{
+				if (config.maxMotorForce <= 0.0f)
+					return;
+				float maxImpulse = config.maxMotorForce * deltaTime;
+				lower = -maxImpulse;
+				upper = maxImpulse;
+				bias = -config.motorSpeed;
+				positionSolve = false;
+			}
+		default:
+			return;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = frame.indexA;
+		row.indexB = frame.indexB;
+		row.linearA = -axis;
+		row.linearB = axis;
+		row.angularA = -a1;
+		row.angularB = a2;
+		row.effectiveMass = 1.0f / inverseK;
+		row.bias = bias;
+		row.gamma = gamma;
+		row.lowerImpulse = lower;
+		row.upperImpulse = upper;
+		row.accumulatedImpulse = Math.Clamp(accumulated, lower, upper);
+		AddRow(row, jointIndex, role, target, positionSolve);
+		storedImpulse = row.accumulatedImpulse;
+	}
+
+	// Appends the Generic angular row for the configured angular mode.
+	private void AppendGenericAngularRow(int jointIndex, ref JointFrame frame, float theta, GenericAxis config,
+		float accumulated, float deltaTime, out float storedImpulse)
+	{
+		storedImpulse = 0.0f;
+
+		float angularMass = frame.invInertiaA + frame.invInertiaB;
+		if (angularMass <= Epsilon)
+			return;
+
+		float target = 0.0f;
+		float lower = -float.MaxValue;
+		float upper = float.MaxValue;
+		float bias = 0.0f;
+		float gamma = 0.0f;
+		bool positionSolve = true;
+		float slop = PhysicsSettings.JointAngularSlop;
+
+		switch (config.mode)
+		{
+		case .Locked:
+			target = 0.0f;
+		case .Limited:
+			if (theta > config.upper + slop)
+			{
+				target = config.upper;
+				upper = 0.0f;
+			}
+			else if (theta < config.lower - slop)
+			{
+				target = config.lower;
+				lower = 0.0f;
+			}
+			else
+				return;
+		case .Spring:
+			{
+				if (config.stiffness <= 0.0f && config.damping <= 0.0f)
+					return;
+				ComputeStiffnessRow(deltaTime, config.stiffness, config.damping, theta, out gamma, out bias);
+				angularMass += gamma;
+				positionSolve = false;
+			}
+		case .Motor:
+			{
+				if (config.maxMotorForce <= 0.0f)
+					return;
+				float maxImpulse = config.maxMotorForce * deltaTime;
+				lower = -maxImpulse;
+				upper = maxImpulse;
+				bias = -config.motorSpeed;
+				positionSolve = false;
+			}
+		default:
+			return;
+		}
+
+		ConstraintRow row = ConstraintRow.New();
+		row.indexA = frame.indexA;
+		row.indexB = frame.indexB;
+		row.angularA = frame.hasBodyB ? -1.0f : 1.0f;
+		row.angularB = frame.hasBodyB ? 1.0f : 0.0f;
+		row.effectiveMass = 1.0f / angularMass;
+		row.bias = bias;
+		row.gamma = gamma;
+		row.lowerImpulse = lower;
+		row.upperImpulse = upper;
+		row.accumulatedImpulse = Math.Clamp(accumulated, lower, upper);
+		AddRow(row, jointIndex, RoleGenericAngular, target, positionSolve);
+		storedImpulse = row.accumulatedImpulse;
+	}
+
+	// Applies every row's cached impulse once before the first velocity pass.
+	public void WarmStart(BodyStorage storage)
+	{
+		for (int i = 0; i < rows.Count; i++)
+		{
+			ConstraintRow row = rows[i];
+			if (row.accumulatedImpulse != 0.0f)
+				ApplyRowImpulse(storage, row, row.accumulatedImpulse);
+		}
+	}
+
+	public void SolveVelocityRows(BodyStorage storage, int start, int count)
+	{
+		int end = start + count;
+		if (end > rows.Count)
+			end = rows.Count;
+		for (int i = start; i < end; i++)
+			SolveVelocityRow(storage, ref rows[i]);
+	}
+
+	private static void SolveVelocityRow(BodyStorage storage, ref ConstraintRow row)
+	{
+		float cdot = 0.0f;
+		if (row.indexA >= 0)
+		{
+			cdot += Vector2D.Dot(row.linearA, storage.velocities[row.indexA])
+				+ row.angularA * storage.angularVelocities[row.indexA];
+		}
+		if (row.indexB >= 0)
+		{
+			cdot += Vector2D.Dot(row.linearB, storage.velocities[row.indexB])
+				+ row.angularB * storage.angularVelocities[row.indexB];
+		}
+		if (row.indexC >= 0)
+		{
+			cdot += Vector2D.Dot(row.linearC, storage.velocities[row.indexC])
+				+ row.angularC * storage.angularVelocities[row.indexC];
+		}
+		if (row.indexD >= 0)
+		{
+			cdot += Vector2D.Dot(row.linearD, storage.velocities[row.indexD])
+				+ row.angularD * storage.angularVelocities[row.indexD];
+		}
+
+		float delta = -row.effectiveMass * (cdot + row.bias + row.gamma * row.accumulatedImpulse);
+		float newImpulse = Math.Clamp(row.accumulatedImpulse + delta, row.lowerImpulse, row.upperImpulse);
+		float applied = newImpulse - row.accumulatedImpulse;
+		row.accumulatedImpulse = newImpulse;
+		ApplyRowImpulse(storage, row, applied);
+	}
+
+	private static void ApplyRowImpulse(BodyStorage storage, ConstraintRow row, float impulse)
+	{
+		ApplyRowBodyImpulse(storage, row.indexA, row.linearA, row.angularA, impulse);
+		ApplyRowBodyImpulse(storage, row.indexB, row.linearB, row.angularB, impulse);
+		ApplyRowBodyImpulse(storage, row.indexC, row.linearC, row.angularC, impulse);
+		ApplyRowBodyImpulse(storage, row.indexD, row.linearD, row.angularD, impulse);
+	}
+
+	// Applies one body's share of a row impulse. Zero inverse mass/inertia means
+	// the body is static and stays read-only, exactly like the contact path.
+	private static void ApplyRowBodyImpulse(BodyStorage storage, int index, Vector2D linear, float angular, float impulse)
+	{
+		if (index < 0)
+			return;
+
+		float invMass = storage.invMasses[index];
+		float invInertia = storage.invInertias[index];
+		if (invMass != 0.0f)
+			storage.velocities[index] += linear * (impulse * invMass);
+		if (invInertia != 0.0f)
+			storage.angularVelocities[index] += angular * impulse * invInertia;
+	}
+
+	// NGS position pass. Anchors are recomputed from the current transforms;
+	// rigid/rope rows remove the length error beyond JointLinearSlop while
+	// spring rows are left entirely to the velocity solve.
+	public void SolvePositionRows(BodyStorage storage, int start, int count)
+	{
+		if (joints == null)
+			return;
+
+		int end = start + count;
+		if (end > rows.Count)
+			end = rows.Count;
+
+		for (int i = start; i < end; i++)
+		{
+			JointRowInfo info = rowInfos[i];
+			if (!info.positionSolve)
+				continue;
+
+			ConstraintRow row = rows[i];
+			if (row.indexA < 0)
+				continue;
+
+			JointMeta meta = joints.metas[info.jointIndex];
+			if (meta.poolIndex < 0)
+				continue;
+
+			if (meta.type == .Revolute)
+			{
+				// One correction per joint, triggered by its first (point) row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveRevolutePosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .RotaryLimit)
+			{
+				// One angular correction per joint, triggered by its only row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveRotaryLimitPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Prismatic)
+			{
+				// One combined correction per joint, triggered by its first row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolvePrismaticPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Wheel)
+			{
+				// One correction per joint, triggered by its perpendicular row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveWheelPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Weld)
+			{
+				// One combined correction per joint, triggered by its first row.
+				// Soft welds mark every row positionSolve = false and never reach
+				// this branch.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveWeldPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Pulley)
+			{
+				// One length-relation correction per joint.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolvePulleyPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Gear)
+			{
+				// One coordinate-relation correction per joint.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveGearPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Groove)
+			{
+				// One combined correction per joint, triggered by its first row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveGroovePosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Ratchet)
+			{
+				// One angular correction per joint (its only row).
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveRatchetPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type == .Generic)
+			{
+				// One correction for the whole joint, triggered by its first row.
+				if (i != rowStarts[info.jointIndex])
+					continue;
+				SolveGenericPosition(storage, meta);
+				continue;
+			}
+
+			if (meta.type != .Distance)
+				continue;
+
+			var joint = ref joints.distanceJoints[meta.poolIndex];
+
+			int indexA;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				continue;
+
+			int indexB = -1;
+			bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+			Vector2D positionA = storage.positions[indexA];
+			float rotationA = storage.rotations[indexA];
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+			Vector2D worldB;
+			Vector2D positionB = .Zero;
+			float rotationB = 0.0f;
+			if (hasBodyB)
+			{
+				positionB = storage.positions[indexB];
+				rotationB = storage.rotations[indexB];
+				worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+			}
+			else
+				worldB = joint.worldAnchorB;
+
+			Vector2D delta = worldB - worldA;
+			float length = delta.Length;
+			if (length <= Epsilon)
+				continue;
+
+			Vector2D axis = delta / length;
+			float c = length - info.target;
+			float slop = PhysicsSettings.JointLinearSlop;
+
+			bool active;
+			if (info.mode == 0)
+				active = Math.Abs(c) > slop;
+			else if (info.mode == 1)
+				active = c > slop;
+			else if (info.mode == 2)
+				active = c < -slop;
+			else
+				active = false;
+			if (!active)
+				continue;
+
+			float corrected = c > 0.0f ? c - slop : c + slop;
+
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+			float invMassA = storage.invMasses[indexA];
+			float invInertiaA = storage.invInertias[indexA];
+			float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+			float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+			float angularA = -Vector2D.Cross(rA, axis);
+			float angularB = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+
+			float inverseK = invMassA + invMassB
+				+ invInertiaA * angularA * angularA
+				+ invInertiaB * angularB * angularB;
+			if (inverseK <= Epsilon)
+				continue;
+
+			float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+
+			if (invMassA != 0.0f)
+				storage.positions[indexA] = positionA + axis * (correction * invMassA);
+			if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = rotationA - angularA * correction * invInertiaA;
+
+			if (hasBodyB)
+			{
+				if (invMassB != 0.0f)
+					storage.positions[indexB] = positionB - axis * (correction * invMassB);
+				if (invInertiaB != 0.0f)
+					storage.rotations[indexB] = rotationB - angularB * correction * invInertiaB;
+			}
+		}
+	}
+
+	// NGS correction for a Pulley joint. Recomputes the two rope lengths from the
+	// current transforms and removes the relation error
+	// lengthA + ratio * lengthB - constant beyond the linear slop, applying the
+	// same Jacobian as the velocity row.
+	private void SolvePulleyPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.pulleyJoints.Count)
+			return;
+
+		var joint = ref joints.pulleyJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB;
+		if (!storage.TryGetIndex(meta.bodyB, out indexB) || indexA == indexB)
+			return;
+
+		Vector2D positionA = storage.positions[indexA];
+		Vector2D positionB = storage.positions[indexB];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(storage.rotations[indexA]);
+		Vector2D worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
+
+		Vector2D ropeA = worldA - joint.groundAnchorA;
+		Vector2D ropeB = worldB - joint.groundAnchorB;
+		float lengthA = ropeA.Length;
+		float lengthB = ropeB.Length;
+		if (lengthA <= Epsilon || lengthB <= Epsilon)
+			return;
+
+		Vector2D uA = ropeA / lengthA;
+		Vector2D uB = ropeB / lengthB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = worldB - positionB;
+		float ruA = Vector2D.Cross(rA, uA);
+		float ruB = Vector2D.Cross(rB, uB);
+		float ratio = joint.ratio;
+
+		float inverseK = storage.invMasses[indexA] + storage.invInertias[indexA] * ruA * ruA
+			+ ratio * ratio * (storage.invMasses[indexB] + storage.invInertias[indexB] * ruB * ruB);
+		if (inverseK <= Epsilon)
+			return;
+
+		float error = lengthA + ratio * lengthB - joint.constant;
+		float slop = PhysicsSettings.JointLinearSlop;
+		if (Math.Abs(error) <= slop)
+			return;
+
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = storage.invMasses[indexB];
+		float invInertiaB = storage.invInertias[indexB];
+
+		// uA/uB point from each ground anchor to its body, so the rope grows when
+		// the body moves along +u. A positive error (rope too long) must therefore
+		// move both bodies along -u, back toward their anchors. Applying +u here
+		// ratchets the rope longer every over-stretched tick instead of recovering.
+		if (invMassA != 0.0f)
+			storage.positions[indexA] = positionA - uA * (correction * invMassA);
+		if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = storage.rotations[indexA] - ruA * correction * invInertiaA;
+		if (invMassB != 0.0f)
+			storage.positions[indexB] = positionB - uB * (ratio * correction * invMassB);
+		if (invInertiaB != 0.0f)
+			storage.rotations[indexB] = storage.rotations[indexB] - ratio * ruB * correction * invInertiaB;
+	}
+
+	// NGS correction for a Gear joint. Coordinate drift is what a pure velocity
+	// gear constraint accumulates, so this positional pass keeps a long gear train
+	// locked without drift. The correction walks the same up-to-four-body Jacobian
+	// the assembly built.
+	private void SolveGearPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.gearJoints.Count)
+			return;
+
+		var joint = ref joints.gearJoints[meta.poolIndex];
+
+		GearTerms terms = .();
+		if (!AddGearReference(ref terms, joint.jointA, 1.0f))
+			return;
+		float error = terms.coordinate;
+		if (!AddGearReference(ref terms, joint.jointB, joint.ratio))
+			return;
+		error += joint.ratio * terms.coordinate;
+		error -= joint.constant;
+
+		bool bothRevolute = IsRevoluteReference(joint.jointA) && IsRevoluteReference(joint.jointB);
+		float slop = bothRevolute ? PhysicsSettings.JointAngularSlop : PhysicsSettings.JointLinearSlop;
+		if (Math.Abs(error) <= slop)
+			return;
+
+		float inverseK = terms.ComputeInverseMass(storage);
+		if (inverseK <= Epsilon)
+			return;
+
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+
+		for (int i = 0; i < terms.count; i++)
+		{
+			int index = terms.indices[i];
+			float invMass = storage.invMasses[index];
+			float invInertia = storage.invInertias[index];
+			if (invMass != 0.0f)
+				storage.positions[index] = storage.positions[index] - terms.linears[i] * (correction * invMass);
+			if (invInertia != 0.0f)
+				storage.rotations[index] = storage.rotations[index] - terms.angulars[i] * correction * invInertia;
+		}
+	}
+
+	// NGS position correction for a Groove joint: remove the perpendicular
+	// separation, then clamp the along-groove offset back into [0, grooveLength].
+	// It uses the same jacobians as the velocity rows so the anchor converges on
+	// the segment at the usual NGS rate.
+	private void SolveGroovePosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.grooveJoints.Count)
+			return;
+
+		var joint = ref joints.grooveJoints[meta.poolIndex];
+
+		JointFrame frame;
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+			return;
+
+		Vector2D grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
+		Vector2D grooveDelta = grooveEnd - frame.worldA;
+		float grooveLength = grooveDelta.Length;
+		if (grooveLength <= Epsilon)
+			return;
+
+		Vector2D axis = grooveDelta / grooveLength;
+		Vector2D perp = .(axis.y, -axis.x);
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		// --- Perpendicular separation ---
+		float perpError = Vector2D.Dot(perp, frame.d);
+		if (Math.Abs(perpError) > slop)
+		{
+			float s1 = Vector2D.Cross(frame.d + frame.rA, perp);
+			float s2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, perp) : 0.0f;
+			float inverseK = frame.invMassA + frame.invMassB
+				+ frame.invInertiaA * s1 * s1 + frame.invInertiaB * s2 * s2;
+			if (inverseK > Epsilon)
+			{
+				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
+				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float correction = limited / inverseK;
+
+				if (frame.invMassA != 0.0f)
+					storage.positions[frame.indexA] = frame.positionA + perp * (correction * frame.invMassA);
+				if (frame.invInertiaA != 0.0f)
+					storage.rotations[frame.indexA] = frame.rotationA + s1 * correction * frame.invInertiaA;
+				if (frame.hasBodyB)
+				{
+					if (frame.invMassB != 0.0f)
+						storage.positions[frame.indexB] = frame.positionB - perp * (correction * frame.invMassB);
+					if (frame.invInertiaB != 0.0f)
+						storage.rotations[frame.indexB] = frame.rotationB - s2 * correction * frame.invInertiaB;
+				}
+			}
+		}
+
+		// --- Axial range ---
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+			return;
+
+		grooveEnd = frame.positionA + joint.localGrooveB.Rotate(frame.rotationA);
+		grooveDelta = grooveEnd - frame.worldA;
+		grooveLength = grooveDelta.Length;
+		if (grooveLength <= Epsilon)
+			return;
+
+		axis = grooveDelta / grooveLength;
+		float offset = Vector2D.Dot(axis, frame.d);
+
+		float target;
+		if (offset > grooveLength + slop)
+			target = grooveLength;
+		else if (offset < -slop)
+			target = 0.0f;
+		else
+			return;
+
+		float error = offset - target;
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
+		float axialInverseK = frame.invMassA + frame.invMassB
+			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
+		if (axialInverseK <= Epsilon)
+			return;
+
+		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float axialCorrection = limited / axialInverseK;
+
+		if (frame.invMassA != 0.0f)
+			storage.positions[frame.indexA] = frame.positionA + axis * (axialCorrection * frame.invMassA);
+		if (frame.invInertiaA != 0.0f)
+			storage.rotations[frame.indexA] = frame.rotationA + a1 * axialCorrection * frame.invInertiaA;
+		if (frame.hasBodyB)
+		{
+			if (frame.invMassB != 0.0f)
+				storage.positions[frame.indexB] = frame.positionB - axis * (axialCorrection * frame.invMassB);
+			if (frame.invInertiaB != 0.0f)
+				storage.rotations[frame.indexB] = frame.rotationB - a2 * axialCorrection * frame.invInertiaB;
+		}
+	}
+
+	// NGS correction for a Ratchet joint: a relative angle that dropped below the
+	// latched tooth is pushed back up to the tooth. Forward error is never
+	// corrected, so the one-way property survives position correction.
+	private void SolveRatchetPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.ratchetJoints.Count)
+			return;
+
+		var joint = ref joints.ratchetJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float rotationA = storage.rotations[indexA];
+		float rotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float theta = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+
+		float slop = PhysicsSettings.JointAngularSlop;
+		if (theta >= joint.toothAngle - slop)
+			return;
+
+		float corrected = joint.toothAngle - theta - slop;
+		if (corrected <= 0.0f)
+			return;
+
+		float limited = Math.Min(corrected * JointPositionRecovery, MaxJointPositionCorrection);
+		float angularMass = storage.invInertias[indexA] + (hasBodyB ? storage.invInertias[indexB] : 0.0f);
+		if (angularMass <= Epsilon)
+			return;
+
+		float lambda = limited / angularMass;
+		if (storage.invInertias[indexA] != 0.0f)
+			storage.rotations[indexA] = rotationA - lambda * storage.invInertias[indexA];
+		if (hasBodyB && storage.invInertias[indexB] != 0.0f)
+			storage.rotations[indexB] = rotationB + lambda * storage.invInertias[indexB];
+	}
+
+	// NGS correction for a Generic joint. Each locked or limited degree of freedom
+	// is corrected with the same jacobian its velocity row used; free, spring and
+	// motor degrees of freedom are left to the velocity solve.
+	private void SolveGenericPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.genericJoints.Count)
+			return;
+
+		var joint = ref joints.genericJoints[meta.poolIndex];
+
+		JointFrame frame;
+		if (BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+		{
+			Vector2D axisX = Vector2D(1.0f, 0.0f).Rotate(frame.rotationA);
+			Vector2D axisY = Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
+			float slop = PhysicsSettings.JointLinearSlop;
+
+			float errorX;
+			float errorY;
+			bool activeX = GenericLinearPositionError(joint.linearX, Vector2D.Dot(axisX, frame.d), slop, out errorX);
+			bool activeY = GenericLinearPositionError(joint.linearY, Vector2D.Dot(axisY, frame.d), slop, out errorY);
+
+			if (activeX && activeY)
+			{
+				// Both linear degrees of freedom are constrained this iteration:
+				// solve the coupled 2x2 point system in body A's local axis frame,
+				// exactly like the revolute position pass. The sequential 1D form
+				// leaves a visible residual on a fast-swinging hinge.
+				float rAx = Vector2D.Dot(frame.rA, axisX);
+				float rAy = Vector2D.Dot(frame.rA, axisY);
+				float rBx = Vector2D.Dot(frame.rB, axisX);
+				float rBy = Vector2D.Dot(frame.rB, axisY);
+
+				float k11 = frame.invMassA + frame.invMassB + frame.invInertiaA * rAy * rAy + frame.invInertiaB * rBy * rBy;
+				float k22 = frame.invMassA + frame.invMassB + frame.invInertiaA * rAx * rAx + frame.invInertiaB * rBx * rBx;
+				float k12 = -frame.invInertiaA * rAx * rAy - frame.invInertiaB * rBx * rBy;
+				float det = k11 * k22 - k12 * k12;
+
+				if (Math.Abs(det) > Epsilon)
+				{
+					Vector2D desired = .(errorX * JointPositionRecovery, errorY * JointPositionRecovery);
+					float desiredLength = desired.Length;
+					if (desiredLength > MaxJointPositionCorrection)
+						desired *= MaxJointPositionCorrection / desiredLength;
+
+					float impulseX = -(k22 * desired.x - k12 * desired.y) / det;
+					float impulseY = -(-k12 * desired.x + k11 * desired.y) / det;
+					Vector2D impulse = .(impulseX, impulseY);
+					Vector2D impulseWorld = axisX * impulseX + axisY * impulseY;
+
+					if (frame.invMassA != 0.0f)
+						storage.positions[frame.indexA] = frame.positionA - impulseWorld * frame.invMassA;
+					if (frame.invInertiaA != 0.0f)
+						storage.rotations[frame.indexA] = frame.rotationA - Vector2D.Cross(frame.rA, impulse) * frame.invInertiaA;
+					if (frame.hasBodyB)
+					{
+						if (frame.invMassB != 0.0f)
+							storage.positions[frame.indexB] = frame.positionB + impulseWorld * frame.invMassB;
+						if (frame.invInertiaB != 0.0f)
+							storage.rotations[frame.indexB] = frame.rotationB + Vector2D.Cross(frame.rB, impulse) * frame.invInertiaB;
+					}
+				}
+			}
+			else if (activeX)
+				SolveGenericLinearPosition(storage, meta, 0);
+			else if (activeY)
+				SolveGenericLinearPosition(storage, meta, 1);
+		}
+
+		SolveGenericAngularPosition(storage, meta);
+	}
+
+	// Reports whether a linear degree of freedom needs a position correction this
+	// iteration and returns the slop-reduced signed error toward its target.
+	private static bool GenericLinearPositionError(GenericAxis config, float coordinate, float slop, out float error)
+	{
+		error = 0.0f;
+		if (config.mode == .Locked)
+			error = coordinate;
+		else if (config.mode == .Limited)
+		{
+			if (coordinate > config.upper + slop)
+				error = coordinate - config.upper;
+			else if (coordinate < config.lower - slop)
+				error = coordinate - config.lower;
+			else
+				return false;
+		}
+		else
+			return false;
+
+		if (Math.Abs(error) <= slop)
+		{
+			error = 0.0f;
+			return false;
+		}
+		error = error > 0.0f ? error - slop : error + slop;
+		return true;
+	}
+
+	// One Generic linear degree of freedom: 0 = body A local X, 1 = local Y.
+	private void SolveGenericLinearPosition(BodyStorage storage, JointMeta meta, int axisIndex)
+	{
+		var joint = ref joints.genericJoints[meta.poolIndex];
+
+		GenericAxis config;
+		if (axisIndex == 0)
+			config = joint.linearX;
+		else
+			config = joint.linearY;
+
+		if (config.mode != .Locked && config.mode != .Limited)
+			return;
+
+		JointFrame frame;
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
+			return;
+
+		Vector2D axis = axisIndex == 0
+			? Vector2D(1.0f, 0.0f).Rotate(frame.rotationA)
+			: Vector2D(0.0f, 1.0f).Rotate(frame.rotationA);
+
+		float slop = PhysicsSettings.JointLinearSlop;
+		float coordinate = Vector2D.Dot(axis, frame.d);
+		float target;
+
+		if (config.mode == .Locked)
+			target = 0.0f;
+		else if (coordinate > config.upper + slop)
+			target = config.upper;
+		else if (coordinate < config.lower - slop)
+			target = config.lower;
+		else
+			return;
+
+		float error = coordinate - target;
+		if (Math.Abs(error) <= slop)
+			return;
+
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float a1 = Vector2D.Cross(frame.d + frame.rA, axis);
+		float a2 = frame.hasBodyB ? Vector2D.Cross(frame.rB, axis) : 0.0f;
+		float inverseK = frame.invMassA + frame.invMassB
+			+ frame.invInertiaA * a1 * a1 + frame.invInertiaB * a2 * a2;
+		if (inverseK <= Epsilon)
+			return;
+
+		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float correction = limited / inverseK;
+
+		if (frame.invMassA != 0.0f)
+			storage.positions[frame.indexA] = frame.positionA + axis * (correction * frame.invMassA);
+		if (frame.invInertiaA != 0.0f)
+			storage.rotations[frame.indexA] = frame.rotationA + a1 * correction * frame.invInertiaA;
+		if (frame.hasBodyB)
+		{
+			if (frame.invMassB != 0.0f)
+				storage.positions[frame.indexB] = frame.positionB - axis * (correction * frame.invMassB);
+			if (frame.invInertiaB != 0.0f)
+				storage.rotations[frame.indexB] = frame.rotationB - a2 * correction * frame.invInertiaB;
+		}
+	}
+
+	private void SolveGenericAngularPosition(BodyStorage storage, JointMeta meta)
+	{
+		var joint = ref joints.genericJoints[meta.poolIndex];
+		GenericAxis config = joint.angular;
+		if (config.mode != .Locked && config.mode != .Limited)
+			return;
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float rotationA = storage.rotations[indexA];
+		float rotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float theta = hasBodyB
+			? rotationB - rotationA - joint.referenceAngle
+			: rotationA - joint.referenceAngle;
+
+		float slop = PhysicsSettings.JointAngularSlop;
+		float target;
+		if (config.mode == .Locked)
+			target = 0.0f;
+		else if (theta > config.upper + slop)
+			target = config.upper;
+		else if (theta < config.lower - slop)
+			target = config.lower;
+		else
+			return;
+
+		float error = theta - target;
+		if (Math.Abs(error) <= slop)
+			return;
+
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float positionDelta = -corrected * JointPositionRecovery;
+		positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+
+		if (hasBodyB)
+		{
+			float angularMass = storage.invInertias[indexA] + storage.invInertias[indexB];
+			if (angularMass <= Epsilon)
+				return;
+			float lambda = positionDelta / angularMass;
+			if (storage.invInertias[indexA] != 0.0f)
+				storage.rotations[indexA] = rotationA - lambda * storage.invInertias[indexA];
+			if (storage.invInertias[indexB] != 0.0f)
+				storage.rotations[indexB] = rotationB + lambda * storage.invInertias[indexB];
+		}
+		else if (storage.invInertias[indexA] != 0.0f)
+			storage.rotations[indexA] = rotationA + positionDelta;
+	}
+
+	// NGS position correction for a Prismatic joint: remove the perpendicular
+	// separation, restore the relative angle to referenceAngle, then clamp the
+	// translation to the limit range. All three use the same row jacobians as the
+	// velocity pass so the correction converges at the usual NGS rate.
+	private void SolvePrismaticPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.prismaticJoints.Count)
+			return;
+
+		var joint = ref joints.prismaticJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		// --- Perpendicular separation ---
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float perpError = Vector2D.Dot(perp, d);
+		if (Math.Abs(perpError) > slop)
+		{
+			float s1 = Vector2D.Cross(d + rA, perp);
+			float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
+			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+			if (inverseK > Epsilon)
+			{
+				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
+				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float correction = limited / inverseK;
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA + perp * (correction * invMassA);
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB - perp * (correction * invMassB);
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+				}
+			}
+		}
+
+		// --- Relative angle equality ---
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float angle = hasBodyB
+			? currentRotationB - currentRotationA - joint.referenceAngle
+			: currentRotationA - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle > angularSlop)
+			positionDelta = -(angle - angularSlop) * JointPositionRecovery;
+		else if (angle < -angularSlop)
+			positionDelta = -(angle + angularSlop) * JointPositionRecovery;
+		else
+			positionDelta = 0.0f;
+
+		if (positionDelta != 0.0f)
+		{
+			positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+			if (hasBodyB)
+			{
+				float angularMass = invInertiaA + invInertiaB;
+				if (angularMass > Epsilon)
+				{
+					float lambda = positionDelta / angularMass;
+					if (invInertiaA != 0.0f)
+						storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+				}
+			}
+			else if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = currentRotationA + positionDelta;
+		}
+
+		// --- Translation limits ---
+		if (!meta.flags.HasFlag(.EnableLimit))
+			return;
+
+		positionA = storage.positions[indexA];
+		rotationA = storage.rotations[indexA];
+		worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		rA = worldA - positionA;
+		rB = hasBodyB ? worldB - positionB : .Zero;
+		d = worldB - worldA;
+		axis = joint.localAxisA.Rotate(rotationA);
+
+		float translation = Vector2D.Dot(axis, d);
+		float target;
+		if (translation > joint.upperTranslation + slop)
+			target = joint.upperTranslation;
+		else if (translation < joint.lowerTranslation - slop)
+			target = joint.lowerTranslation;
+		else
+			return;
+
+		float error = translation - target;
+		float corrected = error > 0.0f ? error - slop : error + slop;
+		float a1 = Vector2D.Cross(d + rA, axis);
+		float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+		float axialInverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+		if (axialInverseK <= Epsilon)
+			return;
+
+		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float axialCorrection = limited / axialInverseK;
+
+		if (invMassA != 0.0f)
+			storage.positions[indexA] = positionA + axis * (axialCorrection * invMassA);
+		if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = rotationA + a1 * axialCorrection * invInertiaA;
+		if (hasBodyB)
+		{
+			if (invMassB != 0.0f)
+				storage.positions[indexB] = positionB - axis * (axialCorrection * invMassB);
+			if (invInertiaB != 0.0f)
+				storage.rotations[indexB] = rotationB - a2 * axialCorrection * invInertiaB;
+		}
+	}
+
+	// NGS position correction for a Wheel joint: the soft suspension is
+	// velocity-only, so only the perpendicular lock is corrected; a rigid
+	// suspension (frequency 0) also removes the axial separation.
+	private void SolveWheelPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.wheelJoints.Count)
+			return;
+
+		var joint = ref joints.wheelJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		Vector2D rA = worldA - positionA;
+		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D d = worldB - worldA;
+		Vector2D axis = joint.localAxisA.Rotate(rotationA);
+		Vector2D perp = .(axis.y, -axis.x);
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		float slop = PhysicsSettings.JointLinearSlop;
+		float perpError = Vector2D.Dot(perp, d);
+		if (Math.Abs(perpError) > slop)
+		{
+			float s1 = Vector2D.Cross(d + rA, perp);
+			float s2 = hasBodyB ? Vector2D.Cross(rB, perp) : 0.0f;
+			float inverseK = invMassA + invMassB + invInertiaA * s1 * s1 + invInertiaB * s2 * s2;
+			if (inverseK > Epsilon)
+			{
+				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
+				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float correction = limited / inverseK;
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA + perp * (correction * invMassA);
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB - perp * (correction * invMassB);
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+				}
+			}
+		}
+
+		// A rigid suspension (frequency 0) also closes the axial separation.
+		if (joint.frequency <= 0.0f)
+		{
+			positionA = storage.positions[indexA];
+			rotationA = storage.rotations[indexA];
+			worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+			if (hasBodyB)
+			{
+				positionB = storage.positions[indexB];
+				rotationB = storage.rotations[indexB];
+				worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+			}
+			else
+				worldB = joint.worldAnchorB;
+
+			rA = worldA - positionA;
+			rB = hasBodyB ? worldB - positionB : .Zero;
+			d = worldB - worldA;
+			axis = joint.localAxisA.Rotate(rotationA);
+
+			float axialError = Vector2D.Dot(axis, d);
+			if (Math.Abs(axialError) > slop)
+			{
+				float a1 = Vector2D.Cross(d + rA, axis);
+				float a2 = hasBodyB ? Vector2D.Cross(rB, axis) : 0.0f;
+				float inverseK = invMassA + invMassB + invInertiaA * a1 * a1 + invInertiaB * a2 * a2;
+				if (inverseK > Epsilon)
+				{
+					float corrected = axialError > 0.0f ? axialError - slop : axialError + slop;
+					float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+					float correction = limited / inverseK;
+
+					if (invMassA != 0.0f)
+						storage.positions[indexA] = positionA + axis * (correction * invMassA);
+					if (invInertiaA != 0.0f)
+						storage.rotations[indexA] = rotationA + a1 * correction * invInertiaA;
+					if (hasBodyB)
+					{
+						if (invMassB != 0.0f)
+							storage.positions[indexB] = positionB - axis * (correction * invMassB);
+						if (invInertiaB != 0.0f)
+							storage.rotations[indexB] = rotationB - a2 * correction * invInertiaB;
+					}
+				}
+			}
+		}
+	}
+
+	// NGS position correction for a rigid Weld joint: one 2x2 point correction
+	// that makes the anchors coincident, followed by an angular-equality
+	// correction that restores referenceAngle. Soft welds never reach this pass.
+	private void SolveWeldPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.weldJoints.Count)
+			return;
+
+		var joint = ref joints.weldJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		Vector2D error = worldB - worldA;
+		float length = error.Length;
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		if (length > slop)
+		{
+			float corrected = length - slop;
+			if (corrected > MaxJointPositionCorrection)
+				corrected = MaxJointPositionCorrection;
+			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			float k12 = -invInertiaA * rA.x * rA.y - invInertiaB * rB.x * rB.y;
+			float det = k11 * k22 - k12 * k12;
+
+			if (Math.Abs(det) > Epsilon)
+			{
+				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
+				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
+				Vector2D impulse = .(impulseX, impulseY);
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA - impulse * invMassA;
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
+
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB + impulse * invMassB;
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
+				}
+			}
+		}
+
+		// Angular equality at referenceAngle.
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float angle = hasBodyB
+			? currentRotationB - currentRotationA - joint.referenceAngle
+			: currentRotationA - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle > angularSlop)
+			positionDelta = -((angle - angularSlop) * JointPositionRecovery);
+		else if (angle < -angularSlop)
+			positionDelta = -((angle + angularSlop) * JointPositionRecovery);
+		else
+			return;
+
+		if (positionDelta > MaxJointPositionCorrection)
+			positionDelta = MaxJointPositionCorrection;
+		else if (positionDelta < -MaxJointPositionCorrection)
+			positionDelta = -MaxJointPositionCorrection;
+
+		if (hasBodyB)
+		{
+			float angularMass = invInertiaA + invInertiaB;
+			if (angularMass <= Epsilon)
+				return;
+			float lambda = positionDelta / angularMass;
+			if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+			if (invInertiaB != 0.0f)
+				storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+		}
+		else if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = currentRotationA + positionDelta;
+	}
+
+	// NGS position correction for a Revolute joint: one 2x2 point correction that
+	// makes the anchors coincident, followed by a hard angle-limit correction.
+	// Soft limits are velocity-only and therefore skip this pass.
+	private void SolveRevolutePosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.revoluteJoints.Count)
+			return;
+
+		var joint = ref joints.revoluteJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		Vector2D positionA = storage.positions[indexA];
+		float rotationA = storage.rotations[indexA];
+		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+		Vector2D positionB = .Zero;
+		float rotationB = 0.0f;
+		Vector2D worldB;
+		if (hasBodyB)
+		{
+			positionB = storage.positions[indexB];
+			rotationB = storage.rotations[indexB];
+			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
+		}
+		else
+			worldB = joint.worldAnchorB;
+
+		float invMassA = storage.invMasses[indexA];
+		float invInertiaA = storage.invInertias[indexA];
+		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
+		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+
+		Vector2D error = worldB - worldA;
+		float length = error.Length;
+		float slop = PhysicsSettings.JointLinearSlop;
+
+		if (length > slop)
+		{
+			float corrected = length - slop;
+			if (corrected > MaxJointPositionCorrection)
+				corrected = MaxJointPositionCorrection;
+			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+
+			Vector2D rA = worldA - positionA;
+			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+
+			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
+			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
+			float k12 = -invInertiaA * rA.x * rA.y - invInertiaB * rB.x * rB.y;
+			float det = k11 * k22 - k12 * k12;
+
+			if (Math.Abs(det) > Epsilon)
+			{
+				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
+				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
+				Vector2D impulse = .(impulseX, impulseY);
+
+				if (invMassA != 0.0f)
+					storage.positions[indexA] = positionA - impulse * invMassA;
+				if (invInertiaA != 0.0f)
+					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
+
+				if (hasBodyB)
+				{
+					if (invMassB != 0.0f)
+						storage.positions[indexB] = positionB + impulse * invMassB;
+					if (invInertiaB != 0.0f)
+						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
+				}
+			}
+		}
+
+		if (!meta.flags.HasFlag(.EnableLimit) || joint.frequency > 0.0f)
+			return;
+
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float angle = hasBodyB
+			? currentRotationB - currentRotationA - joint.referenceAngle
+			: currentRotationA - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle < joint.lowerAngle - angularSlop)
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+		else if (angle > joint.upperAngle + angularSlop)
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+		else
+			return;
+
+		if (positionDelta > MaxJointPositionCorrection)
+			positionDelta = MaxJointPositionCorrection;
+		else if (positionDelta < -MaxJointPositionCorrection)
+			positionDelta = -MaxJointPositionCorrection;
+
+		if (hasBodyB)
+		{
+			float angularMass = invInertiaA + invInertiaB;
+			if (angularMass <= Epsilon)
+				return;
+			float lambda = positionDelta / angularMass;
+			if (invInertiaA != 0.0f)
+				storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+			if (invInertiaB != 0.0f)
+				storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+		}
+		else if (invInertiaA != 0.0f)
+			storage.rotations[indexA] = currentRotationA + positionDelta;
+	}
+
+	// NGS position correction for a RotaryLimit: remove the angle error beyond
+	// JointAngularSlop and distribute it by inverse inertia. World-anchored
+	// joints rotate body A directly.
+	private void SolveRotaryLimitPosition(BodyStorage storage, JointMeta meta)
+	{
+		if (meta.poolIndex < 0 || meta.poolIndex >= joints.auxJoints.Count)
+			return;
+		if (!meta.flags.HasFlag(.EnableLimit))
+			return;
+
+		var joint = ref joints.auxJoints[meta.poolIndex];
+
+		int indexA;
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return;
+
+		int indexB = -1;
+		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
+
+		float currentRotationA = storage.rotations[indexA];
+		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
+		float relativeAngle = hasBodyB ? currentRotationB - currentRotationA : currentRotationA;
+		float angle = relativeAngle - joint.referenceAngle;
+
+		float angularSlop = PhysicsSettings.JointAngularSlop;
+		float positionDelta = 0.0f;
+		if (angle < joint.lowerAngle - angularSlop)
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+		else if (angle > joint.upperAngle + angularSlop)
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+		else
+			return;
+
+		if (positionDelta > MaxJointPositionCorrection)
+			positionDelta = MaxJointPositionCorrection;
+		else if (positionDelta < -MaxJointPositionCorrection)
+			positionDelta = -MaxJointPositionCorrection;
+
+		if (hasBodyB)
+		{
+			float angularMass = storage.invInertias[indexA] + storage.invInertias[indexB];
+			if (angularMass <= Epsilon)
+				return;
+			float lambda = positionDelta / angularMass;
+			if (storage.invInertias[indexA] != 0.0f)
+				storage.rotations[indexA] = currentRotationA - lambda * storage.invInertias[indexA];
+			if (storage.invInertias[indexB] != 0.0f)
+				storage.rotations[indexB] = currentRotationB + lambda * storage.invInertias[indexB];
+		}
+		else if (storage.invInertias[indexA] != 0.0f)
+			storage.rotations[indexA] = currentRotationA + positionDelta;
+	}
+
+	// Writes accumulated impulses back into the typed pools, evaluates reaction
+	// force/torque and collects break events. Runs serially after the velocity
+	// solve and is part of the deterministic publish phase.
+	public void Publish(BodyStorage storage, JointStorage joints, float deltaTime, JointEventBuffer events)
+	{
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			JointMeta meta = joints.metas[jointIndex];
+			if (!meta.active)
+				continue;
+
+			bool hasRow = jointIndex < rowCounts.Count && rowCounts[jointIndex] > 0
+				&& jointIndex < rowStarts.Count && rowStarts[jointIndex] >= 0;
+			float impulse = hasRow ? rows[rowStarts[jointIndex]].accumulatedImpulse : 0.0f;
+
+			float force = (hasRow && deltaTime > 0.0f) ? Math.Abs(impulse) / deltaTime : 0.0f;
+			float torque = 0.0f;
+
+			if (meta.type == .Distance && meta.poolIndex >= 0 && meta.poolIndex < joints.distanceJoints.Count)
+			{
+				var joint = ref joints.distanceJoints[meta.poolIndex];
+				joint.impulse = impulse;
+				joint.reactionImpulse = impulse;
+			}
+			else if (meta.type == .Revolute && meta.poolIndex >= 0 && meta.poolIndex < joints.revoluteJoints.Count)
+			{
+				var joint = ref joints.revoluteJoints[meta.poolIndex];
+				Vector2D pointImpulse = .Zero;
+				float lowerImpulse = 0.0f;
+				float upperImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						uint8 role = rowInfos[r].mode;
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (role)
+						{
+						case RolePointX:
+							pointImpulse.x = accumulated;
+						case RolePointY:
+							pointImpulse.y = accumulated;
+						case RoleLimitLower:
+							lowerImpulse = accumulated;
+						case RoleLimitUpper:
+							upperImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.pointImpulse = pointImpulse;
+				joint.lowerImpulse = lowerImpulse;
+				joint.upperImpulse = upperImpulse;
+				joint.motorImpulse = motorImpulse;
+				joint.reactionImpulse = pointImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(lowerImpulse) + Math.Abs(upperImpulse) + Math.Abs(motorImpulse);
+
+				if (deltaTime > 0.0f)
+				{
+					force = joint.reactionImpulse / deltaTime;
+					torque = joint.reactionTorqueImpulse / deltaTime;
+				}
+				else
+				{
+					force = 0.0f;
+					torque = 0.0f;
+				}
+			}
+			else if (meta.type == .Prismatic && meta.poolIndex >= 0 && meta.poolIndex < joints.prismaticJoints.Count)
+			{
+				var joint = ref joints.prismaticJoints[meta.poolIndex];
+				float perpImpulse = 0.0f;
+				float angularImpulse = 0.0f;
+				float lowerImpulse = 0.0f;
+				float upperImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePrismaticPerp:
+							perpImpulse = accumulated;
+						case RolePrismaticAngular:
+							angularImpulse = accumulated;
+						case RoleLimitLower:
+							lowerImpulse = accumulated;
+						case RoleLimitUpper:
+							upperImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.perpImpulse = perpImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.lowerImpulse = lowerImpulse;
+				joint.upperImpulse = upperImpulse;
+				joint.motorImpulse = motorImpulse;
+
+				float axialImpulse = Math.Abs(lowerImpulse) + Math.Abs(upperImpulse) + Math.Abs(motorImpulse);
+				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + axialImpulse * axialImpulse);
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Wheel && meta.poolIndex >= 0 && meta.poolIndex < joints.wheelJoints.Count)
+			{
+				var joint = ref joints.wheelJoints[meta.poolIndex];
+				float perpImpulse = 0.0f;
+				float springImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RoleWheelPerp:
+							perpImpulse = accumulated;
+						case RoleSpring:
+							springImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.perpImpulse = perpImpulse;
+				joint.springImpulse = springImpulse;
+				joint.motorImpulse = motorImpulse;
+				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + springImpulse * springImpulse);
+				joint.reactionTorqueImpulse = Math.Abs(motorImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Weld && meta.poolIndex >= 0 && meta.poolIndex < joints.weldJoints.Count)
+			{
+				var joint = ref joints.weldJoints[meta.poolIndex];
+				Vector2D pointImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							pointImpulse.x = accumulated;
+						case RolePointY:
+							pointImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.pointImpulse = pointImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = pointImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Friction && meta.poolIndex >= 0 && meta.poolIndex < joints.frictionJoints.Count)
+			{
+				var joint = ref joints.frictionJoints[meta.poolIndex];
+				Vector2D linearImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							linearImpulse.x = accumulated;
+						case RolePointY:
+							linearImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.linearImpulse = linearImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = linearImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Motor && meta.poolIndex >= 0 && meta.poolIndex < joints.motorJoints.Count)
+			{
+				var joint = ref joints.motorJoints[meta.poolIndex];
+				Vector2D linearImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RolePointX:
+							linearImpulse.x = accumulated;
+						case RolePointY:
+							linearImpulse.y = accumulated;
+						case RoleAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.linearImpulse = linearImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = linearImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Pulley && meta.poolIndex >= 0 && meta.poolIndex < joints.pulleyJoints.Count)
+			{
+				var joint = ref joints.pulleyJoints[meta.poolIndex];
+				joint.impulse = impulse;
+				joint.reactionImpulse = Math.Abs(impulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = 0.0f;
+			}
+			else if (meta.type == .Gear && meta.poolIndex >= 0 && meta.poolIndex < joints.gearJoints.Count)
+			{
+				var joint = ref joints.gearJoints[meta.poolIndex];
+				joint.impulse = impulse;
+				joint.reactionImpulse = Math.Abs(impulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = 0.0f;
+			}
+			else if (meta.type == .Groove && meta.poolIndex >= 0 && meta.poolIndex < joints.grooveJoints.Count)
+			{
+				var joint = ref joints.grooveJoints[meta.poolIndex];
+				float perpImpulse = 0.0f;
+				float axialImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RoleGroovePerp:
+							perpImpulse = accumulated;
+						case RoleGrooveAxial:
+							axialImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.perpImpulse = perpImpulse;
+				joint.axialImpulse = axialImpulse;
+				joint.reactionImpulse = Math.Sqrt(perpImpulse * perpImpulse + axialImpulse * axialImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = 0.0f;
+			}
+			else if (meta.type == .Ratchet && meta.poolIndex >= 0 && meta.poolIndex < joints.ratchetJoints.Count)
+			{
+				var joint = ref joints.ratchetJoints[meta.poolIndex];
+				joint.impulse = hasRow ? impulse : 0.0f;
+				joint.reactionTorqueImpulse = Math.Abs(joint.impulse);
+				force = 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Generic && meta.poolIndex >= 0 && meta.poolIndex < joints.genericJoints.Count)
+			{
+				var joint = ref joints.genericJoints[meta.poolIndex];
+				Vector2D linearImpulse = .Zero;
+				float angularImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RoleGenericX:
+							linearImpulse.x = accumulated;
+						case RoleGenericY:
+							linearImpulse.y = accumulated;
+						case RoleGenericAngular:
+							angularImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				joint.linearImpulse = linearImpulse;
+				joint.angularImpulse = angularImpulse;
+				joint.reactionImpulse = linearImpulse.Length;
+				joint.reactionTorqueImpulse = Math.Abs(angularImpulse);
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+			else if (meta.type == .Mouse && meta.poolIndex >= 0 && meta.poolIndex < joints.mouseJoints.Count)
+			{
+				var joint = ref joints.mouseJoints[meta.poolIndex];
+				Vector2D pointImpulse = .Zero;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						if (rowInfos[r].mode == MouseRowX)
+							pointImpulse.x = rows[r].accumulatedImpulse;
+						else
+							pointImpulse.y = rows[r].accumulatedImpulse;
+					}
+				}
+
+				joint.pointImpulse = pointImpulse;
+				joint.reactionImpulse = pointImpulse.Length;
+				force = deltaTime > 0.0f ? joint.reactionImpulse / deltaTime : 0.0f;
+				torque = 0.0f;
+			}
+			else if ((meta.type == .DampedRotarySpring || meta.type == .RotaryLimit || meta.type == .SimpleMotor)
+				&& meta.poolIndex >= 0 && meta.poolIndex < joints.auxJoints.Count)
+			{
+				var joint = ref joints.auxJoints[meta.poolIndex];
+				float springImpulse = 0.0f;
+				float lowerImpulse = 0.0f;
+				float upperImpulse = 0.0f;
+				float motorImpulse = 0.0f;
+
+				if (hasRow)
+				{
+					int rowStart = rowStarts[jointIndex];
+					int rowEnd = rowStart + rowCounts[jointIndex];
+					if (rowEnd > rows.Count)
+						rowEnd = rows.Count;
+					for (int r = rowStart; r < rowEnd; r++)
+					{
+						float accumulated = rows[r].accumulatedImpulse;
+						switch (rowInfos[r].mode)
+						{
+						case RoleSpring:
+							springImpulse = accumulated;
+						case RoleLimitLower:
+							lowerImpulse = accumulated;
+						case RoleLimitUpper:
+							upperImpulse = accumulated;
+						case RoleMotor:
+							motorImpulse = accumulated;
+						default:
+							break;
+						}
+					}
+				}
+
+				switch (meta.type)
+				{
+				case .DampedRotarySpring:
+					joint.springImpulse = springImpulse;
+					joint.reactionTorqueImpulse = Math.Abs(springImpulse);
+				case .RotaryLimit:
+					joint.lowerImpulse = lowerImpulse;
+					joint.upperImpulse = upperImpulse;
+					joint.reactionTorqueImpulse = Math.Abs(lowerImpulse) + Math.Abs(upperImpulse);
+				case .SimpleMotor:
+					joint.motorImpulse = motorImpulse;
+					joint.reactionTorqueImpulse = Math.Abs(motorImpulse);
+				default:
+					break;
+				}
+
+				// Angular-only joints have no linear reaction.
+				force = 0.0f;
+				torque = deltaTime > 0.0f ? joint.reactionTorqueImpulse / deltaTime : 0.0f;
+			}
+
+			meta.reactionForce = force;
+			meta.reactionTorque = torque;
+
+			if (meta.flags.HasFlag(.Breakable) && (force > meta.breakForce || torque > meta.breakTorque))
+				events.Add(.((uint32)jointIndex, meta.generation), force, torque);
+
+			joints.metas[jointIndex] = meta;
+		}
+	}
+
+	public int GetBufferCapacity()
+	{
+		return rows.Capacity + rowInfos.Capacity + rowStarts.Capacity
+			+ rowCounts.Capacity + assemblyOrder.Capacity;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointStorage.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Metadata shared by every joint type. Typed tuning data lives in the matching
+// per-type pool (poolIndex), exactly like ShapeStorage. The two intrusive links
+// place the joint in its bodyA and bodyB lists; BodyStorage.firstJointIndices
+// stores the heads, so a joint between two bodies is reachable from either one.
+public struct JointMeta
+{
+	public JointType type;
+	public BodyId bodyA;
+	public BodyId bodyB;              // Invalid = anchored to the world point
+	public int poolIndex;
+	public int nextJointIndexA;
+	public int nextJointIndexB;
+	public uint32 generation;
+	public bool active;
+	public JointFlags flags;
+	public float breakForce;          // float.MaxValue = unbreakable
+	public float breakTorque;
+	public float reactionForce;       // |accumulated impulse| / dt, last tick
+	public float reactionTorque;
+}
+
+// Deterministic joint storage: a shared JointMeta slot array plus one typed pool
+// per joint type. Slots are reused through a LIFO free list; generations make
+// stale JointIds harmless. All per-body relationships are maintained here so the
+// broadphase (collideConnected), the wake pass and the sleep islands can walk
+// them without touching the typed pools.
+public class JointStorage
+{
+	// (1e-5 m)^2: a shorter groove has no usable axis.
+	const float MinGrooveLengthSquared = 0.0000001f;
+
+	public BodyStorage bodies;
+
+	public List<JointMeta> metas = new .() ~ delete _;
+	public List<DistanceJoint> distanceJoints = new .() ~ delete _;
+	public List<RevoluteJoint> revoluteJoints = new .() ~ delete _;
+	public List<PrismaticJoint> prismaticJoints = new .() ~ delete _;
+	public List<WheelJoint> wheelJoints = new .() ~ delete _;
+	public List<MouseJoint> mouseJoints = new .() ~ delete _;
+	public List<AuxJoint> auxJoints = new .() ~ delete _;
+	public List<WeldJoint> weldJoints = new .() ~ delete _;
+	public List<FrictionJoint> frictionJoints = new .() ~ delete _;
+	public List<MotorJoint> motorJoints = new .() ~ delete _;
+	public List<PulleyJoint> pulleyJoints = new .() ~ delete _;
+	public List<GearJoint> gearJoints = new .() ~ delete _;
+	public List<GrooveJoint> grooveJoints = new .() ~ delete _;
+	public List<RatchetJoint> ratchetJoints = new .() ~ delete _;
+	public List<GenericJoint> genericJoints = new .() ~ delete _;
+
+	public List<int> freeMetas = new .() ~ delete _;
+	public List<int> freeDistanceJoints = new .() ~ delete _;
+	public List<int> freeRevoluteJoints = new .() ~ delete _;
+	public List<int> freePrismaticJoints = new .() ~ delete _;
+	public List<int> freeWheelJoints = new .() ~ delete _;
+	public List<int> freeMouseJoints = new .() ~ delete _;
+	public List<int> freeAuxJoints = new .() ~ delete _;
+	public List<int> freeWeldJoints = new .() ~ delete _;
+	public List<int> freeFrictionJoints = new .() ~ delete _;
+	public List<int> freeMotorJoints = new .() ~ delete _;
+	public List<int> freePulleyJoints = new .() ~ delete _;
+	public List<int> freeGearJoints = new .() ~ delete _;
+	public List<int> freeGrooveJoints = new .() ~ delete _;
+	public List<int> freeRatchetJoints = new .() ~ delete _;
+	public List<int> freeGenericJoints = new .() ~ delete _;
+
+	// Scratch list used by DestroyJointsOfBody, kept so body destruction does
+	// not allocate in steady state.
+	private List<int> destroyScratch = new .() ~ delete _;
+
+	// Gear joints that reference a joint being destroyed. Filled in ascending
+	// joint-slot order so dependent destruction is deterministic.
+	private List<JointId> dependentGears = new .() ~ delete _;
+
+	public this(BodyStorage bodies)
+	{
+		this.bodies = bodies;
+	}
+
+	public int SlotCount => metas.Count;
+
+	public int GetActiveJointCount()
+	{
+		int count = 0;
+		for (int i = 0; i < metas.Count; i++)
+		{
+			if (metas[i].active)
+				count++;
+		}
+		return count;
+	}
+
+	public bool IsValid(JointId id)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return false;
+		return metas[index].active && metas[index].generation == id.generation;
+	}
+
+	public bool TryGetMeta(JointId id, out int index)
+	{
+		index = (int)id.index;
+		if (!IsValid(id))
+			return false;
+		return true;
+	}
+
+	// Reserves a slot with a fresh generation without activating it. Queued
+	// CreateJoint commands carry this pre-assigned handle so lockstep peers agree
+	// on the id before the joint exists.
+	public JointId ReserveSlot()
+	{
+		int index;
+		if (freeMetas.Count > 0)
+			index = freeMetas.PopBack();
+		else
+		{
+			index = metas.Count;
+			JointMeta fresh = default;
+			metas.Add(fresh);
+		}
+
+		JointMeta meta = default;
+		meta.bodyA = BodyId.Invalid;
+		meta.bodyB = BodyId.Invalid;
+		meta.poolIndex = -1;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = metas[index].generation;
+		meta.generation++;
+		if (meta.generation == 0)
+			meta.generation = 1;
+		meta.type = .None;
+		meta.active = false;
+		metas[index] = meta;
+		return .((uint32)index, meta.generation);
+	}
+
+	public JointId CreateDistanceJoint(DistanceJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateJoint(id, def);
+		return id;
+	}
+
+	// Fills a previously reserved slot. Bad handles (invalid bodyA, stale id)
+	// release the slot again and leave the storage unchanged.
+	public void ApplyCreateJoint(JointId id, DistanceJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			// A joint between a body and itself is meaningless.
+			freeMetas.Add(index);
+			return;
+		}
+
+		Vector2D anchorA = bodies.positions[bodyIndexA]
+			+ def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
+		Vector2D anchorB;
+		if (hasBodyB)
+			anchorB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
+		else
+			anchorB = def.worldAnchorB;
+
+		float anchorDistance = (anchorB - anchorA).Length;
+		float restLength = def.restLength >= 0.0f ? def.restLength : anchorDistance;
+		float minLength = restLength;
+		float maxLength = restLength;
+		if (def.hasLengthBounds)
+		{
+			minLength = def.minLength >= 0.0f ? def.minLength : 0.0f;
+			maxLength = def.maxLength >= 0.0f ? def.maxLength : restLength;
+			if (maxLength < minLength)
+				maxLength = minLength;
+		}
+
+		int poolIndex = AllocateDistanceSlot();
+		DistanceJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.minLength = minLength;
+		joint.maxLength = maxLength;
+		joint.restLength = restLength;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.dampingRatio;
+		distanceJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.useSpring && def.frequency > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Distance;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateRevoluteJoint(RevoluteJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateRevoluteJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Revolute joint. The reference angle is captured
+	// from the current body rotations unless the def supplies one explicitly.
+	public void ApplyCreateRevoluteJoint(JointId id, RevoluteJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerAngle = def.lowerAngle;
+		float upperAngle = def.upperAngle;
+		if (upperAngle < lowerAngle)
+		{
+			float swap = lowerAngle;
+			lowerAngle = upperAngle;
+			upperAngle = swap;
+		}
+
+		int poolIndex = AllocateRevoluteSlot();
+		RevoluteJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.lowerAngle = lowerAngle;
+		joint.upperAngle = upperAngle;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.dampingRatio;
+		revoluteJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.enableLimit)
+			flags = flags | .EnableLimit;
+		if (def.enableMotor)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Revolute;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreatePrismaticJoint(PrismaticJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreatePrismaticJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Prismatic (slider) joint. The reference angle
+	// and the axis are captured from the current body transforms; limits are
+	// normalized so lower <= upper, and the local axis is normalized with a
+	// deterministic fallback when the def carries a zero axis.
+	public void ApplyCreatePrismaticJoint(JointId id, PrismaticJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerTranslation = def.lowerTranslation;
+		float upperTranslation = def.upperTranslation;
+		if (upperTranslation < lowerTranslation)
+		{
+			float swap = lowerTranslation;
+			lowerTranslation = upperTranslation;
+			upperTranslation = swap;
+		}
+
+		Vector2D axis = def.localAxisA.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(1.0f, 0.0f);
+
+		int poolIndex = AllocatePrismaticSlot();
+		PrismaticJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.localAxisA = axis;
+		joint.referenceAngle = referenceAngle;
+		joint.lowerTranslation = lowerTranslation;
+		joint.upperTranslation = upperTranslation;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorForce = def.maxMotorForce > 0.0f ? def.maxMotorForce : 0.0f;
+		prismaticJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.enableLimit)
+			flags = flags | .EnableLimit;
+		if (def.enableMotor)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Prismatic;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateWheelJoint(WheelJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateWheelJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Wheel joint. The suspension axis is captured
+	// from body A's current transform and the spring flags follow frequency.
+	public void ApplyCreateWheelJoint(JointId id, WheelJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		Vector2D axis = def.localAxisA.Normalized;
+		if (axis.LengthSquared <= 0.0f)
+			axis = .(0.0f, 1.0f);
+
+		int poolIndex = AllocateWheelSlot();
+		WheelJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.localAxisA = axis;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.dampingRatio;
+		joint.motorSpeed = def.enableMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		wheelJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.frequency > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.enableMotor && joint.maxMotorTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Wheel;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateMouseJoint(MouseJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateMouseJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Mouse joint. The body is bodyA; bodyB is the
+	// fixed world target, so the joint has no second body to wake.
+	public void ApplyCreateMouseJoint(JointId id, MouseJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.body, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateMouseSlot();
+		MouseJoint joint = default;
+		joint.localAnchorA = def.localAnchor;
+		joint.target = def.target;
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.frequency = def.frequency > 0.0f ? def.frequency : 5.0f;
+		joint.dampingRatio = def.dampingRatio;
+		mouseJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled | .UseSpring | .IsWorldAnchor;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Mouse;
+		meta.bodyA = def.body;
+		meta.bodyB = BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+	}
+
+	public JointId CreateAuxJoint(AuxJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateAuxJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a DampedRotarySpring, RotaryLimit or SimpleMotor.
+	// All three share one typed pool; the relative angle is captured from the
+	// current body rotations unless the def supplies one explicitly. The pool
+	// fields that do not belong to the joint's type stay zero, which keeps the
+	// state hash deterministic because creation always starts from default.
+	public void ApplyCreateAuxJoint(JointId id, AuxJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		if (def.type != .DampedRotarySpring && def.type != .RotaryLimit && def.type != .SimpleMotor)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float lowerAngle = def.lowerAngle;
+		float upperAngle = def.upperAngle;
+		if (upperAngle < lowerAngle)
+		{
+			float swap = lowerAngle;
+			lowerAngle = upperAngle;
+			upperAngle = swap;
+		}
+
+		int poolIndex = AllocateAuxSlot();
+		AuxJoint joint = default;
+		joint.referenceAngle = referenceAngle;
+		joint.restAngle = def.type == .DampedRotarySpring ? def.restAngle : 0.0f;
+		joint.lowerAngle = def.type == .RotaryLimit ? lowerAngle : 0.0f;
+		joint.upperAngle = def.type == .RotaryLimit ? upperAngle : 0.0f;
+		joint.motorSpeed = def.type == .SimpleMotor ? def.motorSpeed : 0.0f;
+		joint.maxMotorTorque = def.type == .SimpleMotor && def.maxMotorTorque > 0.0f ? def.maxMotorTorque : 0.0f;
+		joint.frequency = def.type == .DampedRotarySpring && def.frequency > 0.0f ? def.frequency : 0.0f;
+		joint.dampingRatio = def.type == .DampedRotarySpring ? def.dampingRatio : 0.0f;
+		auxJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.type == .DampedRotarySpring && joint.frequency > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.type == .RotaryLimit)
+			flags = flags | .EnableLimit;
+		if (def.type == .SimpleMotor && joint.maxMotorTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = def.type;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateWeldJoint(WeldJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateWeldJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Weld joint. The reference angle is captured
+	// from the body rotations unless the def supplies one explicitly; a positive
+	// stiffness activates the soft rows and the UseSpring flag that keeps the
+	// island awake.
+	public void ApplyCreateWeldJoint(JointId id, WeldJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float stiffness = def.stiffness > 0.0f ? def.stiffness : 0.0f;
+		float damping = stiffness > 0.0f && def.damping > 0.0f ? def.damping : 0.0f;
+
+		int poolIndex = AllocateWeldSlot();
+		WeldJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.stiffness = stiffness;
+		joint.damping = damping;
+		weldJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (stiffness > 0.0f)
+			flags = flags | .UseSpring;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Weld;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateFrictionJoint(FrictionJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateFrictionJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Friction joint. Negative caps are treated as
+	// zero, which makes the matching row inactive without extra per-tick work.
+	public void ApplyCreateFrictionJoint(JointId id, FrictionJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateFrictionSlot();
+		FrictionJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = def.worldAnchorB;
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.maxTorque = def.maxTorque > 0.0f ? def.maxTorque : 0.0f;
+		frictionJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Friction;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateMotorJoint(MotorJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateMotorJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Box2D-style Motor joint. It needs two live
+	// bodies (the target pose is relative to body A), so an invalid body B
+	// releases the slot. correctionFactor is clamped to [0, 1]; negative force
+	// and torque caps are treated as zero.
+	public void ApplyCreateMotorJoint(JointId id, MotorJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB;
+		if (!bodies.TryGetIndex(def.bodyB, out bodyIndexB) || bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateMotorSlot();
+		MotorJoint joint = default;
+		joint.linearOffset = def.linearOffset;
+		joint.angularOffset = def.angularOffset;
+		joint.correctionFactor = Math.Clamp(def.correctionFactor, 0.0f, 1.0f);
+		joint.maxForce = def.maxForce > 0.0f ? def.maxForce : 0.0f;
+		joint.maxTorque = def.maxTorque > 0.0f ? def.maxTorque : 0.0f;
+		motorJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.maxForce > 0.0f || joint.maxTorque > 0.0f)
+			flags = flags | .EnableMotor;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Motor;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = def.bodyB;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreatePulleyJoint(PulleyJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreatePulleyJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Pulley joint. Two live, distinct bodies are
+	// required: each body anchor is pulled towards its own fixed ground anchor.
+	// Missing rope lengths are derived from the current anchor distances and a
+	// missing constant is captured as lengthA + ratio * lengthB, so the joint
+	// starts satisfied. A non-positive ratio is degenerate and releases the slot.
+	public void ApplyCreatePulleyJoint(JointId id, PulleyJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB;
+		if (!bodies.TryGetIndex(def.bodyB, out bodyIndexB) || bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float ratio = def.ratio;
+		if (!(ratio > 0.0f))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		Vector2D worldA = bodies.positions[bodyIndexA] + def.localAnchorA.Rotate(bodies.rotations[bodyIndexA]);
+		Vector2D worldB = bodies.positions[bodyIndexB] + def.localAnchorB.Rotate(bodies.rotations[bodyIndexB]);
+		float lengthA = def.lengthA > 0.0f ? def.lengthA : (worldA - def.groundAnchorA).Length;
+		float lengthB = def.lengthB > 0.0f ? def.lengthB : (worldB - def.groundAnchorB).Length;
+		float constant = def.constant >= 0.0f ? def.constant : lengthA + ratio * lengthB;
+
+		int poolIndex = AllocatePulleySlot();
+		PulleyJoint joint = default;
+		joint.groundAnchorA = def.groundAnchorA;
+		joint.groundAnchorB = def.groundAnchorB;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.lengthA = lengthA;
+		joint.lengthB = lengthB;
+		joint.ratio = ratio;
+		joint.constant = constant;
+		pulleyJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Pulley;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = def.bodyB;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateGearJoint(GearJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGearJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Gear joint. The two references must be live
+	// Revolute or Prismatic joints on two different moving bodies. The constant is
+	// captured from the current coordinates, so the gear starts exactly satisfied.
+	// The gear's meta bodies are the two geared (moving) bodies, which keeps wake
+	// propagation, sleep islands and collideConnected working unchanged.
+	public void ApplyCreateGearJoint(JointId id, GearJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		if (def.jointA == def.jointB)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!IsGearReference(def.jointA) || !IsGearReference(def.jointB))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int movingIndexA;
+		if (!TryGetGearedBody(def.jointA, out movingIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int movingIndexB;
+		if (!TryGetGearedBody(def.jointB, out movingIndexB) || movingIndexA == movingIndexB)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float coordinateA;
+		if (!TryGetGearCoordinate(def.jointA, out coordinateA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float coordinateB;
+		if (!TryGetGearCoordinate(def.jointB, out coordinateB))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!(def.ratio == def.ratio))
+		{
+			// NaN ratio: reject the authoring data instead of poisoning the solve.
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateGearSlot();
+		GearJoint joint = default;
+		joint.jointA = def.jointA;
+		joint.jointB = def.jointB;
+		joint.ratio = def.ratio;
+		joint.constant = coordinateA + joint.ratio * coordinateB;
+		gearJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Gear;
+		meta.bodyA = bodies.GetId(movingIndexA);
+		meta.bodyB = bodies.GetId(movingIndexB);
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, movingIndexA);
+		AttachToChain(index, movingIndexB);
+	}
+
+	public JointId CreateGrooveJoint(GrooveJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGrooveJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Groove joint. Body A must be live, body B (when
+	// present) must be a different live body, and the groove segment must have a
+	// non-zero length so the axis is well defined. An invalid body B stores the
+	// moving anchor as worldAnchorB.
+	public void ApplyCreateGrooveJoint(JointId id, GrooveJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		Vector2D groove = def.localGrooveB - def.localAnchorA;
+		if (groove.LengthSquared <= MinGrooveLengthSquared)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int poolIndex = AllocateGrooveSlot();
+		GrooveJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localGrooveB = def.localGrooveB;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = hasBodyB ? .Zero : def.worldAnchorB;
+		grooveJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Groove;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateRatchetJoint(RatchetJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateRatchetJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Ratchet joint. The reference angle is captured
+	// from the body rotations unless supplied explicitly, and the initial tooth
+	// is the greatest tooth at or below the current relative angle. A non-positive
+	// pitch is degenerate (no teeth) and releases the slot.
+	public void ApplyCreateRatchetJoint(JointId id, RatchetJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float pitch = def.pitch;
+		if (!(pitch > 0.0f))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		float phase = def.phase;
+		float theta = hasBodyB
+			? bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA] - referenceAngle
+			: bodies.rotations[bodyIndexA] - referenceAngle;
+		float toothAngle = phase + pitch * PhysicsMath.Floor((theta - phase) / pitch);
+
+		int poolIndex = AllocateRatchetSlot();
+		RatchetJoint joint = default;
+		joint.referenceAngle = referenceAngle;
+		joint.pitch = pitch;
+		joint.phase = phase;
+		joint.toothAngle = toothAngle;
+		ratchetJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Ratchet;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	public JointId CreateGenericJoint(GenericJointDef def)
+	{
+		JointId id = ReserveSlot();
+		ApplyCreateGenericJoint(id, def);
+		return id;
+	}
+
+	// Fills a reserved slot with a Generic joint. Body A must be live and body B
+	// (when present) a different live body. Each axis mode must be a known
+	// JointDofMode; a limited axis with lower > upper has its bounds swapped so
+	// authoring order never silently disables the limit.
+	public void ApplyCreateGenericJoint(JointId id, GenericJointDef def)
+	{
+		int index = (int)id.index;
+		if (!id.IsValid || index < 0 || index >= metas.Count)
+			return;
+		if (metas[index].generation != id.generation)
+			return;
+		if (metas[index].active || metas[index].type != .None)
+			return;
+
+		int bodyIndexA;
+		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		int bodyIndexB = -1;
+		bool hasBodyB = bodies.TryGetIndex(def.bodyB, out bodyIndexB);
+		if (hasBodyB && bodyIndexB == bodyIndexA)
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		if (!IsValidGenericAxis(def.linearX) || !IsValidGenericAxis(def.linearY) || !IsValidGenericAxis(def.angular))
+		{
+			freeMetas.Add(index);
+			return;
+		}
+
+		float referenceAngle;
+		if (def.captureReferenceAngle)
+		{
+			if (hasBodyB)
+				referenceAngle = bodies.rotations[bodyIndexB] - bodies.rotations[bodyIndexA];
+			else
+				referenceAngle = bodies.rotations[bodyIndexA];
+		}
+		else
+			referenceAngle = def.referenceAngle;
+
+		int poolIndex = AllocateGenericSlot();
+		GenericJoint joint = default;
+		joint.localAnchorA = def.localAnchorA;
+		joint.localAnchorB = def.localAnchorB;
+		joint.worldAnchorB = hasBodyB ? .Zero : def.worldAnchorB;
+		joint.referenceAngle = referenceAngle;
+		joint.linearX = NormalizeGenericAxis(def.linearX);
+		joint.linearY = NormalizeGenericAxis(def.linearY);
+		joint.angular = NormalizeGenericAxis(def.angular);
+		genericJoints[poolIndex] = joint;
+
+		JointFlags flags = .Enabled;
+		if (def.collideConnected)
+			flags = flags | .CollideConnected;
+		if (joint.linearX.mode == .Spring || joint.linearY.mode == .Spring || joint.angular.mode == .Spring)
+			flags = flags | .UseSpring;
+		if (def.breakable)
+			flags = flags | .Breakable;
+		if (!hasBodyB)
+			flags = flags | .IsWorldAnchor;
+		if (!def.enabled)
+			flags = (JointFlags)((uint16)flags & ~(uint16)JointFlags.Enabled);
+
+		JointMeta meta = default;
+		meta.type = .Generic;
+		meta.bodyA = def.bodyA;
+		meta.bodyB = hasBodyB ? def.bodyB : BodyId.Invalid;
+		meta.poolIndex = poolIndex;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.generation = id.generation;
+		meta.active = true;
+		meta.flags = flags;
+		meta.breakForce = def.breakable ? def.breakForce : float.MaxValue;
+		meta.breakTorque = def.breakable ? def.breakTorque : float.MaxValue;
+		metas[index] = meta;
+
+		AttachToChain(index, bodyIndexA);
+		if (hasBodyB)
+			AttachToChain(index, bodyIndexB);
+	}
+
+	private static bool IsValidGenericAxis(GenericAxis axis)
+	{
+		return (uint8)axis.mode <= (uint8)JointDofMode.Motor;
+	}
+
+	// Clamps spring tuning to non-negative values and orders limited bounds.
+	private static GenericAxis NormalizeGenericAxis(GenericAxis axis)
+	{
+		GenericAxis result = axis;
+		if (result.mode == .Spring)
+		{
+			result.stiffness = result.stiffness > 0.0f ? result.stiffness : 0.0f;
+			result.damping = result.damping > 0.0f ? result.damping : 0.0f;
+		}
+		else if (result.mode == .Limited && result.lower > result.upper)
+		{
+			float swap = result.lower;
+			result.lower = result.upper;
+			result.upper = swap;
+		}
+		else if (result.mode == .Motor)
+			result.maxMotorForce = result.maxMotorForce > 0.0f ? result.maxMotorForce : 0.0f;
+		return result;
+	}
+
+	// A gear may only reference a revolute or prismatic joint; a gear-of-gear
+	// reference would make dependent destruction recursive and is rejected.
+	private bool IsGearReference(JointId id)
+	{
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+		JointType type = metas[jointIndex].type;
+		return type == .Revolute || type == .Prismatic;
+	}
+
+	// The geared body of a referenced joint: body B when it exists, otherwise
+	// body A (the world-anchored side).
+	private bool TryGetGearedBody(JointId id, out int bodyIndex)
+	{
+		bodyIndex = -1;
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+
+		JointMeta meta = metas[jointIndex];
+		if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out bodyIndex))
+			return true;
+		return bodies.TryGetIndex(meta.bodyA, out bodyIndex);
+	}
+
+	// Current coordinate of a referenced joint, measured exactly like the solver
+	// measures it: the relative angle for a revolute joint and the translation
+	// along the slider axis for a prismatic joint.
+	private bool TryGetGearCoordinate(JointId id, out float coordinate)
+	{
+		coordinate = 0.0f;
+		int jointIndex;
+		if (!TryGetMeta(id, out jointIndex))
+			return false;
+
+		JointMeta meta = metas[jointIndex];
+		int indexA;
+		if (!bodies.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		if (meta.type == .Revolute)
+		{
+			if (meta.poolIndex < 0 || meta.poolIndex >= revoluteJoints.Count)
+				return false;
+
+			RevoluteJoint joint = revoluteJoints[meta.poolIndex];
+			int indexB;
+			if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out indexB))
+				coordinate = bodies.rotations[indexB] - bodies.rotations[indexA] - joint.referenceAngle;
+			else
+				coordinate = bodies.rotations[indexA] - joint.referenceAngle;
+			return true;
+		}
+
+		if (meta.type == .Prismatic)
+		{
+			if (meta.poolIndex < 0 || meta.poolIndex >= prismaticJoints.Count)
+				return false;
+
+			PrismaticJoint joint = prismaticJoints[meta.poolIndex];
+			Vector2D positionA = bodies.positions[indexA];
+			float rotationA = bodies.rotations[indexA];
+			Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
+
+			Vector2D worldB;
+			int indexB;
+			if (meta.bodyB.IsValid && bodies.TryGetIndex(meta.bodyB, out indexB))
+				worldB = bodies.positions[indexB] + joint.localAnchorB.Rotate(bodies.rotations[indexB]);
+			else
+				worldB = joint.worldAnchorB;
+
+			Vector2D axis = joint.localAxisA.Rotate(rotationA);
+			coordinate = Vector2D.Dot(axis, worldB - worldA);
+			return true;
+		}
+
+		return false;
+	}
+
+	public bool Destroy(JointId id)
+	{
+		if (!DestroyInternal(id))
+			return false;
+
+		// A gear that named this joint can never be satisfied again, so it is
+		// destroyed with it. The scan runs in ascending slot order, which makes the
+		// dependent destruction order deterministic for lockstep peers and replay.
+		dependentGears.Clear();
+		for (int i = 0; i < metas.Count; i++)
+		{
+			if (!metas[i].active || metas[i].type != .Gear)
+				continue;
+			if (metas[i].poolIndex < 0 || metas[i].poolIndex >= gearJoints.Count)
+				continue;
+
+			ref GearJoint gear = ref gearJoints[metas[i].poolIndex];
+			if (gear.jointA == id || gear.jointB == id)
+				dependentGears.Add(.((uint32)i, metas[i].generation));
+		}
+
+		for (int i = 0; i < dependentGears.Count; i++)
+			DestroyInternal(dependentGears[i]);
+
+		return true;
+	}
+
+	private bool DestroyInternal(JointId id)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		int bodyIndexA = (int)meta.bodyA.index;
+		DetachFromChain(index, bodyIndexA);
+		if (meta.bodyB.IsValid)
+			DetachFromChain(index, (int)meta.bodyB.index);
+
+		if (meta.poolIndex >= 0)
+		{
+			switch (meta.type)
+			{
+			case .Distance:
+				freeDistanceJoints.Add(meta.poolIndex);
+			case .Revolute:
+				freeRevoluteJoints.Add(meta.poolIndex);
+			case .Prismatic:
+				freePrismaticJoints.Add(meta.poolIndex);
+			case .Wheel:
+				freeWheelJoints.Add(meta.poolIndex);
+			case .Mouse:
+				freeMouseJoints.Add(meta.poolIndex);
+			case .DampedRotarySpring:
+				freeAuxJoints.Add(meta.poolIndex);
+			case .RotaryLimit:
+				freeAuxJoints.Add(meta.poolIndex);
+			case .SimpleMotor:
+				freeAuxJoints.Add(meta.poolIndex);
+			case .Weld:
+				freeWeldJoints.Add(meta.poolIndex);
+			case .Friction:
+				freeFrictionJoints.Add(meta.poolIndex);
+			case .Motor:
+				freeMotorJoints.Add(meta.poolIndex);
+			case .Pulley:
+				freePulleyJoints.Add(meta.poolIndex);
+			case .Gear:
+				freeGearJoints.Add(meta.poolIndex);
+			case .Groove:
+				freeGrooveJoints.Add(meta.poolIndex);
+			case .Ratchet:
+				freeRatchetJoints.Add(meta.poolIndex);
+			case .Generic:
+				freeGenericJoints.Add(meta.poolIndex);
+			default:
+				break;
+			}
+			meta.poolIndex = -1;
+		}
+
+		meta.type = .None;
+		meta.active = false;
+		meta.bodyA = BodyId.Invalid;
+		meta.bodyB = BodyId.Invalid;
+		meta.nextJointIndexA = -1;
+		meta.nextJointIndexB = -1;
+		meta.flags = .None;
+		meta.reactionForce = 0.0f;
+		meta.reactionTorque = 0.0f;
+		metas[index] = meta;
+		freeMetas.Add(index);
+		return true;
+	}
+
+	// Removes every joint attached to the body. Called by the world before the
+	// body slot is freed so a reused slot never inherits stale joint edges.
+	public void DestroyJointsOfBody(BodyId body)
+	{
+		destroyScratch.Clear();
+		for (int i = 0; i < metas.Count; i++)
+		{
+			if (!metas[i].active)
+				continue;
+			if (metas[i].bodyA == body || (metas[i].bodyB.IsValid && metas[i].bodyB == body))
+				destroyScratch.Add(i);
+		}
+
+		for (int i = 0; i < destroyScratch.Count; i++)
+		{
+			int index = destroyScratch[i];
+			Destroy(.((uint32)index, metas[index].generation));
+		}
+	}
+
+	public bool SetEnabled(JointId id, bool enabled)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		if (enabled)
+			metas[index].flags = metas[index].flags | .Enabled;
+		else
+			metas[index].flags = (JointFlags)((uint16)metas[index].flags & ~(uint16)JointFlags.Enabled);
+		return true;
+	}
+
+	public bool SetBreakThresholds(JointId id, float force, float torque)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		metas[index].breakForce = force;
+		metas[index].breakTorque = torque;
+		if (force < float.MaxValue || torque < float.MaxValue)
+			metas[index].flags = metas[index].flags | .Breakable;
+		return true;
+	}
+
+	// Queued motor setter: updates the flag and, for revolute and simple-motor
+	// joints, the target speed and torque cap. Disabling also clears the
+	// accumulated motor impulse so re-enabling never warm-starts from stale
+	// torque.
+	public bool SetMotor(JointId id, bool enabled, float speed, float maxMagnitude)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		// Only motor-capable types consume the flag; a Distance joint must not
+		// become pinned awake by an unrelated command.
+		if (meta.poolIndex < 0)
+			return false;
+
+		if (meta.type == .Revolute && meta.poolIndex < revoluteJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref revoluteJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .SimpleMotor && meta.poolIndex < auxJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref auxJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .Prismatic && meta.poolIndex < prismaticJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref prismaticJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorForce = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .Wheel && meta.poolIndex < wheelJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableMotor;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+			var joint = ref wheelJoints[meta.poolIndex];
+			joint.motorSpeed = speed;
+			joint.maxMotorTorque = maxMagnitude > 0.0f ? maxMagnitude : 0.0f;
+			if (!enabled)
+				joint.motorImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		return false;
+	}
+
+	// Queued limit setter. Revolute and rotary-limit joints treat the bounds as
+	// angles; a prismatic joint treats them as translations along its axis. The
+	// bodies are still woken by the command application.
+	public bool SetLimits(JointId id, bool enabled, float lower, float upper)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.poolIndex < 0)
+			return false;
+
+		float newLower = lower;
+		float newUpper = upper;
+		if (newUpper < newLower)
+		{
+			float swap = newLower;
+			newLower = newUpper;
+			newUpper = swap;
+		}
+
+		if (meta.type == .Revolute && meta.poolIndex < revoluteJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref revoluteJoints[meta.poolIndex];
+			joint.lowerAngle = newLower;
+			joint.upperAngle = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .RotaryLimit && meta.poolIndex < auxJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref auxJoints[meta.poolIndex];
+			joint.lowerAngle = newLower;
+			joint.upperAngle = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		if (meta.type == .Prismatic && meta.poolIndex < prismaticJoints.Count)
+		{
+			if (enabled)
+				meta.flags = meta.flags | .EnableLimit;
+			else
+				meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableLimit);
+
+			var joint = ref prismaticJoints[meta.poolIndex];
+			joint.lowerTranslation = newLower;
+			joint.upperTranslation = newUpper;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+
+			metas[index] = meta;
+			return true;
+		}
+
+		return false;
+	}
+
+	// Queued suspension setter for wheel joints. A frequency of zero makes the
+	// suspension rigid (the axial row becomes an equality), so the cached spring
+	// impulse is reset whenever the tune changes.
+	public bool SetSuspension(JointId id, float frequency, float dampingRatio)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Wheel || meta.poolIndex < 0 || meta.poolIndex >= wheelJoints.Count)
+			return false;
+
+		var joint = ref wheelJoints[meta.poolIndex];
+		joint.frequency = frequency > 0.0f ? frequency : 0.0f;
+		joint.dampingRatio = dampingRatio;
+		joint.springImpulse = 0.0f;
+
+		if (joint.frequency > 0.0f)
+			meta.flags = meta.flags | .UseSpring;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.UseSpring);
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued soft-weld tune. stiffness 0 makes the weld rigid again; the cached
+	// impulses are reset so a tune change never warm-starts from stale values.
+	public bool SetWeldSoftness(JointId id, float stiffness, float damping)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Weld || meta.poolIndex < 0 || meta.poolIndex >= weldJoints.Count)
+			return false;
+
+		var joint = ref weldJoints[meta.poolIndex];
+		joint.stiffness = stiffness > 0.0f ? stiffness : 0.0f;
+		joint.damping = joint.stiffness > 0.0f && damping > 0.0f ? damping : 0.0f;
+		joint.pointImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+
+		if (joint.stiffness > 0.0f)
+			meta.flags = meta.flags | .UseSpring;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.UseSpring);
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued friction caps. The cached impulses are clamped to the new bounds on
+	// the next assembly anyway; resetting them keeps the change immediate.
+	public bool SetFrictionLimits(JointId id, float maxForce, float maxTorque)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Friction || meta.poolIndex < 0 || meta.poolIndex >= frictionJoints.Count)
+			return false;
+
+		var joint = ref frictionJoints[meta.poolIndex];
+		joint.maxForce = maxForce > 0.0f ? maxForce : 0.0f;
+		joint.maxTorque = maxTorque > 0.0f ? maxTorque : 0.0f;
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+		return true;
+	}
+
+	// Queued motor pose target. linearOffset is in body A's local frame and
+	// correctionFactor is clamped to [0, 1]; the cached impulses are reset so the
+	// motor follows the new pose without a stale kick.
+	public bool SetMotorJointTarget(JointId id, Vector2D linearOffset, float angularOffset, float correctionFactor)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Motor || meta.poolIndex < 0 || meta.poolIndex >= motorJoints.Count)
+			return false;
+
+		var joint = ref motorJoints[meta.poolIndex];
+		joint.linearOffset = linearOffset;
+		joint.angularOffset = angularOffset;
+		joint.correctionFactor = Math.Clamp(correctionFactor, 0.0f, 1.0f);
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+		return true;
+	}
+
+	// Queued motor force/torque caps. A motor with both caps at zero keeps its
+	// rows inactive and no longer pins its island awake.
+	public bool SetMotorJointLimits(JointId id, float maxForce, float maxTorque)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Motor || meta.poolIndex < 0 || meta.poolIndex >= motorJoints.Count)
+			return false;
+
+		var joint = ref motorJoints[meta.poolIndex];
+		joint.maxForce = maxForce > 0.0f ? maxForce : 0.0f;
+		joint.maxTorque = maxTorque > 0.0f ? maxTorque : 0.0f;
+		joint.linearImpulse = .Zero;
+		joint.angularImpulse = 0.0f;
+
+		if (joint.maxForce > 0.0f || joint.maxTorque > 0.0f)
+			meta.flags = meta.flags | .EnableMotor;
+		else
+			meta.flags = (JointFlags)((uint16)meta.flags & ~(uint16)JointFlags.EnableMotor);
+
+		metas[index] = meta;
+		return true;
+	}
+
+	// Queued mouse-target setter. Moving the target also resets the accumulated
+	// soft impulse so the drag follows the new point without a stale kick.
+	public bool SetTarget(JointId id, Vector2D target)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+			return false;
+
+		JointMeta meta = metas[index];
+		if (meta.type != .Mouse || meta.poolIndex < 0 || meta.poolIndex >= mouseJoints.Count)
+			return false;
+
+		var joint = ref mouseJoints[meta.poolIndex];
+		joint.target = target;
+		joint.pointImpulse = .Zero;
+		return true;
+	}
+
+	public bool TryGetRevoluteJoint(JointId id, out RevoluteJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Revolute || metas[index].poolIndex < 0)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = revoluteJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetPrismaticJoint(JointId id, out PrismaticJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Prismatic
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= prismaticJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = prismaticJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetWheelJoint(JointId id, out WheelJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Wheel
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= wheelJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = wheelJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Mouse || metas[index].poolIndex < 0)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = mouseJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetAuxJoint(JointId id, out AuxJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index))
+		{
+			joint = default;
+			return false;
+		}
+
+		JointMeta meta = metas[index];
+		if ((meta.type != .DampedRotarySpring && meta.type != .RotaryLimit && meta.type != .SimpleMotor)
+			|| meta.poolIndex < 0 || meta.poolIndex >= auxJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = auxJoints[meta.poolIndex];
+		return true;
+	}
+
+	public bool TryGetWeldJoint(JointId id, out WeldJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Weld
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= weldJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = weldJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetFrictionJoint(JointId id, out FrictionJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Friction
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= frictionJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = frictionJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetMotorJoint(JointId id, out MotorJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Motor
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= motorJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = motorJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetDistanceJoint(JointId id, out DistanceJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Distance || metas[index].poolIndex < 0)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = distanceJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetPulleyJoint(JointId id, out PulleyJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Pulley
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= pulleyJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = pulleyJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetGearJoint(JointId id, out GearJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Gear
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= gearJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = gearJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetGrooveJoint(JointId id, out GrooveJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Groove
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= grooveJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = grooveJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetRatchetJoint(JointId id, out RatchetJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Ratchet
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= ratchetJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = ratchetJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	public bool TryGetGenericJoint(JointId id, out GenericJoint joint)
+	{
+		int index;
+		if (!TryGetMeta(id, out index) || metas[index].type != .Generic
+			|| metas[index].poolIndex < 0 || metas[index].poolIndex >= genericJoints.Count)
+		{
+			joint = default;
+			return false;
+		}
+
+		joint = genericJoints[metas[index].poolIndex];
+		return true;
+	}
+
+	// collideConnected broadphase rejection. Walks one body's intrusive list in
+	// ascending JointId order and drops the pair as soon as an enabled joint
+	// without CollideConnected connects the two bodies.
+	public bool SuppressesContact(int indexA, int indexB)
+	{
+		if (indexA < 0 || indexA >= bodies.firstJointIndices.Count)
+			return false;
+
+		int jointIndex = bodies.firstJointIndices[indexA];
+		while (jointIndex >= 0 && jointIndex < metas.Count)
+		{
+			JointMeta meta = metas[jointIndex];
+			int next = NextLink(jointIndex, indexA);
+			if (meta.active && meta.flags.HasFlag(.Enabled) && !meta.flags.HasFlag(.CollideConnected))
+			{
+				int other = -1;
+				if ((int)meta.bodyA.index == indexA)
+				{
+					if (meta.bodyB.IsValid)
+						other = (int)meta.bodyB.index;
+				}
+				else if (meta.bodyB.IsValid && (int)meta.bodyB.index == indexA)
+					other = (int)meta.bodyA.index;
+
+				if (other == indexB)
+					return true;
+			}
+
+			jointIndex = next;
+		}
+		return false;
+	}
+
+	// Body-list traversal for PhysicsWorld (wake propagation / sleep islands).
+	public int FirstJoint(int bodyIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= bodies.firstJointIndices.Count)
+			return -1;
+		return bodies.firstJointIndices[bodyIndex];
+	}
+
+	public int NextJoint(int jointIndex, int bodyIndex)
+	{
+		if (jointIndex < 0 || jointIndex >= metas.Count)
+			return -1;
+		return NextLink(jointIndex, bodyIndex);
+	}
+
+	public int GetBufferCapacity()
+	{
+		return metas.Capacity + distanceJoints.Capacity + revoluteJoints.Capacity
+			+ prismaticJoints.Capacity + wheelJoints.Capacity
+			+ mouseJoints.Capacity + auxJoints.Capacity
+			+ weldJoints.Capacity + frictionJoints.Capacity + motorJoints.Capacity
+			+ pulleyJoints.Capacity + gearJoints.Capacity
+			+ grooveJoints.Capacity + ratchetJoints.Capacity + genericJoints.Capacity
+			+ freeMetas.Capacity
+			+ freeDistanceJoints.Capacity + freeRevoluteJoints.Capacity
+			+ freePrismaticJoints.Capacity + freeWheelJoints.Capacity
+			+ freeMouseJoints.Capacity + freeAuxJoints.Capacity
+			+ freeWeldJoints.Capacity + freeFrictionJoints.Capacity + freeMotorJoints.Capacity
+			+ freePulleyJoints.Capacity + freeGearJoints.Capacity
+			+ freeGrooveJoints.Capacity + freeRatchetJoints.Capacity + freeGenericJoints.Capacity
+			+ destroyScratch.Capacity + dependentGears.Capacity;
+	}
+
+	private int AllocateDistanceSlot()
+	{
+		int poolIndex;
+		if (freeDistanceJoints.Count > 0)
+			poolIndex = freeDistanceJoints.PopBack();
+		else
+		{
+			poolIndex = distanceJoints.Count;
+			DistanceJoint fresh = default;
+			distanceJoints.Add(fresh);
+		}
+
+		DistanceJoint joint = default;
+		distanceJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateRevoluteSlot()
+	{
+		int poolIndex;
+		if (freeRevoluteJoints.Count > 0)
+			poolIndex = freeRevoluteJoints.PopBack();
+		else
+		{
+			poolIndex = revoluteJoints.Count;
+			RevoluteJoint fresh = default;
+			revoluteJoints.Add(fresh);
+		}
+
+		RevoluteJoint joint = default;
+		revoluteJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocatePrismaticSlot()
+	{
+		int poolIndex;
+		if (freePrismaticJoints.Count > 0)
+			poolIndex = freePrismaticJoints.PopBack();
+		else
+		{
+			poolIndex = prismaticJoints.Count;
+			PrismaticJoint fresh = default;
+			prismaticJoints.Add(fresh);
+		}
+
+		PrismaticJoint joint = default;
+		prismaticJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateWheelSlot()
+	{
+		int poolIndex;
+		if (freeWheelJoints.Count > 0)
+			poolIndex = freeWheelJoints.PopBack();
+		else
+		{
+			poolIndex = wheelJoints.Count;
+			WheelJoint fresh = default;
+			wheelJoints.Add(fresh);
+		}
+
+		WheelJoint joint = default;
+		wheelJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateMouseSlot()
+	{
+		int poolIndex;
+		if (freeMouseJoints.Count > 0)
+			poolIndex = freeMouseJoints.PopBack();
+		else
+		{
+			poolIndex = mouseJoints.Count;
+			MouseJoint fresh = default;
+			mouseJoints.Add(fresh);
+		}
+
+		MouseJoint joint = default;
+		mouseJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateAuxSlot()
+	{
+		int poolIndex;
+		if (freeAuxJoints.Count > 0)
+			poolIndex = freeAuxJoints.PopBack();
+		else
+		{
+			poolIndex = auxJoints.Count;
+			AuxJoint fresh = default;
+			auxJoints.Add(fresh);
+		}
+
+		AuxJoint joint = default;
+		auxJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateWeldSlot()
+	{
+		int poolIndex;
+		if (freeWeldJoints.Count > 0)
+			poolIndex = freeWeldJoints.PopBack();
+		else
+		{
+			poolIndex = weldJoints.Count;
+			WeldJoint fresh = default;
+			weldJoints.Add(fresh);
+		}
+
+		WeldJoint joint = default;
+		weldJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateFrictionSlot()
+	{
+		int poolIndex;
+		if (freeFrictionJoints.Count > 0)
+			poolIndex = freeFrictionJoints.PopBack();
+		else
+		{
+			poolIndex = frictionJoints.Count;
+			FrictionJoint fresh = default;
+			frictionJoints.Add(fresh);
+		}
+
+		FrictionJoint joint = default;
+		frictionJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateMotorSlot()
+	{
+		int poolIndex;
+		if (freeMotorJoints.Count > 0)
+			poolIndex = freeMotorJoints.PopBack();
+		else
+		{
+			poolIndex = motorJoints.Count;
+			MotorJoint fresh = default;
+			motorJoints.Add(fresh);
+		}
+
+		MotorJoint joint = default;
+		motorJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocatePulleySlot()
+	{
+		int poolIndex;
+		if (freePulleyJoints.Count > 0)
+			poolIndex = freePulleyJoints.PopBack();
+		else
+		{
+			poolIndex = pulleyJoints.Count;
+			PulleyJoint fresh = default;
+			pulleyJoints.Add(fresh);
+		}
+
+		PulleyJoint joint = default;
+		pulleyJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGearSlot()
+	{
+		int poolIndex;
+		if (freeGearJoints.Count > 0)
+			poolIndex = freeGearJoints.PopBack();
+		else
+		{
+			poolIndex = gearJoints.Count;
+			GearJoint fresh = default;
+			gearJoints.Add(fresh);
+		}
+
+		GearJoint joint = default;
+		gearJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGrooveSlot()
+	{
+		int poolIndex;
+		if (freeGrooveJoints.Count > 0)
+			poolIndex = freeGrooveJoints.PopBack();
+		else
+		{
+			poolIndex = grooveJoints.Count;
+			GrooveJoint fresh = default;
+			grooveJoints.Add(fresh);
+		}
+
+		GrooveJoint joint = default;
+		grooveJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateRatchetSlot()
+	{
+		int poolIndex;
+		if (freeRatchetJoints.Count > 0)
+			poolIndex = freeRatchetJoints.PopBack();
+		else
+		{
+			poolIndex = ratchetJoints.Count;
+			RatchetJoint fresh = default;
+			ratchetJoints.Add(fresh);
+		}
+
+		RatchetJoint joint = default;
+		ratchetJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int AllocateGenericSlot()
+	{
+		int poolIndex;
+		if (freeGenericJoints.Count > 0)
+			poolIndex = freeGenericJoints.PopBack();
+		else
+		{
+			poolIndex = genericJoints.Count;
+			GenericJoint fresh = default;
+			genericJoints.Add(fresh);
+		}
+
+		GenericJoint joint = default;
+		genericJoints[poolIndex] = joint;
+		return poolIndex;
+	}
+
+	private int NextLink(int jointIndex, int bodyIndex)
+	{
+		JointMeta meta = metas[jointIndex];
+		if ((int)meta.bodyA.index == bodyIndex)
+			return meta.nextJointIndexA;
+		return meta.nextJointIndexB;
+	}
+
+	private void SetNextLink(int jointIndex, int bodyIndex, int next)
+	{
+		if ((int)metas[jointIndex].bodyA.index == bodyIndex)
+			metas[jointIndex].nextJointIndexA = next;
+		else
+			metas[jointIndex].nextJointIndexB = next;
+	}
+
+	// Sorted (ascending joint index) insertion keeps every body list in
+	// deterministic JointId order regardless of free-list reuse.
+	private void AttachToChain(int jointIndex, int bodyIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= bodies.firstJointIndices.Count)
+			return;
+
+		int head = bodies.firstJointIndices[bodyIndex];
+		if (head < 0 || head > jointIndex)
+		{
+			SetNextLink(jointIndex, bodyIndex, head);
+			bodies.firstJointIndices[bodyIndex] = jointIndex;
+			return;
+		}
+
+		int previous = head;
+		while (true)
+		{
+			int next = NextLink(previous, bodyIndex);
+			if (next < 0 || next > jointIndex)
+			{
+				SetNextLink(previous, bodyIndex, jointIndex);
+				SetNextLink(jointIndex, bodyIndex, next);
+				return;
+			}
+			previous = next;
+		}
+	}
+
+	private void DetachFromChain(int jointIndex, int bodyIndex)
+	{
+		if (bodyIndex < 0 || bodyIndex >= bodies.firstJointIndices.Count)
+			return;
+
+		int head = bodies.firstJointIndices[bodyIndex];
+		if (head < 0)
+			return;
+
+		if (head == jointIndex)
+		{
+			bodies.firstJointIndices[bodyIndex] = NextLink(jointIndex, bodyIndex);
+			return;
+		}
+
+		int previous = head;
+		while (previous >= 0)
+		{
+			int next = NextLink(previous, bodyIndex);
+			if (next == jointIndex)
+			{
+				SetNextLink(previous, bodyIndex, NextLink(jointIndex, bodyIndex));
+				return;
+			}
+			previous = next;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/JointType.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Every joint kind the engine exposes. Distance (P6a), Revolute and Mouse (P6b),
+// DampedRotarySpring/RotaryLimit/SimpleMotor (P6c), Prismatic and Wheel (P7a),
+// Weld/Friction/Motor (P7b), Pulley/Gear (P7c) and Groove/Ratchet/Generic
+// (P7d) are implemented. The numeric order is the deterministic sort key used
+// to order joint constraint blocks by (type, jointIndex) during assembly, so
+// adding a type later never reorders existing ones.
+public enum JointType : uint8
+{
+	None = 0,
+	Distance = 1,
+	Revolute = 2,
+	Prismatic = 3,
+	Wheel = 4,
+	Weld = 5,
+	Friction = 6,
+	Mouse = 7,
+	Pulley = 8,
+	Gear = 9,
+	Motor = 10,
+	Groove = 11,
+	RotaryLimit = 12,
+	Ratchet = 13,
+	DampedRotarySpring = 14,
+	SimpleMotor = 15,
+	Generic = 16
+}
+
+// Per-joint configuration flags. Enabled and CollideConnected describe the
+// pair-level behavior; EnableLimit/EnableMotor/UseSpring keep the connected
+// bodies awake and drive the extra limit/motor/soft rows during assembly.
+public enum JointFlags : uint16
+{
+	None = 0,
+	Enabled = 1,
+	CollideConnected = 2,
+	EnableLimit = 4,
+	EnableMotor = 8,
+	UseSpring = 16,
+	Breakable = 32,
+	IsWorldAnchor = 64
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/MouseJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Mouse (drag) joint. Two soft rows pull a body-local anchor
+// towards a world-space target, each row limited by maxForce. The anchor is
+// converted at creation; the target is refreshed by SetTarget and may move
+// every tick. Accumulated impulses live here for warm starting and rollback.
+public struct MouseJoint
+{
+	public Vector2D localAnchorA;      // Body-local grabbed point
+	public Vector2D target;            // World-space target
+
+	public float maxForce;             // Force clamp (N)
+	public float frequency;            // Spring frequency in Hz
+	public float dampingRatio;         // Spring damping ratio
+
+	public Vector2D pointImpulse;      // Accumulated soft-row impulse (rows 0-1)
+	public float reactionImpulse;      // Impulse magnitude copied at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/PrismaticJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Prismatic (slider) joint. The perpendicular row keeps the
+// body-local anchors on the axis, the angular row holds the relative angle at
+// referenceAngle, and the optional limit/motor rows constrain the translation
+// along the axis. localAxisA is stored normalized in body A's local space so a
+// rotating body A drags its slider axis with it. The accumulators live here for
+// warm starting, snapshots and the state hash.
+public struct PrismaticJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAxisA;        // Unit slider axis in body A local space
+
+	public float referenceAngle;       // Captured relative angle at creation
+	public float lowerTranslation;     // Lower translation limit (m)
+	public float upperTranslation;     // Upper translation limit (m)
+
+	public float motorSpeed;           // Target relative axial speed (m/s)
+	public float maxMotorForce;        // Motor force cap (N)
+
+	public float perpImpulse;          // Accumulated perpendicular-row impulse
+	public float angularImpulse;       // Accumulated angular-equality impulse
+	public float lowerImpulse;         // Accumulated lower-limit impulse (>= 0)
+	public float upperImpulse;         // Accumulated upper-limit impulse (<= 0)
+	public float motorImpulse;         // Accumulated motor impulse
+
+	public float reactionImpulse;      // Combined linear impulse magnitude
+	public float reactionTorqueImpulse; // Angular impulse magnitude
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/PulleyJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Pulley joint. Each body owns an anchor that is pulled toward
+// its own fixed ground anchor; the two rope lengths are coupled by
+// lengthA + ratio * lengthB = constant, so hauling one side in by d feeds the
+// other side out by ratio * d. ratio > 1 is the block-and-tackle mechanical
+// advantage: body B feels ratio times the rope tension applied to body A.
+// groundAnchorA/B are world points (they never move); localAnchorA/B are body
+// local. lengthA/lengthB are the current rope lengths, refreshed every assembly
+// so queries, snapshots and the state hash see the solved state.
+public struct PulleyJoint
+{
+	public Vector2D groundAnchorA;
+	public Vector2D groundAnchorB;
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+
+	public float lengthA;              // Current rope length from ground A
+	public float lengthB;              // Current rope length from ground B
+	public float ratio;                // lengthA + ratio * lengthB = constant
+	public float constant;             // Captured at creation
+
+	public float impulse;              // Accumulated solver impulse (warm start)
+	public float reactionImpulse;      // Accumulated impulse copied out at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/RatchetJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Ratchet joint. It is an angular-only one-way constraint: the
+// relative angle may increase freely (the pawl climbs over teeth spaced `pitch`
+// radians apart and offset by `phase`), but a unilateral row with a
+// non-negative impulse blocks the relative angle from falling below the latched
+// tooth. `toothAngle` is solver state: it is advanced forward as the ratchet
+// climbs and serialized so snapshots and the state hash agree bit for bit.
+public struct RatchetJoint
+{
+	public float referenceAngle;       // Captured relative angle at creation
+	public float pitch;                // Angular distance between teeth (rad)
+	public float phase;                // Tooth offset in the relative-angle frame
+
+	public float toothAngle;           // Latched engaged tooth (relative angle)
+	public float impulse;              // Accumulated one-way angular impulse (>= 0)
+
+	public float reactionTorqueImpulse; // |impulse| copied at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/RevoluteJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Revolute (hinge/pin) joint. The two point rows keep the
+// body-local anchors coincident, the optional limit row clamps the relative
+// angle, and the optional motor row drives the relative angular velocity. The
+// accumulators are stored here (not in the solver) so snapshots, the state hash
+// and warm starting all carry them naturally.
+public struct RevoluteJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+
+	public float referenceAngle;       // Captured relative angle at creation
+	public float lowerAngle;           // Lower angle limit (radians)
+	public float upperAngle;           // Upper angle limit (radians)
+
+	public float motorSpeed;           // Target relative angular velocity
+	public float maxMotorTorque;       // Motor torque cap
+
+	public float frequency;            // Soft-limit frequency in Hz (0 = hard limit)
+	public float dampingRatio;         // Soft-limit damping ratio
+
+	public Vector2D pointImpulse;      // Accumulated point impulse (rows 0-1)
+	public float lowerImpulse;         // Accumulated lower-limit impulse (>= 0)
+	public float upperImpulse;         // Accumulated upper-limit impulse (<= 0)
+	public float motorImpulse;         // Accumulated motor impulse
+
+	public float reactionImpulse;      // Point impulse magnitude copied at publish
+	public float reactionTorqueImpulse; // Limit/motor impulse magnitude at publish
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/WeldJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Weld (fixed) joint. Two point rows make the body-local
+// anchors coincident and one angular row holds the relative angle at
+// referenceAngle, so the two bodies behave as one rigid body. stiffness 0 keeps
+// the weld fully rigid; a positive stiffness (N/m for the point rows, N m/rad
+// for the angular row) with damping (N s/m, N m s/rad) turns every row into the
+// Box2D soft row form (gamma/bias), which lets the weld deflect under load and
+// recover. The accumulated impulses live here for warm starting, snapshots and
+// the state hash.
+public struct WeldJoint
+{
+	public Vector2D localAnchorA;
+	public Vector2D localAnchorB;
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+
+	public float referenceAngle;       // Captured relative angle at creation
+
+	public float stiffness;            // Soft-weld stiffness (0 = rigid)
+	public float damping;              // Soft-weld damping
+
+	public Vector2D pointImpulse;      // Accumulated point-row impulses (X/Y)
+	public float angularImpulse;       // Accumulated angular-row impulse
+
+	public float reactionImpulse;      // Point-impulse magnitude
+	public float reactionTorqueImpulse; // Angular-impulse magnitude
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Joints/WheelJoint.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Joints;
+
+// Tuned data of one Wheel joint. The perpendicular row locks the wheel to its
+// axle while the soft spring row along the axis provides the suspension, and the
+// motor row drives the relative angular velocity. localAxisA is stored
+// normalized in body A's local space; the suspension measures the relative
+// displacement of the anchor points projected onto that axis (rest = 0), exactly
+// like Box2D's b2WheelJoint. The accumulators live here for warm starting,
+// snapshots and the state hash.
+public struct WheelJoint
+{
+	public Vector2D localAnchorA;      // Chassis-local anchor
+	public Vector2D localAnchorB;      // Wheel-local anchor
+	public Vector2D worldAnchorB;      // Fixed world point when bodyB is Invalid
+	public Vector2D localAxisA;        // Unit suspension axis in body A local space
+
+	public float frequency;            // Suspension frequency in Hz (0 = rigid)
+	public float dampingRatio;         // Suspension damping ratio
+
+	public float motorSpeed;           // Target relative angular velocity (rad/s)
+	public float maxMotorTorque;       // Motor torque cap (N m)
+
+	public float perpImpulse;          // Accumulated perpendicular-row impulse
+	public float springImpulse;        // Accumulated suspension spring impulse
+	public float motorImpulse;         // Accumulated motor impulse
+
+	public float reactionImpulse;      // Combined linear impulse magnitude
+	public float reactionTorqueImpulse; // Motor impulse magnitude
+}
+
+
+// ---------------------------------------------------------------------------
+// src/PhysicsWorld.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+public class PhysicsWorld
+{
+	private volatile bool running = false;
+	private Thread simThread ~ delete _;
+	private Monitor syncMonitor = new .() ~ delete _;
+
+	private ShapeStorage shapes = new .() ~ delete _;
+	private BodyStorage storage ~ delete _;
+
+	// Joint framework: deterministic meta/pool storage, the shared constraint-row
+	// solver and the per-tick break-event buffer.
+	private JointStorage joints ~ delete _;
+	private JointSolver jointSolver = new .() ~ delete _;
+	private JointEventBuffer jointEvents = new .() ~ delete _;
+
+	// Combined contact + joint coloring input, rebuilt every tick in assembly
+	// order (all contacts by pair key, then all active joints by type/index).
+	private List<ConstraintItem> coloringItems = new .() ~ delete _;
+
+	private CommandQueue commands = new .() ~ delete _;
+	private List<uint8> snapshotBuffer = new .() ~ delete _;
+	private BroadphaseSAP broadphase = new .() ~ delete _;
+
+	// Persistent worker pool. It is created in the constructor (or recreated by
+	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
+	// workerCount == 0 selects the deterministic inline parity mode.
+	private JobSystem jobs ~ delete _;
+
+	// One reusable manifold list per narrowphase slice. A slice is a contiguous
+	// range of broadphase candidate pairs; slices are merged in slice order, so
+	// the manifold order never depends on which worker ran which slice. Slicing
+	// also keeps every pair output in its own consecutive, disjoint region.
+	private List<List<ContactManifold>> workerManifolds = new .() ~ delete _;
+	private List<int> sliceStarts = new .() ~ delete _;
+
+	// Every solid manifold of the current tick, in broadphase pair order. The
+	// solver resolves them after narrowphase so all velocity iterations see the
+	// same constraint set.
+	private List<ContactManifold> stepManifolds = new .() ~ delete _;
+
+	// Deterministic greedy coloring of stepManifolds for the per-color parallel
+	// velocity and NGS solvers.
+	private ConstraintGraph constraintGraph = new .() ~ delete _;
+
+	// Solver block index range per color. Blocks are stored color-major, so one
+	// DispatchRange call covers exactly one color batch.
+	private List<int> colorBlockStarts = new .() ~ delete _;
+
+	private ImpulseSolver solver = new .() ~ delete _;
+
+	// Reusable per-tick contact/sensor event buffers, cleared at the start of each
+	// Step() and filled during the serial manifold merge.
+	private PhysicsEventBuffer eventBuffer = new .() ~ delete _;
+
+	// Warm-start manifolds from the previous tick, keyed by
+	// ContactManifold.ComputeCacheKey(pairKey, subKey). The solver only ever does
+	// point lookups here; iteration order never affects physics. Snapshot restore
+	// rebuilds it from warmStartImpulses.
+	public Dictionary<uint64, ContactManifold> manifoldCache = new .() ~ delete _;
+
+	// Flat, deterministic mirror of manifoldCache used by PhysicsSnapshot (and
+	// the state hash format's rollback story): one entry per contact point.
+	public List<WarmStartImpulse> warmStartImpulses = new .() ~ delete _;
+
+	// Reusable union-find scratch for island sleep. Contact-connected bodies
+	// share an island, and an island only sleeps when every member has been at
+	// rest for TimeToSleep, so wake-on-touch can never keep re-waking the part of
+	// a settled pile that happened to fall asleep a tick earlier.
+	private List<int> sleepParents = new .() ~ delete _;
+	private List<float> sleepRootTimers = new .() ~ delete _;
+
+	// Islands containing a motor/limit/spring joint are pinned awake even after
+	// every member has rested.
+	private List<bool> sleepPinnedRoots = new .() ~ delete _;
+
+	// Which dynamic bodies were already awake when the tick's contacts are merged.
+	// A body woken by wake-on-touch earlier in the same merge was not integrated
+	// this tick and must not be allowed to wake further neighbours (that is what
+	// walked a whole settled pile awake, one contact ring at a time).
+	private List<bool> awakeAtMerge = new .() ~ delete _;
+
+	private uint64 tickCount = 0;
+
+	// Diagnostic cumulative break count (not serialized, not hashed).
+	private int totalJointBreakCount = 0;
+
+	private Stopwatch stopwatch = new .() ~ delete _;
+	private double lastStepTime = 0.0;
+
+	public AABB worldBounds = .(.(0.0f, 0.0f), .(16.0f, 12.0f));
+	public bool useWorldBounds = true;
+
+	// Per-world simulation settings. PhysicsSettings supplies the defaults for a
+	// new world, but gravity and the fixed timestep can be retuned per world so
+	// two games (or a 2D/3D pair) never share a global value. Step(float) still
+	// accepts an explicit timestep for variable-step callers.
+	private Vector2D worldGravity = .(0.0f, PhysicsSettings.GravityConstant);
+	private float stepDeltaTime = PhysicsSettings.DeltaTime;
+
+	// World gravity in m/s^2, applied as an acceleration to every dynamic body.
+	// Rigidbody.gravityScale / gravityMultiplier scales it per body.
+	public Vector2D gravity
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return worldGravity;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				worldGravity = value;
+		}
+	}
+
+	// Fixed timestep used by Step() (the no-argument overload) and Simulate().
+	public float fixedDeltaTime
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return stepDeltaTime;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				stepDeltaTime = value > 0.0f ? value : PhysicsSettings.DeltaTime;
+		}
+	}
+
+	// Convenience view of fixedDeltaTime as steps per second.
+	public float tickRate
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return 1.0f / stepDeltaTime;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				stepDeltaTime = value > 0.0f ? 1.0f / value : PhysicsSettings.DeltaTime;
+		}
+	}
+
+	// Each worker receives this many narrowphase slices so the pool's chunked
+	// range claiming still spreads candidate pairs across threads.
+	private const int SlicesPerWorker = 8;
+
+	// Upper bound on reusable slice lists, which keeps the per-slice buffers
+	// bounded on machines with very many cores.
+	private const int MaxManifoldSlices = 512;
+
+	// Initial capacity of each slice list, so the zero-allocation steady state is
+	// reached immediately instead of growing every slice on its first contact.
+	private const int SliceListReserve = 8;
+
+	// workerCount -1 selects the automatic "logical CPUs - 1" pool; 0 selects the
+	// deterministic inline parity mode.
+	public this(int32 workerCount = -1)
+	{
+		storage = new .(shapes);
+		joints = new .(storage);
+		solver.jointSolver = jointSolver;
+		jobs = new .(ResolveWorkerCount(workerCount));
+		ResetSlices();
+	}
+
+	public int32 WorkerCount => jobs.WorkerCount;
+
+	// Replaces the worker pool, which is only safe between steps. Existing bodies
+	// and contacts are untouched; only how the parallel stages are spread changes.
+	public void SetWorkerCount(int32 workerCount)
+	{
+		using (syncMonitor.Enter())
+		{
+			int32 resolved = ResolveWorkerCount(workerCount);
+			if (jobs.WorkerCount == resolved)
+				return;
+
+			// Deleting the pool joins its workers. The monitor guarantees no Step()
+			// is in flight while it happens.
+			delete jobs;
+			jobs = new .(resolved);
+			ResetSlices();
+		}
+	}
+
+	private static int32 ResolveWorkerCount(int32 workerCount)
+	{
+		if (workerCount < 0)
+			return JobSystem.ComputeAutomaticWorkerCount();
+		return Math.Clamp(workerCount, 0, JobSystem.MaxWorkers);
+	}
+
+	private int ComputeMaxSlices()
+	{
+		if (jobs.WorkerCount == 0)
+			return 1;
+		return Math.Clamp(jobs.TotalThreadCount * SlicesPerWorker, 1, MaxManifoldSlices);
+	}
+
+	// Grows or shrinks the per-slice narrowphase buffers to the current pool size.
+	// Only called outside Step() (construction and SetWorkerCount).
+	private void ResetSlices()
+	{
+		int sliceCount = ComputeMaxSlices();
+		while (workerManifolds.Count < sliceCount)
+		{
+			List<ContactManifold> slice = new .();
+			slice.Reserve(SliceListReserve);
+			workerManifolds.Add(slice);
+		}
+		while (workerManifolds.Count > sliceCount)
+		{
+			delete workerManifolds.Back;
+			workerManifolds.PopBack();
+		}
+		sliceStarts.Reserve(sliceCount + 1);
+	}
+
+	public float Alpha
+	{
+		get
+		{
+			double stepTime;
+			float stepDelta;
+			using (syncMonitor.Enter())
+			{
+				stepTime = lastStepTime;
+				stepDelta = stepDeltaTime;
+			}
+
+			double elapsed = stopwatch.Elapsed.TotalSeconds - stepTime;
+			return Math.Clamp((float)(elapsed / stepDelta), 0.0f, 1.0f);
+		}
+	}
+
+	// Number of completed Step() calls. Commands are applied before the physics of
+	// the step whose number equals their targetTick, so a command queued for
+	// TickCount takes effect at the start of the next Step().
+	public uint64 TickCount
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return tickCount;
+		}
+	}
+
+	public void SetWorldBounds(float widthMeters, float heightMeters)
+	{
+		using (syncMonitor.Enter())
+		{
+			worldBounds = .(.(0.0f, 0.0f), .(widthMeters, heightMeters));
+			useWorldBounds = true;
+		}
+	}
+
+	public BodyId CreateBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
+	{
+		using (syncMonitor.Enter())
+			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
+	}
+
+	// Preferred API: creates a body and returns a Rigidbody handle that exposes
+	// engine-style properties while the actual state stays in the SoA storage.
+	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
+	{
+		using (syncMonitor.Enter())
+			return .(this, storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity));
+	}
+
+	public void DestroyBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.DestroyBody(id));
+	}
+
+	public void DestroyBody(Rigidbody body)
+	{
+		if (body.world == this)
+			DestroyBody(body.id);
+	}
+
+	public bool IsBodyValid(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsValid(id);
+	}
+
+	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset), density);
+	}
+
+	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset), density);
+	}
+
+	// Compound API: appends a shape to the body's intrusive shape list and
+	// recalculates the body's mass, centroid and inertia.
+	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddCircleShape(id, CircleShape(radius, restitution, friction, offset), filter, density);
+	}
+
+	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter, density);
+	}
+
+	// Capsules are authored as a half-length along the body-local X axis plus a
+	// radius and an offset; the storage shape keeps the two local endpoints.
+	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter, density);
+	}
+
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddPolygonShape(id, vertices, restitution, friction, filter, density);
+	}
+
+	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter, density);
+	}
+
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
+	}
+
+	public bool RemoveShape(ShapeId shapeId)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsShapeValid(shapeId))
+				return false;
+
+			QueueLocal(PhysicsCommand.RemoveShape(shapeId));
+			return true;
+		}
+	}
+
+	public bool IsShapeValid(ShapeId shapeId)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsShapeValid(shapeId);
+	}
+
+	// Marks a shape as a sensor: it still participates in broadphase/narrowphase
+	// and reports SensorEvents, but the solver ignores its manifolds, so sensor
+	// zones never deflect anything.
+	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
+	{
+		using (syncMonitor.Enter())
+			return storage.SetShapeSensor(shapeId, isSensor);
+	}
+
+	public bool IsShapeSensor(ShapeId shapeId)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsShapeSensor(shapeId);
+	}
+
+	// Per-shape mass density. Queued like the other mass mutations so lockstep
+	// peers apply it on the same tick; the owning body's mass, center of mass and
+	// inertia are recalculated when the command is applied.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsShapeValid(shapeId))
+				return false;
+
+			QueueLocal(PhysicsCommand.SetShapeDensity(shapeId, density));
+			return true;
+		}
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetShapeDensity(shapeId, out density);
+	}
+
+	public float GetShapeDensity(ShapeId shapeId)
+	{
+		float density;
+		if (TryGetShapeDensity(shapeId, out density))
+			return density;
+		return 1.0f;
+	}
+
+	// Per-tick contact/sensor events, valid until the next Step(). The buffers are
+	// reused, so callers must copy anything they keep.
+	public int GetContactEventCount()
+	{
+		using (syncMonitor.Enter())
+			return eventBuffer.contactEvents.Count;
+	}
+
+	public bool TryGetContactEvent(int index, out ContactEvent contactEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= eventBuffer.contactEvents.Count)
+			{
+				contactEvent = .();
+				return false;
+			}
+
+			contactEvent = eventBuffer.contactEvents[index];
+			return true;
+		}
+	}
+
+	public int GetSensorEventCount()
+	{
+		using (syncMonitor.Enter())
+			return eventBuffer.sensorEvents.Count;
+	}
+
+	public bool TryGetSensorEvent(int index, out SensorEvent sensorEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= eventBuffer.sensorEvents.Count)
+			{
+				sensorEvent = .();
+				return false;
+			}
+
+			sensorEvent = eventBuffer.sensorEvents[index];
+			return true;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Joints
+	// -------------------------------------------------------------------------
+
+	// Immediate creation (like shape topology) so the caller gets the JointId.
+	// Deterministic/networked callers can instead reserve an id and enqueue a
+	// CreateJoint command with it.
+	public JointId AddDistanceJoint(DistanceJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateDistanceJoint(def);
+	}
+
+	// Distance joint between two world-space anchors. A negative length derives
+	// the rest length from the anchors.
+	public JointId AddDistanceJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB, float length = -1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldAnchorA, worldAnchorB);
+			if (length >= 0.0f)
+				def.restLength = length;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Body-center to fixed world anchor. The body is free to rotate around the
+	// anchor; the length is held.
+	public JointId AddDistanceJoint(BodyId bodyA, Vector2D worldAnchor, float length = -1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+			def.collideConnected = collideConnected;
+			int indexA;
+			if (length >= 0.0f)
+				def.restLength = length;
+			else if (storage.TryGetIndex(bodyA, out indexA))
+				def.restLength = (worldAnchor - storage.positions[indexA]).Length;
+			else
+				def.restLength = 0.0f;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Soft spring from the body center to a fixed world anchor.
+	public JointId AddSpringJoint(BodyId bodyA, Vector2D worldAnchor, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.worldAnchorB = worldAnchor;
+			def.restLength = restLength;
+			def.useSpring = true;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Soft spring between two world-space anchors.
+	public JointId AddSpringJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchorA, Vector2D worldAnchorB, float restLength, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DistanceJointDef def = DistanceJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldAnchorA, worldAnchorB);
+			def.restLength = restLength;
+			def.useSpring = true;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateDistanceJoint(def);
+		}
+	}
+
+	// Revolute (hinge/pin) joint from a fully authored definition.
+	public JointId AddRevoluteJoint(RevoluteJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateRevoluteJoint(def);
+	}
+
+	// Revolute joint whose two body-local anchors share one world anchor.
+	public JointId AddRevoluteJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateRevoluteJoint(def);
+		}
+	}
+
+	// Revolute hinge pinned to a fixed world point.
+	public JointId AddRevoluteJoint(BodyId bodyA, Vector2D worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateRevoluteJoint(def);
+		}
+	}
+
+	// Prismatic (slider) joint from a fully authored definition.
+	public JointId AddPrismaticJoint(PrismaticJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreatePrismaticJoint(def);
+	}
+
+	// Slider whose two body-local anchors share one world anchor and whose axis
+	// is given in world space; the axis is converted into body A's local frame.
+	public JointId AddPrismaticJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
+			def.collideConnected = collideConnected;
+			return joints.CreatePrismaticJoint(def);
+		}
+	}
+
+	// Slider pinned to a fixed world anchor.
+	public JointId AddPrismaticJoint(BodyId bodyA, Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		using (syncMonitor.Enter())
+		{
+			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
+			return joints.CreatePrismaticJoint(def);
+		}
+	}
+
+	// Wheel joint from a fully authored definition.
+	public JointId AddWheelJoint(WheelJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateWheelJoint(def);
+	}
+
+	// Wheel joint whose anchors share one world anchor and whose suspension axis
+	// is given in world space.
+	public JointId AddWheelJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, Vector2D worldAxis, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
+			def.collideConnected = collideConnected;
+			return joints.CreateWheelJoint(def);
+		}
+	}
+
+	// Wheel joint between body A and a fixed world anchor.
+	public JointId AddWheelJoint(BodyId bodyA, Vector2D worldAnchor, Vector2D worldAxis)
+	{
+		using (syncMonitor.Enter())
+		{
+			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
+			return joints.CreateWheelJoint(def);
+		}
+	}
+
+	// Weld (fixed) joint from a fully authored definition.
+	public JointId AddWeldJoint(WeldJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateWeldJoint(def);
+	}
+
+	// Weld whose two body-local anchors share one world anchor.
+	public JointId AddWeldJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.collideConnected = collideConnected;
+			return joints.CreateWeldJoint(def);
+		}
+	}
+
+	// Weld pinning the body rigidly to a fixed world point.
+	public JointId AddWeldJoint(BodyId bodyA, Vector2D worldAnchor)
+	{
+		using (syncMonitor.Enter())
+		{
+			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			return joints.CreateWeldJoint(def);
+		}
+	}
+
+	// Friction (relative velocity damper) joint from a fully authored definition.
+	public JointId AddFrictionJoint(FrictionJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateFrictionJoint(def);
+	}
+
+	// Friction joint whose body-local anchors share one world anchor. maxForce and
+	// maxTorque are the per-axis impulse caps in Newtons and Newton-metres.
+	public JointId AddFrictionJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor, float maxForce, float maxTorque, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			FrictionJointDef def = FrictionJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			def.collideConnected = collideConnected;
+			return joints.CreateFrictionJoint(def);
+		}
+	}
+
+	// Friction joint between body A and a fixed world point.
+	public JointId AddFrictionJoint(BodyId bodyA, Vector2D worldAnchor, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+		{
+			FrictionJointDef def = FrictionJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			return joints.CreateFrictionJoint(def);
+		}
+	}
+
+	// Box2D-style Motor joint from a fully authored definition.
+	public JointId AddMotorJoint(MotorJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateMotorJoint(def);
+	}
+
+	// Motor joint driving body B toward body A's origin plus linearOffset (body A
+	// local frame) and the relative angle toward angularOffset.
+	public JointId AddMotorJoint(BodyId bodyA, BodyId bodyB, Vector2D linearOffset, float angularOffset, float maxForce = 1.0f, float maxTorque = 1.0f, float correctionFactor = 0.3f)
+	{
+		using (syncMonitor.Enter())
+		{
+			MotorJointDef def = MotorJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.linearOffset = linearOffset;
+			def.angularOffset = angularOffset;
+			def.maxForce = maxForce;
+			def.maxTorque = maxTorque;
+			def.correctionFactor = correctionFactor;
+			return joints.CreateMotorJoint(def);
+		}
+	}
+
+	// Mouse (drag) joint from a fully authored definition.
+	public JointId AddMouseJoint(MouseJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateMouseJoint(def);
+	}
+
+	// Pulley joint from a fully authored definition.
+	public JointId AddPulleyJoint(PulleyJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreatePulleyJoint(def);
+	}
+
+	// Pulley joint between two world-space body anchors, each pulled toward its
+	// own fixed ground anchor. ratio > 1 gives body B the mechanical advantage.
+	public JointId AddPulleyJoint(BodyId bodyA, BodyId bodyB, Vector2D groundAnchorA, Vector2D groundAnchorB,
+		Vector2D worldAnchorA, Vector2D worldAnchorB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			PulleyJointDef def = PulleyJointDef.FromWorldAnchors(storage, bodyA, bodyB,
+				groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio);
+			def.collideConnected = collideConnected;
+			return joints.CreatePulleyJoint(def);
+		}
+	}
+
+	// Gear joint from a fully authored definition. The referenced joints must
+	// already exist and be Revolute or Prismatic joints.
+	public JointId AddGearJoint(GearJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGearJoint(def);
+	}
+
+	// Gear joint coupling two existing revolute/prismatic joints by ratio.
+	public JointId AddGearJoint(JointId jointA, JointId jointB, float ratio = 1.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GearJointDef def = GearJointDef.Default();
+			def.jointA = jointA;
+			def.jointB = jointB;
+			def.ratio = ratio;
+			def.collideConnected = collideConnected;
+			return joints.CreateGearJoint(def);
+		}
+	}
+
+	// Groove joint from a fully authored definition.
+	public JointId AddGrooveJoint(GrooveJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGrooveJoint(def);
+	}
+
+	// Groove joint whose segment and body anchor are given in world space. Body B's
+	// anchor is free to slide along the segment but cannot leave it.
+	public JointId AddGrooveJoint(BodyId bodyA, BodyId bodyB, Vector2D worldGrooveA, Vector2D worldGrooveB,
+		Vector2D worldAnchorB, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GrooveJointDef def = GrooveJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldGrooveA, worldGrooveB, worldAnchorB);
+			def.collideConnected = collideConnected;
+			return joints.CreateGrooveJoint(def);
+		}
+	}
+
+	// Ratchet joint from a fully authored definition.
+	public JointId AddRatchetJoint(RatchetJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateRatchetJoint(def);
+	}
+
+	// One-way angular ratchet between two bodies. The reference angle is captured
+	// at creation, so the current relative angle starts at the origin of the tooth
+	// pattern offset by phase.
+	public JointId AddRatchetJoint(BodyId bodyA, BodyId bodyB, float pitch, float phase = 0.0f, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RatchetJointDef def = RatchetJointDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.pitch = pitch;
+			def.phase = phase;
+			def.collideConnected = collideConnected;
+			return joints.CreateRatchetJoint(def);
+		}
+	}
+
+	// One-way ratchet between body A and the fixed world orientation.
+	public JointId AddRatchetJoint(BodyId bodyA, float pitch, float phase = 0.0f)
+	{
+		using (syncMonitor.Enter())
+		{
+			RatchetJointDef def = RatchetJointDef.Default();
+			def.bodyA = bodyA;
+			def.pitch = pitch;
+			def.phase = phase;
+			return joints.CreateRatchetJoint(def);
+		}
+	}
+
+	// Generic configurable joint from a fully authored definition.
+	public JointId AddGenericJoint(GenericJointDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateGenericJoint(def);
+	}
+
+	// Generic joint whose local anchors are derived from a shared world anchor and
+	// whose three degrees of freedom are configured by the caller.
+	public JointId AddGenericJoint(BodyId bodyA, BodyId bodyB, Vector2D worldAnchor,
+		GenericAxis linearX, GenericAxis linearY, GenericAxis angular, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			GenericJointDef def = GenericJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
+			def.linearX = linearX;
+			def.linearY = linearY;
+			def.angular = angular;
+			def.collideConnected = collideConnected;
+			return joints.CreateGenericJoint(def);
+		}
+	}
+
+	// Drag joint pulling the body center towards a world target.
+	public JointId AddMouseJoint(BodyId body, Vector2D target, float maxForce = 1000.0f, float frequency = 5.0f, float dampingRatio = 0.7f)
+	{
+		using (syncMonitor.Enter())
+		{
+			MouseJointDef def = MouseJointDef.Default();
+			def.body = body;
+			def.target = target;
+			def.maxForce = maxForce;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			return joints.CreateMouseJoint(def);
+		}
+	}
+
+	// DampedRotarySpring from a fully authored definition.
+	public JointId AddDampedRotarySpring(DampedRotarySpringDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+	}
+
+	// Angular spring between two bodies, measured from their current relative
+	// angle. restAngle is the target relative displacement.
+	public JointId AddDampedRotarySpring(BodyId bodyA, BodyId bodyB, float restAngle, float frequency, float dampingRatio, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			DampedRotarySpringDef def = DampedRotarySpringDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.restAngle = restAngle;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+		}
+	}
+
+	// Angular spring between body A and the fixed world orientation.
+	public JointId AddDampedRotarySpring(BodyId bodyA, float restAngle, float frequency, float dampingRatio)
+	{
+		using (syncMonitor.Enter())
+		{
+			DampedRotarySpringDef def = DampedRotarySpringDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.restAngle = restAngle;
+			def.frequency = frequency;
+			def.dampingRatio = dampingRatio;
+			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+		}
+	}
+
+	// RotaryLimit from a fully authored definition.
+	public JointId AddRotaryLimit(RotaryLimitDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+	}
+
+	// Angle-range limit between two bodies (no positional anchoring).
+	public JointId AddRotaryLimit(BodyId bodyA, BodyId bodyB, float lowerAngle, float upperAngle, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			RotaryLimitDef def = RotaryLimitDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.lowerAngle = lowerAngle;
+			def.upperAngle = upperAngle;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+		}
+	}
+
+	// Angle-range limit between body A and the fixed world orientation.
+	public JointId AddRotaryLimit(BodyId bodyA, float lowerAngle, float upperAngle)
+	{
+		using (syncMonitor.Enter())
+		{
+			RotaryLimitDef def = RotaryLimitDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.lowerAngle = lowerAngle;
+			def.upperAngle = upperAngle;
+			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+		}
+	}
+
+	// SimpleMotor from a fully authored definition.
+	public JointId AddSimpleMotor(SimpleMotorDef def)
+	{
+		using (syncMonitor.Enter())
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+	}
+
+	// Constant relative angular velocity between two bodies.
+	public JointId AddSimpleMotor(BodyId bodyA, BodyId bodyB, float motorSpeed, float maxMotorTorque, bool collideConnected = false)
+	{
+		using (syncMonitor.Enter())
+		{
+			SimpleMotorDef def = SimpleMotorDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = bodyB;
+			def.motorSpeed = motorSpeed;
+			def.maxMotorTorque = maxMotorTorque;
+			def.collideConnected = collideConnected;
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+		}
+	}
+
+	// Constant angular velocity of body A relative to the fixed world.
+	public JointId AddSimpleMotor(BodyId bodyA, float motorSpeed, float maxMotorTorque)
+	{
+		using (syncMonitor.Enter())
+		{
+			SimpleMotorDef def = SimpleMotorDef.Default();
+			def.bodyA = bodyA;
+			def.bodyB = BodyId.Invalid;
+			def.motorSpeed = motorSpeed;
+			def.maxMotorTorque = maxMotorTorque;
+			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+		}
+	}
+
+	// Queued mouse-target update; wakes the dragged body.
+	public void SetJointTarget(JointId id, Vector2D target)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointTarget(id, target));
+	}
+
+	// Pre-assigns a joint slot for a queued CreateJoint command. The handle is
+	// deterministic and remains invalid until the command is applied.
+	public JointId ReserveJointSlot()
+	{
+		using (syncMonitor.Enter())
+			return joints.ReserveSlot();
+	}
+
+	public void DestroyJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.DestroyJoint(id));
+	}
+
+	public void SetJointEnabled(JointId id, bool enabled)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointEnabled(id, enabled));
+	}
+
+	public void SetJointBreakThresholds(JointId id, float force, float torque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointBreakThresholds(id, force, torque));
+	}
+
+	public void SetJointMotor(JointId id, bool enabled, float speed, float maxMagnitude)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotor(id, enabled, speed, maxMagnitude));
+	}
+
+	public void SetJointLimits(JointId id, bool enabled, float lower, float upper)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointLimits(id, enabled, lower, upper));
+	}
+
+	// Queued wheel-suspension tune; frequency 0 makes the suspension rigid.
+	public void SetJointSuspension(JointId id, float frequency, float dampingRatio)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointSuspension(id, frequency, dampingRatio));
+	}
+
+	// Queued soft-weld tune; stiffness 0 restores a rigid weld.
+	public void SetJointWeldSoftness(JointId id, float stiffness, float damping)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointWeldSoftness(id, stiffness, damping));
+	}
+
+	// Queued friction impulse caps.
+	public void SetJointFrictionLimits(JointId id, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointFrictionLimits(id, maxForce, maxTorque));
+	}
+
+	// Queued motor pose target (linearOffset in body A's local frame).
+	public void SetMotorJointTarget(JointId id, Vector2D linearOffset, float angularOffset, float correctionFactor = 0.3f)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotorTarget(id, linearOffset, angularOffset, correctionFactor));
+	}
+
+	// Queued motor force/torque caps.
+	public void SetMotorJointLimits(JointId id, float maxForce, float maxTorque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetJointMotorLimits(id, maxForce, maxTorque));
+	}
+
+	public void WakeJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.WakeJoint(id));
+	}
+
+	public bool IsJointValid(JointId id)
+	{
+		using (syncMonitor.Enter())
+			return joints.IsValid(id);
+	}
+
+	public int GetJointCount()
+	{
+		using (syncMonitor.Enter())
+			return joints.GetActiveJointCount();
+	}
+
+	public int GetJointSlotCount()
+	{
+		using (syncMonitor.Enter())
+			return joints.SlotCount;
+	}
+
+	public JointId GetJointIdAtSlot(int slot)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (slot < 0 || slot >= joints.metas.Count || !joints.metas[slot].active)
+				return JointId.Invalid;
+			return .((uint32)slot, joints.metas[slot].generation);
+		}
+	}
+
+	public bool TryGetJointBodies(JointId id, out BodyId bodyA, out BodyId bodyB)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				bodyA = BodyId.Invalid;
+				bodyB = BodyId.Invalid;
+				return false;
+			}
+
+			bodyA = joints.metas[index].bodyA;
+			bodyB = joints.metas[index].bodyB;
+			return true;
+		}
+	}
+
+	// Copy of a joint's runtime metadata (type, flags, bodies, break thresholds,
+	// last reaction). Used by debug rendering and diagnostics.
+	public bool TryGetJointMeta(JointId id, out JointMeta meta)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				meta = .();
+				return false;
+			}
+
+			meta = joints.metas[index];
+			return true;
+		}
+	}
+
+	public bool TryGetJointReaction(JointId id, out float force, out float torque)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+			{
+				force = 0.0f;
+				torque = 0.0f;
+				return false;
+			}
+
+			force = joints.metas[index].reactionForce;
+			torque = joints.metas[index].reactionTorque;
+			return true;
+		}
+	}
+
+	public bool TryGetRevoluteJoint(JointId id, out RevoluteJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetRevoluteJoint(id, out joint);
+	}
+
+	public bool TryGetPrismaticJoint(JointId id, out PrismaticJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetPrismaticJoint(id, out joint);
+	}
+
+	public bool TryGetWheelJoint(JointId id, out WheelJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetWheelJoint(id, out joint);
+	}
+
+	public bool TryGetWeldJoint(JointId id, out WeldJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetWeldJoint(id, out joint);
+	}
+
+	public bool TryGetFrictionJoint(JointId id, out FrictionJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetFrictionJoint(id, out joint);
+	}
+
+	public bool TryGetMotorJoint(JointId id, out MotorJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetMotorJoint(id, out joint);
+	}
+
+	public bool TryGetMouseJoint(JointId id, out MouseJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetMouseJoint(id, out joint);
+	}
+
+	public bool TryGetAuxJoint(JointId id, out AuxJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetAuxJoint(id, out joint);
+	}
+
+	public bool TryGetPulleyJoint(JointId id, out PulleyJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetPulleyJoint(id, out joint);
+	}
+
+	public bool TryGetGearJoint(JointId id, out GearJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGearJoint(id, out joint);
+	}
+
+	public bool TryGetGrooveJoint(JointId id, out GrooveJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGrooveJoint(id, out joint);
+	}
+
+	public bool TryGetRatchetJoint(JointId id, out RatchetJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetRatchetJoint(id, out joint);
+	}
+
+	public bool TryGetGenericJoint(JointId id, out GenericJoint joint)
+	{
+		using (syncMonitor.Enter())
+			return joints.TryGetGenericJoint(id, out joint);
+	}
+
+	// Relative joint angle of a revolute joint. World-anchored hinges report the
+	// body rotation relative to the captured reference angle.
+	public bool GetJointAngle(JointId id, out float angle)
+	{
+		angle = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+			JointMeta meta = joints.metas[index];
+
+			float referenceAngle;
+			if (meta.type == .Revolute && meta.poolIndex >= 0 && meta.poolIndex < joints.revoluteJoints.Count)
+				referenceAngle = joints.revoluteJoints[meta.poolIndex].referenceAngle;
+			else if (meta.type == .Weld && meta.poolIndex >= 0 && meta.poolIndex < joints.weldJoints.Count)
+				referenceAngle = joints.weldJoints[meta.poolIndex].referenceAngle;
+			else if ((meta.type == .DampedRotarySpring || meta.type == .RotaryLimit || meta.type == .SimpleMotor)
+				&& meta.poolIndex >= 0 && meta.poolIndex < joints.auxJoints.Count)
+				referenceAngle = joints.auxJoints[meta.poolIndex].referenceAngle;
+			else
+				return false;
+
+			int indexA;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				return false;
+
+			int indexB;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
+				angle = storage.rotations[indexB] - storage.rotations[indexA] - referenceAngle;
+			else
+				angle = storage.rotations[indexA] - referenceAngle;
+			return true;
+		}
+	}
+
+	// Joint translation along the slider/suspension axis (metres). A prismatic
+	// joint reports its slider position; a wheel joint reports its suspension
+	// compression (rest = 0).
+	public bool GetJointTranslation(JointId id, out float translation)
+	{
+		translation = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+
+			int indexA;
+			int indexB;
+			Vector2D worldA;
+			Vector2D worldB;
+			Vector2D axis;
+			if (!TryGetJointSliderFrame(joints.metas[index], out indexA, out indexB, out worldA, out worldB, out axis))
+				return false;
+
+			translation = Vector2D.Dot(axis, worldB - worldA);
+			return true;
+		}
+	}
+
+	// Relative speed of a joint. Angular joints (Revolute and the angular-only
+	// auxiliary types) report radians/second; Prismatic and Wheel joints report
+	// the linear speed along their axis (metres/second).
+	public bool GetJointSpeed(JointId id, out float speed)
+	{
+		speed = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+			JointMeta meta = joints.metas[index];
+
+			if (meta.type == .Prismatic || meta.type == .Wheel)
+			{
+				int indexA;
+				int indexB;
+				Vector2D worldA;
+				Vector2D worldB;
+				Vector2D axis;
+				if (!TryGetJointSliderFrame(meta, out indexA, out indexB, out worldA, out worldB, out axis))
+					return false;
+
+				Vector2D positionA = storage.positions[indexA];
+				Vector2D rA = worldA - positionA;
+				Vector2D d = worldB - worldA;
+				float a1 = Vector2D.Cross(d + rA, axis);
+				float a2 = 0.0f;
+				float relative = -Vector2D.Dot(axis, storage.velocities[indexA]) - a1 * storage.angularVelocities[indexA];
+				if (indexB >= 0)
+				{
+					Vector2D rB = worldB - storage.positions[indexB];
+					a2 = Vector2D.Cross(rB, axis);
+					relative += Vector2D.Dot(axis, storage.velocities[indexB]) + a2 * storage.angularVelocities[indexB];
+				}
+				speed = relative;
+				return true;
+			}
+
+			if (meta.type != .Revolute
+				&& meta.type != .DampedRotarySpring
+				&& meta.type != .RotaryLimit
+				&& meta.type != .SimpleMotor
+				&& meta.type != .Weld
+				&& meta.type != .Friction
+				&& meta.type != .Motor)
+				return false;
+
+			int bodyIndexA;
+			if (!storage.TryGetIndex(meta.bodyA, out bodyIndexA))
+				return false;
+
+			int bodyIndexB;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndexB))
+				speed = storage.angularVelocities[bodyIndexB] - storage.angularVelocities[bodyIndexA];
+			else
+				speed = storage.angularVelocities[bodyIndexA];
+			return true;
+		}
+	}
+
+	// World-space anchors and body-A-local axis of a Prismatic or Wheel joint.
+	// Used by GetJointTranslation/GetJointSpeed and the debug drawing helpers.
+	private bool TryGetJointSliderFrame(JointMeta meta, out int indexA, out int indexB, out Vector2D worldA, out Vector2D worldB, out Vector2D axis)
+	{
+		indexA = -1;
+		indexB = -1;
+		worldA = .Zero;
+		worldB = .Zero;
+		axis = .Zero;
+
+		Vector2D localAnchorA;
+		Vector2D localAnchorB;
+		Vector2D worldAnchorB;
+		Vector2D localAxisA;
+		if (meta.type == .Prismatic && meta.poolIndex >= 0 && meta.poolIndex < joints.prismaticJoints.Count)
+		{
+			PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
+			localAnchorA = joint.localAnchorA;
+			localAnchorB = joint.localAnchorB;
+			worldAnchorB = joint.worldAnchorB;
+			localAxisA = joint.localAxisA;
+		}
+		else if (meta.type == .Wheel && meta.poolIndex >= 0 && meta.poolIndex < joints.wheelJoints.Count)
+		{
+			WheelJoint joint = joints.wheelJoints[meta.poolIndex];
+			localAnchorA = joint.localAnchorA;
+			localAnchorB = joint.localAnchorB;
+			worldAnchorB = joint.worldAnchorB;
+			localAxisA = joint.localAxisA;
+		}
+		else
+			return false;
+
+		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+			return false;
+
+		float rotationA = storage.rotations[indexA];
+		worldA = storage.positions[indexA] + localAnchorA.Rotate(rotationA);
+		if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out indexB))
+			worldB = storage.positions[indexB] + localAnchorB.Rotate(storage.rotations[indexB]);
+		else
+			worldB = worldAnchorB;
+
+		axis = localAxisA.Rotate(rotationA);
+		return true;
+	}
+
+	// Current world-space anchors of a joint (for debug drawing/tests).
+	public bool TryGetJointWorldAnchors(JointId id, out Vector2D anchorA, out Vector2D anchorB)
+	{
+		anchorA = .Zero;
+		anchorB = .Zero;
+
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!joints.TryGetMeta(id, out index))
+				return false;
+
+			JointMeta meta = joints.metas[index];
+			if (meta.poolIndex < 0)
+				return false;
+
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			if (meta.type == .Distance && meta.poolIndex < joints.distanceJoints.Count)
+			{
+				DistanceJoint joint = joints.distanceJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Revolute && meta.poolIndex < joints.revoluteJoints.Count)
+			{
+				RevoluteJoint joint = joints.revoluteJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Prismatic && meta.poolIndex < joints.prismaticJoints.Count)
+			{
+				PrismaticJoint joint = joints.prismaticJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Wheel && meta.poolIndex < joints.wheelJoints.Count)
+			{
+				WheelJoint joint = joints.wheelJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Weld && meta.poolIndex < joints.weldJoints.Count)
+			{
+				WeldJoint joint = joints.weldJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Friction && meta.poolIndex < joints.frictionJoints.Count)
+			{
+				FrictionJoint joint = joints.frictionJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Motor && meta.poolIndex < joints.motorJoints.Count)
+			{
+				// The Motor joint constrains the two body origins, so its debug
+				// anchors are the origin points themselves.
+				localAnchorA = .Zero;
+				localAnchorB = .Zero;
+				worldAnchorB = .Zero;
+			}
+			else if (meta.type == .Mouse && meta.poolIndex < joints.mouseJoints.Count)
+			{
+				MouseJoint joint = joints.mouseJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = .Zero;
+				worldAnchorB = joint.target;
+			}
+			else if (meta.type == .Pulley && meta.poolIndex < joints.pulleyJoints.Count)
+			{
+				// The pulley's two body anchors; the fixed ground anchors are
+				// available through TryGetPulleyJoint().
+				PulleyJoint joint = joints.pulleyJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = .Zero;
+			}
+			else if (meta.type == .Groove && meta.poolIndex < joints.grooveJoints.Count)
+			{
+				// The groove start is body A's anchor; the end is available through
+				// TryGetGrooveJoint().
+				GrooveJoint joint = joints.grooveJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else if (meta.type == .Generic && meta.poolIndex < joints.genericJoints.Count)
+			{
+				GenericJoint joint = joints.genericJoints[meta.poolIndex];
+				localAnchorA = joint.localAnchorA;
+				localAnchorB = joint.localAnchorB;
+				worldAnchorB = joint.worldAnchorB;
+			}
+			else
+				return false;
+
+			int bodyIndexA;
+			int bodyIndexB = -1;
+			if (!storage.TryGetIndex(meta.bodyA, out bodyIndexA))
+				return false;
+
+			anchorA = storage.positions[bodyIndexA] + localAnchorA.Rotate(storage.rotations[bodyIndexA]);
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndexB))
+				anchorB = storage.positions[bodyIndexB] + localAnchorB.Rotate(storage.rotations[bodyIndexB]);
+			else
+				anchorB = worldAnchorB;
+			return true;
+		}
+	}
+
+	public bool TryGetJointLength(JointId id, out float length)
+	{
+		Vector2D anchorA;
+		Vector2D anchorB;
+		if (!TryGetJointWorldAnchors(id, out anchorA, out anchorB))
+		{
+			length = 0.0f;
+			return false;
+		}
+
+		length = (anchorB - anchorA).Length;
+		return true;
+	}
+
+	public int GetJointBreakEventCount()
+	{
+		using (syncMonitor.Enter())
+			return jointEvents.breakEvents.Count;
+	}
+
+	// Cumulative number of joints broken since the world was created. Diagnostic
+	// only (never part of the state hash); drives the HUD and the break flash.
+	public int GetTotalJointBreakCount()
+	{
+		using (syncMonitor.Enter())
+			return totalJointBreakCount;
+	}
+
+	public bool TryGetJointBreakEvent(int index, out JointBreakEvent breakEvent)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= jointEvents.breakEvents.Count)
+			{
+				breakEvent = .();
+				return false;
+			}
+
+			breakEvent = jointEvents.breakEvents[index];
+			return true;
+		}
+	}
+
+	// Diagnostics for the zero-allocation check: the summed capacity of every
+	// reusable per-tick buffer. Once a scene reaches steady state this value must
+	// not change across Step() calls.
+	public int GetReusableBufferCapacity()
+	{
+		using (syncMonitor.Enter())
+		{
+			int total = 0;
+			total += commands.GetBufferCapacity();
+			total += broadphase.GetBufferCapacity();
+			total += stepManifolds.Capacity;
+			total += solver.GetBufferCapacity();
+			total += eventBuffer.GetBufferCapacity();
+			total += warmStartImpulses.Capacity;
+			total += snapshotBuffer.Capacity;
+			total += constraintGraph.GetBufferCapacity();
+			total += joints.GetBufferCapacity();
+			total += jointSolver.GetBufferCapacity();
+			total += jointEvents.GetBufferCapacity();
+			total += coloringItems.Capacity;
+			total += sliceStarts.Capacity;
+			total += colorBlockStarts.Capacity;
+			for (int i = 0; i < workerManifolds.Count; i++)
+				total += workerManifolds[i].Capacity;
+			return total;
+		}
+	}
+
+	public int GetManifoldCacheCount()
+	{
+		using (syncMonitor.Enter())
+			return manifoldCache.Count;
+	}
+
+	public int GetSolverConstraintCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.ConstraintCount;
+	}
+
+	// Total scalar constraint rows solved last tick: each contact point contributes
+	// a normal and a friction row, plus every active joint row (limit, motor,
+	// spring and point rows included).
+	public int GetConstraintRowCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.ConstraintCount * 2 + jointSolver.RowCount;
+	}
+
+	// How many contact constraints of the last Step() found their cached impulse.
+	// Equals GetSolverConstraintCount() once a scene's contacts are steady.
+	public int GetWarmStartedConstraintCount()
+	{
+		using (syncMonitor.Enter())
+			return solver.warmStartedCount;
+	}
+
+	// Number of color batches in the last Step()'s constraint graph.
+	public int GetConstraintColorCount()
+	{
+		using (syncMonitor.Enter())
+			return constraintGraph.ColorCount;
+	}
+
+	// Verifies the last Step()'s coloring invariant: every solid manifold appears
+	// exactly once and no mutable body appears twice within one color batch. Used
+	// by the multi-thread parity suite.
+	public bool ValidateConstraintColoring()
+	{
+		using (syncMonitor.Enter())
+			return constraintGraph.Validate(storage, coloringItems);
+	}
+
+	public int GetShapeCount(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.GetShapeCount(id);
+	}
+
+	public void SetRotation(BodyId id, float rotationRadians)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetRotation(id, rotationRadians));
+	}
+
+	public void SetPosition(BodyId id, Vector2D position)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetPosition(id, position));
+	}
+
+	public void SetVelocity(BodyId id, Vector2D velocity)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetVelocity(id, velocity));
+	}
+
+	public void SetAngularVelocity(BodyId id, float angularVelocity)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetAngularVelocity(id, angularVelocity));
+	}
+
+	// Explicit mass assignment; also switches the body out of Density mode.
+	public void SetMass(BodyId id, float mass)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMass(id, mass));
+	}
+
+	// Switches the body to Density mode: total mass = sum(shape area * density).
+	public void SetMassFromDensity(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMassFromDensity(id));
+	}
+
+	public void SetGravityScale(BodyId id, float gravityScale)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetGravityScale(id, gravityScale));
+	}
+
+	public void SetStatic(BodyId id, bool isStatic)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetStatic(id, isStatic));
+	}
+
+	public void SetMotion(BodyId id, BodyMotion motion)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMotion(id, motion));
+	}
+
+	public bool TryGetMotion(BodyId id, out BodyMotion motion)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetMotion(id, out motion);
+	}
+
+	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation));
+	}
+
+	public void SetFreezeRotation(BodyId id, bool freezeRotation)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetFreezeRotation(id, freezeRotation));
+	}
+
+	public bool IsStatic(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsStatic(id);
+	}
+
+	public bool IsRotationFrozen(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsRotationFrozen(id);
+	}
+
+	public bool TryGetPosition(BodyId id, out Vector2D position)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetPosition(id, out position);
+	}
+
+	public bool TryGetRotation(BodyId id, out float rotation)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetRotation(id, out rotation);
+	}
+
+	public bool TryGetVelocity(BodyId id, out Vector2D velocity)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetVelocity(id, out velocity);
+	}
+
+	public bool TryGetAngularVelocity(BodyId id, out float angularVelocity)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetAngularVelocity(id, out angularVelocity);
+	}
+
+	public bool TryGetMass(BodyId id, out float mass)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetMass(id, out mass);
+	}
+
+	public bool TryGetMassMode(BodyId id, out MassMode mode)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetMassMode(id, out mode);
+	}
+
+	public bool TryGetGravityScale(BodyId id, out float gravityScale)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetGravityScale(id, out gravityScale);
+	}
+
+	public bool TryGetInertia(BodyId id, out float inertia)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetInertia(id, out inertia);
+	}
+
+	public bool TryGetCenterOfMass(BodyId id, out Vector2D centerOfMass)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetCenterOfMass(id, out centerOfMass);
+	}
+
+	public bool TryGetBodyAABB(BodyId id, out AABB aabb)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!storage.TryGetIndex(id, out index))
+			{
+				aabb = .(.Zero, .Zero);
+				return false;
+			}
+
+			aabb = storage.ComputeAABB(index);
+			return true;
+		}
+	}
+
+	public AABB GetBodyAABB(BodyId id)
+	{
+		AABB aabb;
+		if (TryGetBodyAABB(id, out aabb))
+			return aabb;
+		return .(.Zero, .Zero);
+	}
+
+	public void SetLinearDamping(BodyId id, float damping)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetLinearDamping(id, damping));
+	}
+
+	public void SetAngularDamping(BodyId id, float damping)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetAngularDamping(id, damping));
+	}
+
+	public bool TryGetLinearDamping(BodyId id, out float damping)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetLinearDamping(id, out damping);
+	}
+
+	public bool TryGetAngularDamping(BodyId id, out float damping)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetAngularDamping(id, out damping);
+	}
+
+	public void ApplyForce(BodyId id, Vector2D force)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyForce(id, force));
+	}
+
+	public void ApplyTorque(BodyId id, float torque)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyTorque(id, torque));
+	}
+
+	public void ApplyForceAtPoint(BodyId id, Vector2D force, Vector2D worldPoint)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyForceAtPoint(id, force, worldPoint));
+	}
+
+	public void ApplyImpulse(BodyId id, Vector2D impulse)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyImpulse(id, impulse));
+	}
+
+	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyAngularImpulse(id, angularImpulse));
+	}
+
+	public void ClearForces(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ClearForces(id));
+	}
+
+	public void WakeBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.WakeBody(id));
+	}
+
+	public bool IsBodySleeping(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsSleeping(id);
+	}
+
+	public bool TryGetSleepTimer(BodyId id, out float seconds)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetSleepTimer(id, out seconds);
+	}
+
+	public int GetSleepingBodyCount()
+	{
+		using (syncMonitor.Enter())
+		{
+			int count = 0;
+			for (int i = 0; i < storage.generations.Count; i++)
+			{
+				if (storage.active[i] && storage.flags[i].HasFlag(.IsSleeping))
+					count++;
+			}
+			return count;
+		}
+	}
+
+	// Number of body slots, including free slots. Diagnostics and tests walk
+	// slots with GetBodyIdAtSlot().
+	public int GetBodySlotCount()
+	{
+		using (syncMonitor.Enter())
+			return storage.generations.Count;
+	}
+
+	public BodyId GetBodyIdAtSlot(int index)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (index < 0 || index >= storage.generations.Count || !storage.active[index])
+				return BodyId.Invalid;
+			return storage.GetId(index);
+		}
+	}
+
+	public bool TryGetBodyFilter(BodyId id, out CollisionFilter filter)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!storage.TryGetIndex(id, out index))
+			{
+				filter = CollisionFilter.Default;
+				return false;
+			}
+
+			filter = storage.GetCollisionFilter(index);
+			return true;
+		}
+	}
+
+	// Recomputes the sweep-and-prune candidate pairs for the current state and
+	// copies the deterministically sorted canonical keys into the caller's list.
+	// The headless SAP-vs-brute-force check uses this instead of the pairs from
+	// the last Step(), whose sleep flags may have changed during the tick.
+	public int ComputeBroadphasePairs(List<uint64> destination)
+	{
+		using (syncMonitor.Enter())
+		{
+			storage.UpdateAABBs();
+			broadphase.Update(storage, joints);
+
+			destination.Clear();
+			for (int i = 0; i < broadphase.pairs.Count; i++)
+				destination.Add(broadphase.pairs[i]);
+			return destination.Count;
+		}
+	}
+
+	public bool TryGetRenderTransform(BodyId id, float alpha, out Vector2D outPos, out float outRotation)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
+	}
+
+	// Deterministic lockstep/rollback entry point: the caller tags the mutation
+	// with the tick it must be applied for and a sender-assigned sequence id.
+	// Commands wait until the start of the Step() that reaches their targetTick,
+	// where they are sorted by (targetTick, sequenceId) before any physics runs.
+	public void QueueCommand(PhysicsCommand command)
+	{
+		using (syncMonitor.Enter())
+			commands.Enqueue(command);
+	}
+
+	public int GetPendingCommandCount()
+	{
+		using (syncMonitor.Enter())
+			return commands.Count;
+	}
+
+	// Narrowphase query for a single pair, used by debug overlays and the
+	// headless narrowphase checks. Callers must not retain the manifold across
+	// steps because contact points and impulses are rebuilt every tick.
+	public bool TryGetContact(BodyId bodyA, BodyId bodyB, out ContactManifold manifold)
+	{
+		using (syncMonitor.Enter())
+			return CollisionDetector.Detect(storage, bodyA, bodyB, out manifold);
+	}
+
+	// Appends every contact manifold for the pair; chain bodies produce one per
+	// overlapping segment (each carrying its (shapeIndex, segmentIndex) subKey).
+	// The caller's list is cleared first and reused across calls.
+	public int TryGetContacts(BodyId bodyA, BodyId bodyB, List<ContactManifold> manifolds)
+	{
+		using (syncMonitor.Enter())
+		{
+			manifolds.Clear();
+			return CollisionDetector.DetectAll(storage, bodyA, bodyB, manifolds);
+		}
+	}
+
+	// FNV-1a hash over the tick count, every active body in slot index order, the
+	// shape pools and the warm-start impulse mirror; two worlds with bit-identical
+	// state (including the cached impulses that drive the next tick) hash equally.
+	public uint64 ComputeStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses);
+	}
+
+	public uint64 ComputeBodyStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.ComputeBodies(storage, tickCount);
+	}
+
+	public uint64 ComputeShapeStateHash()
+	{
+		using (syncMonitor.Enter())
+			return StateHasher.ComputeShapes(shapes);
+	}
+
+	// Captures the whole simulation state into the world's reusable snapshot
+	// buffer. RestoreSnapshot() rewinds to that capture.
+	public void SaveSnapshot()
+	{
+		using (syncMonitor.Enter())
+			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, snapshotBuffer);
+	}
+
+	public bool RestoreSnapshot()
+	{
+		using (syncMonitor.Enter())
+		{
+			uint64 restoredTick;
+			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, snapshotBuffer))
+				return false;
+
+			tickCount = restoredTick;
+			jointEvents.Clear();
+			RebuildManifoldCache();
+			return true;
+		}
+	}
+
+	public void Simulate()
+	{
+		if (running)
+			return;
+
+		stopwatch.Start();
+		running = true;
+		simThread = new Thread(new => physicsLoop);
+		simThread.Start(false);
+	}
+
+	public void Stop()
+	{
+		if (!running)
+			return;
+
+		running = false;
+		if (simThread != null)
+		{
+			simThread.Join();
+			DeleteAndNullify!(simThread);
+		}
+		stopwatch.Stop();
+	}
+
+	private void physicsLoop()
+	{
+		double nextStepTime = stopwatch.Elapsed.TotalSeconds;
+
+		while (running)
+		{
+			double now = stopwatch.Elapsed.TotalSeconds;
+			if (now >= nextStepTime)
+			{
+				float deltaTime = fixedDeltaTime;
+				Step(deltaTime);
+				nextStepTime += deltaTime;
+
+				if (now - nextStepTime > PhysicsSettings.MaxFrameTime)
+					nextStepTime = now + deltaTime;
+			}
+			else
+			{
+				double remainingMs = (nextStepTime - now) * 1000.0;
+				if (remainingMs > 2.0)
+					Thread.Sleep((int32)(remainingMs - 1.5));
+				else
+					Thread.Yield();
+			}
+		}
+	}
+
+	// Stage context passed by pointer to the dispatch callbacks. Function pointers
+	// and a shared read-only context (never a delegate) keep every DispatchRange
+	// call allocation free.
+	private struct StepContext
+	{
+		public BodyStorage storage;
+		public ImpulseSolver solver;
+		public AABB worldBounds;
+		public bool useWorldBounds;
+		public Vector2D gravity;
+		public float deltaTime;
+	}
+
+	private struct NarrowphaseContext
+	{
+		public BodyStorage storage;
+		public List<uint64> pairs;
+		public List<List<ContactManifold>> slices;
+		public List<int> sliceStarts;
+	}
+
+	// Advances the simulation by one fixed step:
+	//   1. parallel velocity integration (gravity/forces/damping),
+	//   2. parallel AABB refresh and serial sweep-and-prune broadphase,
+	//   3. parallel narrowphase slices merged in pair order,
+	//   4. serial wake propagation, events and greedy constraint-graph coloring,
+	//   5. color-major constraints, serial warm start, parallel per-color velocity
+	//      iterations, parallel position integration, parallel per-color NGS,
+	//   6. parallel rest-timer update, serial island sleep and the serial
+	//      cache/render swap.
+	// Every buffer used here is owned and reused, so a steady-state step performs
+	// no heap allocation. Public so lockstep clients and deterministic test
+	// harnesses can drive the world manually; Simulate() wraps it in a wall-clock
+	// fixed-timestep loop for interactive demos.
+	// Advances by this world's fixedDeltaTime.
+	public void Step()
+	{
+		Step(fixedDeltaTime);
+	}
+
+	public void Step(float deltaTime)
+	{
+		using (syncMonitor.Enter())
+		{
+			ApplyPendingCommands(tickCount);
+
+			int count = storage.generations.Count;
+
+			StepContext context = .();
+			context.storage = storage;
+			context.solver = solver;
+			context.worldBounds = worldBounds;
+			context.useWorldBounds = useWorldBounds;
+			context.gravity = worldGravity;
+			context.deltaTime = deltaTime;
+
+			// 1. Velocity integration on 1:1 body slots. Positions move after the
+			// solver, so contacts are detected on start-of-tick transforms.
+			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+
+			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
+			// Joints with collideConnected == false drop their pair here.
+			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
+			broadphase.Update(storage, joints);
+
+			// 3. Narrowphase over disjoint candidate-pair slices.
+			eventBuffer.Clear();
+			stepManifolds.Clear();
+			int pairCount = broadphase.pairs.Count;
+			int sliceCount = ComputeSliceCount(pairCount);
+			PrepareSlices(pairCount, sliceCount);
+
+			NarrowphaseContext narrowphaseContext = .();
+			narrowphaseContext.storage = storage;
+			narrowphaseContext.pairs = broadphase.pairs;
+			narrowphaseContext.slices = workerManifolds;
+			narrowphaseContext.sliceStarts = sliceStarts;
+			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);
+
+			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
+			// manifold list, all in candidate-pair order. Jointed bodies wake their
+			// partners before the solver runs.
+			MergeSolidManifolds(sliceCount, deltaTime);
+			WakeJointPartners();
+
+			// 5. Assemble joint rows, build the combined coloring list (all contacts
+			// by pair key, then all active joints by type/index) and run greedy
+			// coloring over both.
+			jointSolver.Assemble(storage, joints, deltaTime);
+			BuildColoringItems();
+			constraintGraph.AssignColors(storage, coloringItems);
+
+			// 6. Build solver constraints color-major and record every color's block
+			// range. One block is one manifold or one joint, so its rows always run
+			// in the same worker callback.
+			solver.Begin();
+			colorBlockStarts.Clear();
+			colorBlockStarts.Add(0);
+			int colorCount = constraintGraph.ColorCount;
+			for (int color = 0; color < colorCount; color++)
+			{
+				int itemStart = constraintGraph.GetColorStart(color);
+				int itemEnd = constraintGraph.GetColorEnd(color);
+				for (int position = itemStart; position < itemEnd; position++)
+				{
+					ConstraintItem item = constraintGraph.GetItem(position);
+					if (item.kind == .Contact)
+						solver.AddManifold(storage, stepManifolds[item.payload], item.payload, manifoldCache);
+					else
+						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload));
+				}
+				colorBlockStarts.Add(solver.BlockCount);
+			}
+
+			// 7. Serial warm start, then the per-color parallel velocity iterations.
+			// A color batch never contains two manifolds that share a mutable body,
+			// so every dispatch writes disjoint body state.
+			solver.WarmStart(storage);
+			for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+			{
+				for (int color = 0; color < colorCount; color++)
+				{
+					int start = colorBlockStarts[color];
+					int rangeCount = colorBlockStarts[color + 1] - start;
+					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolveVelocityBlockBody, &context);
+				}
+			}
+
+			// 8. Integrate positions (parallel), including world-bounds clamping.
+			jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+
+			// 9. Per-color parallel NGS position corrections.
+			for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
+			{
+				for (int color = 0; color < colorCount; color++)
+				{
+					int start = colorBlockStarts[color];
+					int rangeCount = colorBlockStarts[color + 1] - start;
+					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolvePositionBlockBody, &context);
+				}
+			}
+
+			// 10. Publish impulses and the warm-start cache, evaluate sleep in
+			// parallel, refresh AABBs and render buffers, advance the tick.
+			solver.PublishImpulses(stepManifolds);
+			PublishManifoldCache();
+
+			// Joint impulses, reaction forces and break events (deterministically
+			// queued for tickCount + 1 so this tick's hash is unaffected).
+			jointEvents.Clear();
+			jointSolver.Publish(storage, joints, deltaTime, jointEvents);
+			EnqueueJointBreaks();
+
+			// Auto-sleep uses the post-solver velocity, so a body resting on a
+			// contact still counts down instead of being kept awake by gravity.
+			// The parallel pass only accumulates rest timers; the serial island
+			// pass is what actually sleeps a connected pile atomically.
+			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
+			SleepIslands();
+			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
+
+			storage.PublishRenderState();
+			lastStepTime = stopwatch.Elapsed.TotalSeconds;
+			tickCount++;
+		}
+	}
+
+	// Spreads the candidate pairs over a bounded number of slices. More slices than
+	// pool threads keep the pool's 16-element chunked claiming balanced, while each
+	// slice still writes to its own list.
+	private int ComputeSliceCount(int pairCount)
+	{
+		if (pairCount <= 0)
+			return 0;
+		if (jobs.WorkerCount == 0)
+			return 1;
+		return Math.Clamp(Math.Min(jobs.TotalThreadCount * SlicesPerWorker, pairCount), 1, workerManifolds.Count);
+	}
+
+	// Contiguous slice ranges. Integer division of pairCount * slice / sliceCount
+	// is exact, deterministic and handles empty slices.
+	private void PrepareSlices(int pairCount, int sliceCount)
+	{
+		sliceStarts.Resize(sliceCount + 1);
+		if (sliceCount <= 0)
+		{
+			sliceStarts[0] = 0;
+			return;
+		}
+
+		for (int slice = 0; slice <= sliceCount; slice++)
+			sliceStarts[slice] = (int)((int64)pairCount * slice / sliceCount);
+	}
+
+	// One worker body per slice: clears the slice's reusable list and appends the
+	// manifolds of every pair in the slice, preserving pair order.
+	private static void DetectManifoldsSlice(void* rawContext, int32 sliceIndex)
+	{
+		NarrowphaseContext* context = (NarrowphaseContext*)rawContext;
+		List<ContactManifold> manifolds = context.slices[sliceIndex];
+		manifolds.Clear();
+
+		int start = context.sliceStarts[sliceIndex];
+		int end = context.sliceStarts[sliceIndex + 1];
+		BodyStorage storage = context.storage;
+		for (int pairIndex = start; pairIndex < end; pairIndex++)
+		{
+			uint64 pairKey = context.pairs[pairIndex];
+			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
+			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
+		}
+	}
+
+	// Serial merge in slice order, which is exactly broadphase pair order. Wake
+	// propagation, event emission and the solid manifold list are all built here so
+	// none of them depends on which worker produced a manifold.
+	private void MergeSolidManifolds(int sliceCount, float deltaTime)
+	{
+		int bodyCount = storage.generations.Count;
+		awakeAtMerge.Resize(bodyCount);
+		for (int i = 0; i < bodyCount; i++)
+			awakeAtMerge[i] = IsAwakeDynamic(i);
+
+		for (int slice = 0; slice < sliceCount; slice++)
+		{
+			List<ContactManifold> manifolds = workerManifolds[slice];
+			for (int manifoldIndex = 0; manifoldIndex < manifolds.Count; manifoldIndex++)
+			{
+				ContactManifold manifold = manifolds[manifoldIndex];
+				if (manifold.pointCount <= 0)
+					continue;
+
+				if (manifold.isSensor)
+				{
+					RecordSensorEvent(manifold);
+					continue;
+				}
+
+				// Wake-on-touch: only an awake dynamic body that is genuinely
+				// moving at the contact wakes a sleeping one, so a settled pile
+				// does not wake itself ring by ring just because one body stirred.
+				int indexA;
+				int indexB;
+				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
+				bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
+				if (validA && validB)
+				{
+					bool sleepingA = storage.IsSleeping(indexA);
+					bool sleepingB = storage.IsSleeping(indexB);
+					if (sleepingA != sleepingB)
+					{
+						int awakeIndex = sleepingA ? indexB : indexA;
+						int sleepingIndex = sleepingA ? indexA : indexB;
+						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime))
+							storage.WakeBody(sleepingIndex);
+					}
+				}
+
+				eventBuffer.AddContact(manifold);
+				stepManifolds.Add(manifold);
+			}
+		}
+	}
+
+	// Decides whether an awake body would actually move the sleeping one it touches.
+	// Reconstructs the body's velocity from before this tick's gravity was added -
+	// so a body merely resting on its neighbour reads as still - and asks whether
+	// it is moving at the contact point faster than the sleep tolerance. Bodies
+	// woken earlier in this same merge are excluded: they were not integrated and
+	// would otherwise read as a phantom gravity fall and wake the next ring.
+	private bool WouldMoveNeighbor(BodyStorage storage, int awakeIndex, ContactManifold manifold, float deltaTime)
+	{
+		if (awakeIndex < 0 || awakeIndex >= awakeAtMerge.Count || !awakeAtMerge[awakeIndex])
+			return false;
+
+		Vector2D velocity = storage.velocities[awakeIndex] * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
+			- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
+		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
+
+		Vector2D contactPoint = manifold.points[0].position;
+		Vector2D r = contactPoint - storage.positions[awakeIndex];
+		Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
+
+		float threshold = PhysicsSettings.LinearSleepTolerance;
+		return contactVelocity.LengthSquared > threshold * threshold;
+	}
+
+	private static void IntegrateVelocityBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+
+		BodyFlags flags = storage.flags[index];
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+			return;
+
+		storage.prevPositions[index] = storage.positions[index];
+		storage.prevRotations[index] = storage.rotations[index];
+
+		if (storage.motions[index] == .Kinematic)
+		{
+			// No dynamics: a target sets the velocity that lands exactly on it.
+			if (storage.hasTargets[index])
+			{
+				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * (1.0f / context.deltaTime);
+				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * (1.0f / context.deltaTime);
+			}
+			return;
+		}
+
+		bool freezeRotation = flags.HasFlag(.FreezeRotation);
+		float deltaTime = context.deltaTime;
+
+		Vector2D velocity = storage.velocities[index];
+		velocity += (storage.forces[index] * storage.invMasses[index]
+			+ context.gravity * storage.gravityScales[index]) * deltaTime;
+
+		float angularVelocity = storage.angularVelocities[index];
+		if (!freezeRotation)
+			angularVelocity += storage.torques[index] * storage.invInertias[index] * deltaTime;
+
+		velocity *= 1.0f / (1.0f + storage.linearDampings[index] * deltaTime);
+		angularVelocity *= 1.0f / (1.0f + storage.angularDampings[index] * deltaTime);
+
+		storage.velocities[index] = velocity;
+		storage.angularVelocities[index] = angularVelocity;
+
+		storage.forces[index] = .Zero;
+		storage.torques[index] = 0.0f;
+	}
+
+	private static void IntegratePositionBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+
+		BodyFlags flags = storage.flags[index];
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+			return;
+
+		storage.positions[index] += storage.velocities[index] * context.deltaTime;
+
+		if (!flags.HasFlag(.FreezeRotation))
+			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;
+
+		if (storage.motions[index] == .Kinematic)
+		{
+			// Land exactly on the target; velocity stays so contacts see the motion.
+			if (storage.hasTargets[index])
+			{
+				storage.positions[index] = storage.targetPositions[index];
+				storage.rotations[index] = storage.targetRotations[index];
+			}
+			return;
+		}
+
+		// Each body clamps itself, so the world-bounds pass needs no barrier of its
+		// own and stays deterministic per slot.
+		if (context.useWorldBounds)
+			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds);
+	}
+
+	private static void UpdateAABBBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		BodyStorage storage = context.storage;
+		if (!storage.active[index])
+			return;
+		storage.bodyAABBs[index] = storage.ComputeAABB(index);
+	}
+
+	private static void UpdateSleepBody(void* rawContext, int32 index)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.storage.UpdateSleepTimer(index, context.deltaTime);
+	}
+
+	// One island per connected component of awake dynamic bodies linked by solid
+	// contacts. Static bodies are not members (they cannot sleep), and sleeping
+	// bodies are not members (wake-on-touch already woke anyone an awake body
+	// actually touches). An island sleeps atomically once every member has been
+	// resting for TimeToSleep, which is what stops a settled pile from waking
+	// itself forever.
+	private void SleepIslands()
+	{
+		int count = storage.generations.Count;
+		if (count <= 0)
+			return;
+
+		sleepParents.Resize(count);
+		sleepRootTimers.Resize(count);
+		sleepPinnedRoots.Resize(count);
+		for (int i = 0; i < count; i++)
+		{
+			sleepParents[i] = i;
+			sleepRootTimers[i] = float.MaxValue;
+			sleepPinnedRoots[i] = false;
+		}
+
+		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		{
+			ContactManifold manifold = stepManifolds[manifoldIndex];
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+				continue;
+			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+				continue;
+			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+				continue;
+
+			UnionSleep(indexA, indexB);
+		}
+
+		// Joint edges make a jointed pair one island, so half of it can never
+		// sleep while the other half drifts away.
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			JointMeta meta = joints.metas[jointIndex];
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (!meta.bodyB.IsValid)
+				continue;
+
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(meta.bodyA, out indexA))
+				continue;
+			if (!storage.TryGetIndex(meta.bodyB, out indexB))
+				continue;
+			if (!IsAwakeDynamic(indexA) || !IsAwakeDynamic(indexB))
+				continue;
+
+			UnionSleep(indexA, indexB);
+		}
+
+		for (int i = 0; i < count; i++)
+		{
+			if (!IsAwakeDynamic(i))
+				continue;
+			int root = FindSleepRoot(i);
+			float timer = storage.sleepTimers[i];
+			if (timer < sleepRootTimers[root])
+				sleepRootTimers[root] = timer;
+		}
+
+		// Springs, motors and active limits keep their island awake.
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			JointMeta meta = joints.metas[jointIndex];
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (!meta.flags.HasFlag(.UseSpring) && !meta.flags.HasFlag(.EnableMotor) && !meta.flags.HasFlag(.EnableLimit))
+				continue;
+
+			int index;
+			if (storage.TryGetIndex(meta.bodyA, out index) && IsAwakeDynamic(index))
+				sleepPinnedRoots[FindSleepRoot(index)] = true;
+			if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out index) && IsAwakeDynamic(index))
+				sleepPinnedRoots[FindSleepRoot(index)] = true;
+		}
+
+		for (int i = 0; i < count; i++)
+		{
+			if (!IsAwakeDynamic(i))
+				continue;
+			int root = FindSleepRoot(i);
+			if (!sleepPinnedRoots[root] && sleepRootTimers[root] >= PhysicsSettings.TimeToSleep)
+				storage.SleepBody(i);
+		}
+	}
+
+	// Union by lowest slot keeps the parent tree deterministic; path compression
+	// keeps the near-linear cost in practice.
+	private void UnionSleep(int indexA, int indexB)
+	{
+		int rootA = FindSleepRoot(indexA);
+		int rootB = FindSleepRoot(indexB);
+		if (rootA == rootB)
+			return;
+		if (rootA < rootB)
+			sleepParents[rootB] = rootA;
+		else
+			sleepParents[rootA] = rootB;
+	}
+
+	private int FindSleepRoot(int index)
+	{
+		int root = index;
+		while (sleepParents[root] != root)
+			root = sleepParents[root];
+
+		int current = index;
+		while (sleepParents[current] != current)
+		{
+			int next = sleepParents[current];
+			sleepParents[current] = root;
+			current = next;
+		}
+		return root;
+	}
+
+	private bool IsAwakeDynamic(int index)
+	{
+		return storage.active[index]
+			&& !storage.flags[index].HasFlag(.IsStatic)
+			&& storage.motions[index] != .Kinematic
+			&& !storage.flags[index].HasFlag(.IsSleeping);
+	}
+
+	// A jointed body wakes its sleeping partner, iterating to a fixed point so a
+	// whole chain wakes from one end. Bounded by the joint count.
+	private void WakeJointPartners()
+	{
+		if (joints.metas.Count == 0)
+			return;
+
+		bool changed = true;
+		int passes = 0;
+		while (changed && passes <= joints.metas.Count)
+		{
+			changed = false;
+			for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+			{
+				JointMeta meta = joints.metas[jointIndex];
+				if (!meta.active || !meta.flags.HasFlag(.Enabled))
+					continue;
+				if (!meta.bodyB.IsValid)
+					continue;
+
+				int indexA;
+				int indexB;
+				if (!storage.TryGetIndex(meta.bodyA, out indexA))
+					continue;
+				if (!storage.TryGetIndex(meta.bodyB, out indexB))
+					continue;
+
+				if (IsAwakeDynamic(indexA) && storage.IsSleeping(indexB))
+				{
+					storage.WakeBody(indexB);
+					changed = true;
+				}
+				else if (IsAwakeDynamic(indexB) && storage.IsSleeping(indexA))
+				{
+					storage.WakeBody(indexA);
+					changed = true;
+				}
+			}
+			passes++;
+		}
+	}
+
+	// Contacts first (pair-key order), then active joint blocks (type/index
+	// order). This is the deterministic assembly order Section 1.3 requires.
+	private void BuildColoringItems()
+	{
+		coloringItems.Clear();
+
+		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		{
+			ContactManifold manifold = stepManifolds[manifoldIndex];
+			int indexA;
+			int indexB;
+			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+				indexA = -1;
+			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+				indexB = -1;
+
+			ConstraintItem item = .();
+			item.indexA = indexA;
+			item.indexB = indexB;
+			item.indexC = -1;
+			item.indexD = -1;
+			item.payload = manifoldIndex;
+			item.kind = .Contact;
+			coloringItems.Add(item);
+		}
+
+		for (int jointIndex = 0; jointIndex < joints.metas.Count; jointIndex++)
+		{
+			if (jointSolver.GetRowCount(jointIndex) <= 0)
+				continue;
+
+			// The joint's first row carries every body the block can write. For a
+			// Gear joint that is up to four slots (its row couples two referenced
+			// joints), so the whole geared set is colored as one unit.
+			int indexA;
+			int indexB;
+			int indexC;
+			int indexD;
+			if (!jointSolver.TryGetRowBodySlots(jointIndex, out indexA, out indexB, out indexC, out indexD))
+				continue;
+
+			ConstraintItem item = .();
+			item.indexA = indexA;
+			item.indexB = indexB;
+			item.indexC = indexC;
+			item.indexD = indexD;
+			item.payload = jointIndex;
+			item.kind = .Joint;
+			coloringItems.Add(item);
+		}
+	}
+
+	// Break events were sorted by JointId in the publish phase, so the destroy
+	// commands enter the queue in a deterministic order for tickCount + 1.
+	private void EnqueueJointBreaks()
+	{
+		if (jointEvents.breakEvents.Count == 0)
+			return;
+
+		jointEvents.SortByJointId();
+		totalJointBreakCount += jointEvents.breakEvents.Count;
+		for (int i = 0; i < jointEvents.breakEvents.Count; i++)
+		{
+			JointBreakEvent event = jointEvents.breakEvents[i];
+			PhysicsCommand command = PhysicsCommand.DestroyJoint(event.joint, tickCount + 1, commands.NextSequenceId());
+			commands.Enqueue(command);
+		}
+	}
+
+	private void WakeJointBodies(JointId id)
+	{
+		int index;
+		if (!joints.TryGetMeta(id, out index))
+			return;
+
+		JointMeta meta = joints.metas[index];
+		int bodyIndex;
+		if (storage.TryGetIndex(meta.bodyA, out bodyIndex))
+			storage.WakeBody(bodyIndex);
+		if (meta.bodyB.IsValid && storage.TryGetIndex(meta.bodyB, out bodyIndex))
+			storage.WakeBody(bodyIndex);
+	}
+
+	private static void SolveVelocityBlockBody(void* rawContext, int32 blockIndex)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.solver.SolveVelocityBlockAt(context.storage, blockIndex);
+	}
+
+	private static void SolvePositionBlockBody(void* rawContext, int32 blockIndex)
+	{
+		StepContext* context = (StepContext*)rawContext;
+		context.solver.SolvePositionBlockAt(context.storage, blockIndex);
+	}
+
+	private void RecordSensorEvent(ContactManifold manifold)
+	{
+		int indexA;
+		int indexB;
+		bool sensorA = storage.TryGetIndex(manifold.bodyA, out indexA) && storage.IsBodySensor(indexA);
+		bool sensorB = storage.TryGetIndex(manifold.bodyB, out indexB) && storage.IsBodySensor(indexB);
+
+		BodyId sensorBody = manifold.bodyA;
+		BodyId otherBody = manifold.bodyB;
+		if (!sensorA && sensorB)
+		{
+			sensorBody = manifold.bodyB;
+			otherBody = manifold.bodyA;
+		}
+
+		eventBuffer.AddSensor(manifold, sensorBody, otherBody);
+	}
+
+	// Replaces the warm-start cache with this tick's solved manifolds and fills the
+	// flat snapshot mirror. Both structures are cleared and refilled without
+	// allocating once their capacity has grown to the scene's contact count.
+	private void PublishManifoldCache()
+	{
+		manifoldCache.Clear();
+		warmStartImpulses.Clear();
+
+		for (int i = 0; i < stepManifolds.Count; i++)
+		{
+			var manifold = ref stepManifolds[i];
+			SetCacheEntry(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), manifold);
+
+			for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
+			{
+				var point = ref manifold.points[pointIndex];
+				warmStartImpulses.Add(.(
+					manifold.pairKey,
+					manifold.subKey,
+					point.featureId,
+					point.position,
+					point.normalImpulse,
+					point.tangentImpulse));
+			}
+		}
+	}
+
+	private void SetCacheEntry(uint64 key, ContactManifold manifold)
+	{
+		uint64* existingKey;
+		ContactManifold* existingValue;
+		if (manifoldCache.TryGetRef(key, out existingKey, out existingValue))
+		{
+			*existingValue = manifold;
+			return;
+		}
+
+		manifoldCache.Add(key, manifold);
+	}
+
+	// Snapshot restore path: rebuilds manifoldCache from the restored flat impulse
+	// list. Points of one manifold arrive consecutively because PublishManifoldCache
+	// emits them in manifold order.
+	private void RebuildManifoldCache()
+	{
+		manifoldCache.Clear();
+
+		bool hasCurrent = false;
+		uint64 currentKey = 0;
+		ContactManifold current = .();
+
+		for (int i = 0; i < warmStartImpulses.Count; i++)
+		{
+			var impulse = warmStartImpulses[i];
+			uint64 key = ContactManifold.ComputeCacheKey(impulse.pairKey, impulse.subKey);
+
+			if (!hasCurrent || key != currentKey)
+			{
+				if (hasCurrent)
+					SetCacheEntry(currentKey, current);
+
+				current = .();
+				current.pairKey = impulse.pairKey;
+				current.subKey = impulse.subKey;
+				currentKey = key;
+				hasCurrent = true;
+			}
+
+			if (current.pointCount >= ContactManifold.MaxPoints)
+				continue;
+
+			ContactPoint point = .();
+			point.featureId = impulse.featureId;
+			point.position = impulse.position;
+			point.normalImpulse = impulse.normalImpulse;
+			point.tangentImpulse = impulse.tangentImpulse;
+			current.points[current.pointCount] = point;
+			current.pointCount++;
+		}
+
+		if (hasCurrent)
+			SetCacheEntry(currentKey, current);
+	}
+
+	// Local mutations keep the classic "set then read" behavior: the command is
+	// tagged with the current tick and applied immediately outside a step.
+	// Deterministic callers use QueueCommand with explicit (targetTick, sequenceId).
+	private void QueueLocal(PhysicsCommand command)
+	{
+		var queued = command;
+		queued.targetTick = tickCount;
+		queued.sequenceId = commands.NextSequenceId();
+		commands.Enqueue(queued);
+		ApplyPendingCommands(tickCount);
+	}
+
+	private void ApplyPendingCommands(uint64 tick)
+	{
+		var due = commands.ExtractDue(tick);
+		for (int i = 0; i < due.Count; i++)
+			ApplyCommand(due[i]);
+	}
+
+	private void ApplyCommand(PhysicsCommand command)
+	{
+		switch (command.type)
+		{
+		case .SetPosition:
+			storage.SetPosition(command.body, command.vector);
+		case .SetRotation:
+			storage.SetRotation(command.body, command.scalar);
+		case .SetVelocity:
+			storage.SetVelocity(command.body, command.vector);
+		case .SetAngularVelocity:
+			storage.SetAngularVelocity(command.body, command.scalar);
+		case .SetMass:
+			storage.SetMass(command.body, command.scalar);
+		case .SetMassFromDensity:
+			storage.SetMassFromDensity(command.body);
+		case .SetShapeDensity:
+			storage.SetShapeDensity(command.shape, command.scalar);
+		case .SetGravityScale:
+			storage.SetGravityScale(command.body, command.scalar);
+		case .SetStatic:
+			storage.SetStatic(command.body, command.boolValue);
+		case .SetMotion:
+			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
+		case .SetKinematicTarget:
+			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
+		case .SetFreezeRotation:
+			storage.SetFreezeRotation(command.body, command.boolValue);
+		case .SetLinearDamping:
+			storage.SetLinearDamping(command.body, command.scalar);
+		case .SetAngularDamping:
+			storage.SetAngularDamping(command.body, command.scalar);
+		case .ApplyForce:
+			storage.ApplyForce(command.body, command.vector);
+		case .ApplyTorque:
+			storage.ApplyTorque(command.body, command.scalar);
+		case .ApplyForceAtPoint:
+			storage.ApplyForceAtPoint(command.body, command.vector, command.point);
+		case .ApplyImpulse:
+			storage.ApplyImpulse(command.body, command.vector);
+		case .ApplyAngularImpulse:
+			storage.ApplyAngularImpulse(command.body, command.scalar);
+		case .ClearForces:
+			storage.ClearForces(command.body);
+		case .WakeBody:
+			storage.WakeBody(command.body);
+		case .DestroyBody:
+			joints.DestroyJointsOfBody(command.body);
+			storage.Destroy(command.body);
+		case .RemoveShape:
+			storage.RemoveShape(command.shape);
+		case .CreateJoint:
+			joints.ApplyCreateJoint(command.joint, command.jointDef);
+		case .CreateRevoluteJoint:
+			joints.ApplyCreateRevoluteJoint(command.joint, command.revoluteDef);
+		case .CreatePrismaticJoint:
+			joints.ApplyCreatePrismaticJoint(command.joint, command.prismaticDef);
+		case .CreateWheelJoint:
+			joints.ApplyCreateWheelJoint(command.joint, command.wheelDef);
+		case .CreateWeldJoint:
+			joints.ApplyCreateWeldJoint(command.joint, command.weldDef);
+		case .CreateFrictionJoint:
+			joints.ApplyCreateFrictionJoint(command.joint, command.frictionDef);
+		case .CreateMotorJoint:
+			joints.ApplyCreateMotorJoint(command.joint, command.motorDef);
+		case .CreatePulleyJoint:
+			joints.ApplyCreatePulleyJoint(command.joint, command.pulleyDef);
+		case .CreateGearJoint:
+			joints.ApplyCreateGearJoint(command.joint, command.gearDef);
+		case .CreateGrooveJoint:
+			joints.ApplyCreateGrooveJoint(command.joint, command.grooveDef);
+		case .CreateRatchetJoint:
+			joints.ApplyCreateRatchetJoint(command.joint, command.ratchetDef);
+		case .CreateGenericJoint:
+			joints.ApplyCreateGenericJoint(command.joint, command.genericDef);
+		case .CreateMouseJoint:
+			joints.ApplyCreateMouseJoint(command.joint, command.mouseDef);
+		case .CreateDampedRotarySpring:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
+		case .CreateRotaryLimit:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
+		case .CreateSimpleMotor:
+			joints.ApplyCreateAuxJoint(command.joint, command.auxDef);
+		case .DestroyJoint:
+			WakeJointBodies(command.joint);
+			joints.Destroy(command.joint);
+		case .SetJointEnabled:
+			if (command.boolValue)
+				WakeJointBodies(command.joint);
+			joints.SetEnabled(command.joint, command.boolValue);
+		case .SetJointBreakThresholds:
+			joints.SetBreakThresholds(command.joint, command.scalar, command.scalar2);
+		case .SetJointMotor:
+			WakeJointBodies(command.joint);
+			joints.SetMotor(command.joint, command.boolValue, command.scalar, command.scalar2);
+		case .SetJointLimits:
+			WakeJointBodies(command.joint);
+			joints.SetLimits(command.joint, command.boolValue, command.scalar, command.scalar2);
+		case .SetJointSuspension:
+			WakeJointBodies(command.joint);
+			joints.SetSuspension(command.joint, command.scalar, command.scalar2);
+		case .SetJointWeldSoftness:
+			WakeJointBodies(command.joint);
+			joints.SetWeldSoftness(command.joint, command.scalar, command.scalar2);
+		case .SetJointFrictionLimits:
+			WakeJointBodies(command.joint);
+			joints.SetFrictionLimits(command.joint, command.scalar, command.scalar2);
+		case .SetJointMotorTarget:
+			WakeJointBodies(command.joint);
+			joints.SetMotorJointTarget(command.joint, command.vector, command.scalar, command.scalar2);
+		case .SetJointMotorLimits:
+			WakeJointBodies(command.joint);
+			joints.SetMotorJointLimits(command.joint, command.scalar, command.scalar2);
+		case .SetJointTarget:
+			WakeJointBodies(command.joint);
+			joints.SetTarget(command.joint, command.vector);
+		case .WakeJoint:
+			WakeJointBodies(command.joint);
+		default:
+			break;
+		}
+	}
+
+	public ~this()
+	{
+		Stop();
+
+		// The outer list only deletes its own storage; the per-slice lists are
+		// owned here.
+		for (int i = 0; i < workerManifolds.Count; i++)
+			delete workerManifolds[i];
+		workerManifolds.Clear();
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Ropes/Rope.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Ropes;
+
+// Builds a rope as a chain of capsule links pinned end-to-end by revolute joints.
+// The first link is pinned to a fixed world point, so the rope hangs and swings
+// like a rope while every link still collides with the rest of the world. All
+// links share one negative collision group, so the links themselves never collide
+// with each other (a rope folding onto itself would otherwise jitter).
+public static class Rope
+{
+	// Creates `linkCount` links spanning `start` to `end`. `links` receives each
+	// link body in order; `joints` receives the pin joints (joints[0] pins the
+	// first link to the world, joints[i] pins link i-1 to link i). Either list may
+	// be null when the caller does not need the handles. `groupIndex` must be
+	// negative; pass a distinct value per rope if separate ropes must also not
+	// collide with one another. Returns the number of links created.
+	public static int Build(PhysicsWorld world, Vector2D start, Vector2D end, int linkCount,
+		float radius = 0.08f, float linkMass = 0.2f,
+		List<Rigidbody> links = null, List<JointId> joints = null, int32 groupIndex = -1,
+		float restitution = 0.1f, float friction = 0.8f)
+	{
+		if (links != null)
+			links.Clear();
+		if (joints != null)
+			joints.Clear();
+		if (world == null || linkCount <= 0)
+			return 0;
+
+		Vector2D delta = end - start;
+		float totalLength = delta.Length;
+		if (totalLength <= 0.0001f)
+			return 0;
+
+		Vector2D direction = delta / totalLength;
+		float angle = PhysicsMath.Atan2(direction.y, direction.x);
+		float linkLength = totalLength / (float)linkCount;
+		float halfLength = linkLength * 0.5f;
+		CollisionFilter filter = CollisionFilter.Default;
+		filter.groupIndex = groupIndex;
+
+		BodyId previous = BodyId.Invalid;
+		for (int i = 0; i < linkCount; i++)
+		{
+			Vector2D center = start + direction * (linkLength * ((float)i + 0.5f));
+			Rigidbody link = world.AddBody(center, linkMass);
+			// The rotation command applies immediately, so the pin joints below see
+			// the oriented capsule and store the correct body-local anchors.
+			link.rotation = angle;
+			link.AddCapsuleShape(halfLength, radius, restitution, friction, .Zero, filter);
+			if (links != null)
+				links.Add(link);
+
+			JointId joint;
+			if (i == 0)
+				joint = world.AddRevoluteJoint(link.id, start);
+			else
+				joint = world.AddRevoluteJoint(previous, link.id, start + direction * (linkLength * (float)i));
+			if (joints != null)
+				joints.Add(joint);
+
+			previous = link.id;
+		}
+
+		return linkCount;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Serialization/PhysicsSnapshot.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Serialization;
+
+// Binary snapshot of every piece of state a rollback needs: the per-slot
+// BodyStorage arrays (including previous transforms, force accumulators and rest
+// timers), the whole ShapeStorage (typed pools, metadata, body shape lists and
+// free lists), the world tick count, and the warm-start impulse cache. Values
+// are written little-endian and floats are stored as their IEEE-754 bit pattern,
+// so a snapshot saved by one process restores bit-for-bit in another.
+//
+// The byte buffer belongs to the caller and is reused across saves: Clear() keeps
+// the capacity, so a steady-state rollback loop does not allocate.
+public static class PhysicsSnapshot
+{
+	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
+	public const uint32 FormatVersion = 13;
+
+	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	{
+		Writer writer = .(buffer);
+		writer.WriteU32(Magic);
+		writer.WriteU32(FormatVersion);
+		writer.WriteU64(tickCount);
+
+		int slotCount = storage.positions.Count;
+		writer.WriteI32(slotCount);
+		for (int i = 0; i < slotCount; i++)
+		{
+			writer.WriteBool(storage.active[i]);
+			writer.WriteU32(storage.generations[i]);
+			writer.WriteU8((uint8)storage.flags[i]);
+			writer.WriteU8((uint8)storage.massModes[i]);
+			writer.WriteU8((uint8)storage.motions[i]);
+			writer.WriteBool(storage.hasTargets[i]);
+			writer.WriteVector(storage.targetPositions[i]);
+			writer.WriteFloat(storage.targetRotations[i]);
+			writer.WriteI32((int32)storage.colliderTypes[i]);
+
+			writer.WriteVector(storage.positions[i]);
+			writer.WriteVector(storage.prevPositions[i]);
+			writer.WriteVector(storage.velocities[i]);
+			writer.WriteFloat(storage.rotations[i]);
+			writer.WriteFloat(storage.prevRotations[i]);
+			writer.WriteFloat(storage.angularVelocities[i]);
+
+			writer.WriteFloat(storage.masses[i]);
+			writer.WriteFloat(storage.invMasses[i]);
+			writer.WriteFloat(storage.inertias[i]);
+			writer.WriteFloat(storage.invInertias[i]);
+			writer.WriteVector(storage.centersOfMass[i]);
+			writer.WriteFloat(storage.gravityScales[i]);
+			writer.WriteFloat(storage.linearDampings[i]);
+			writer.WriteFloat(storage.angularDampings[i]);
+
+			writer.WriteVector(storage.forces[i]);
+			writer.WriteFloat(storage.torques[i]);
+			writer.WriteFloat(storage.sleepTimers[i]);
+			writer.WriteAABB(storage.bodyAABBs[i]);
+			writer.WriteTransform(storage.frontBuffer[i]);
+			writer.WriteTransform(storage.backBuffer[i]);
+		}
+
+		writer.WriteI32List(storage.freeSlots);
+		writer.WriteI32List(storage.firstJointIndices);
+
+		writer.WriteI32(shapes.circles.Count);
+		for (int i = 0; i < shapes.circles.Count; i++)
+		{
+			var circle = ref shapes.circles[i];
+			writer.WriteFloat(circle.radius);
+			writer.WriteVector(circle.offset);
+			writer.WriteFloat(circle.restitution);
+			writer.WriteFloat(circle.friction);
+		}
+
+		writer.WriteI32(shapes.boxes.Count);
+		for (int i = 0; i < shapes.boxes.Count; i++)
+		{
+			var shape = ref shapes.boxes[i];
+			writer.WriteVector(shape.halfExtents);
+			writer.WriteVector(shape.offset);
+			writer.WriteFloat(shape.restitution);
+			writer.WriteFloat(shape.friction);
+		}
+
+		writer.WriteI32(shapes.capsules.Count);
+		for (int i = 0; i < shapes.capsules.Count; i++)
+		{
+			var capsule = ref shapes.capsules[i];
+			writer.WriteVector(capsule.p1);
+			writer.WriteVector(capsule.p2);
+			writer.WriteFloat(capsule.radius);
+			writer.WriteFloat(capsule.restitution);
+			writer.WriteFloat(capsule.friction);
+		}
+
+		writer.WriteI32(shapes.polygons.Count);
+		for (int i = 0; i < shapes.polygons.Count; i++)
+		{
+			var polygon = ref shapes.polygons[i];
+			writer.WriteI32(polygon.count);
+			for (int v = 0; v < polygon.count && v < PolygonShape.MaxVertices; v++)
+			{
+				writer.WriteVector(polygon.vertices[v]);
+				writer.WriteVector(polygon.normals[v]);
+			}
+			writer.WriteFloat(polygon.restitution);
+			writer.WriteFloat(polygon.friction);
+		}
+
+		writer.WriteI32(shapes.segments.Count);
+		for (int i = 0; i < shapes.segments.Count; i++)
+		{
+			var segment = ref shapes.segments[i];
+			writer.WriteVector(segment.p1);
+			writer.WriteVector(segment.p2);
+			writer.WriteVector(segment.ghostPrev);
+			writer.WriteVector(segment.ghostNext);
+			writer.WriteBool(segment.hasGhostVertices);
+			writer.WriteBool(segment.isOneSided);
+			writer.WriteFloat(segment.restitution);
+			writer.WriteFloat(segment.friction);
+		}
+
+		writer.WriteI32(shapes.chains.Count);
+		for (int i = 0; i < shapes.chains.Count; i++)
+		{
+			var chain = ref shapes.chains[i];
+			writer.WriteI32(chain.start);
+			writer.WriteI32(chain.count);
+			writer.WriteBool(chain.loop);
+			writer.WriteFloat(chain.restitution);
+			writer.WriteFloat(chain.friction);
+		}
+
+		writer.WriteI32(shapes.metas.Count);
+		for (int i = 0; i < shapes.metas.Count; i++)
+		{
+			var meta = ref shapes.metas[i];
+			writer.WriteI32((int32)meta.type);
+			writer.WriteU32(meta.filter.categoryBits);
+			writer.WriteU32(meta.filter.maskBits);
+			writer.WriteI32(meta.filter.groupIndex);
+			writer.WriteFloat(meta.restitution);
+			writer.WriteFloat(meta.friction);
+			writer.WriteFloat(meta.density);
+			writer.WriteI32(meta.bodyIndex);
+			writer.WriteI32(meta.nextShapeIndex);
+			writer.WriteI32(meta.poolIndex);
+			writer.WriteU32(meta.generation);
+			writer.WriteBool(meta.active);
+			writer.WriteBool(meta.isSensor);
+		}
+
+		writer.WriteI32List(shapes.firstShapeIndices);
+		writer.WriteI32(shapes.chainVertices.Count);
+		for (int i = 0; i < shapes.chainVertices.Count; i++)
+			writer.WriteVector(shapes.chainVertices[i]);
+
+		writer.WriteI32List(shapes.freeMetas);
+		writer.WriteI32List(shapes.freeCircles);
+		writer.WriteI32List(shapes.freeBoxes);
+		writer.WriteI32List(shapes.freeCapsules);
+		writer.WriteI32List(shapes.freePolygons);
+		writer.WriteI32List(shapes.freeSegments);
+		writer.WriteI32List(shapes.freeChains);
+		writer.WriteI32List(shapes.freeChainStarts);
+		writer.WriteI32List(shapes.freeChainCounts);
+
+		// Joint section (v11): metadata, the Distance/Revolute/Prismatic/Wheel/
+		// Mouse/Aux/Weld/Friction/Motor/Pulley/Gear/Groove/Ratchet/Generic typed
+		// pools (including accumulated warm-start impulses) and every free list.
+		writer.WriteI32(joints.metas.Count);
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			var meta = ref joints.metas[i];
+			writer.WriteU8((uint8)meta.type);
+			writer.WriteU32(meta.bodyA.index);
+			writer.WriteU32(meta.bodyA.generation);
+			writer.WriteU32(meta.bodyB.index);
+			writer.WriteU32(meta.bodyB.generation);
+			writer.WriteI32(meta.poolIndex);
+			writer.WriteI32(meta.nextJointIndexA);
+			writer.WriteI32(meta.nextJointIndexB);
+			writer.WriteU32(meta.generation);
+			writer.WriteBool(meta.active);
+			writer.WriteU32((uint32)(uint16)meta.flags);
+			writer.WriteFloat(meta.breakForce);
+			writer.WriteFloat(meta.breakTorque);
+			writer.WriteFloat(meta.reactionForce);
+			writer.WriteFloat(meta.reactionTorque);
+		}
+
+		writer.WriteI32(joints.distanceJoints.Count);
+		for (int i = 0; i < joints.distanceJoints.Count; i++)
+		{
+			var joint = ref joints.distanceJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.minLength);
+			writer.WriteFloat(joint.maxLength);
+			writer.WriteFloat(joint.restLength);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		writer.WriteI32(joints.revoluteJoints.Count);
+		for (int i = 0; i < joints.revoluteJoints.Count; i++)
+		{
+			var joint = ref joints.revoluteJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.lowerAngle);
+			writer.WriteFloat(joint.upperAngle);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorTorque);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteVector(joint.pointImpulse);
+			writer.WriteFloat(joint.lowerImpulse);
+			writer.WriteFloat(joint.upperImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.prismaticJoints.Count);
+		for (int i = 0; i < joints.prismaticJoints.Count; i++)
+		{
+			var joint = ref joints.prismaticJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteVector(joint.localAxisA);
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.lowerTranslation);
+			writer.WriteFloat(joint.upperTranslation);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorForce);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.lowerImpulse);
+			writer.WriteFloat(joint.upperImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.wheelJoints.Count);
+		for (int i = 0; i < joints.wheelJoints.Count; i++)
+		{
+			var joint = ref joints.wheelJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteVector(joint.localAxisA);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorTorque);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.springImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.mouseJoints.Count);
+		for (int i = 0; i < joints.mouseJoints.Count; i++)
+		{
+			var joint = ref joints.mouseJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.target);
+			writer.WriteFloat(joint.maxForce);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteVector(joint.pointImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		writer.WriteI32(joints.auxJoints.Count);
+		for (int i = 0; i < joints.auxJoints.Count; i++)
+		{
+			var joint = ref joints.auxJoints[i];
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.restAngle);
+			writer.WriteFloat(joint.lowerAngle);
+			writer.WriteFloat(joint.upperAngle);
+			writer.WriteFloat(joint.motorSpeed);
+			writer.WriteFloat(joint.maxMotorTorque);
+			writer.WriteFloat(joint.frequency);
+			writer.WriteFloat(joint.dampingRatio);
+			writer.WriteFloat(joint.springImpulse);
+			writer.WriteFloat(joint.lowerImpulse);
+			writer.WriteFloat(joint.upperImpulse);
+			writer.WriteFloat(joint.motorImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.weldJoints.Count);
+		for (int i = 0; i < joints.weldJoints.Count; i++)
+		{
+			var joint = ref joints.weldJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.stiffness);
+			writer.WriteFloat(joint.damping);
+			writer.WriteVector(joint.pointImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.frictionJoints.Count);
+		for (int i = 0; i < joints.frictionJoints.Count; i++)
+		{
+			var joint = ref joints.frictionJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.maxForce);
+			writer.WriteFloat(joint.maxTorque);
+			writer.WriteVector(joint.linearImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.motorJoints.Count);
+		for (int i = 0; i < joints.motorJoints.Count; i++)
+		{
+			var joint = ref joints.motorJoints[i];
+			writer.WriteVector(joint.linearOffset);
+			writer.WriteFloat(joint.angularOffset);
+			writer.WriteFloat(joint.correctionFactor);
+			writer.WriteFloat(joint.maxForce);
+			writer.WriteFloat(joint.maxTorque);
+			writer.WriteVector(joint.linearImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.pulleyJoints.Count);
+		for (int i = 0; i < joints.pulleyJoints.Count; i++)
+		{
+			var joint = ref joints.pulleyJoints[i];
+			writer.WriteVector(joint.groundAnchorA);
+			writer.WriteVector(joint.groundAnchorB);
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteFloat(joint.lengthA);
+			writer.WriteFloat(joint.lengthB);
+			writer.WriteFloat(joint.ratio);
+			writer.WriteFloat(joint.constant);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		// Gear references are serialized as full JointIds (index + generation), so
+		// a restored gear names exactly the same two joints.
+		writer.WriteI32(joints.gearJoints.Count);
+		for (int i = 0; i < joints.gearJoints.Count; i++)
+		{
+			var joint = ref joints.gearJoints[i];
+			writer.WriteU32(joint.jointA.index);
+			writer.WriteU32(joint.jointA.generation);
+			writer.WriteU32(joint.jointB.index);
+			writer.WriteU32(joint.jointB.generation);
+			writer.WriteFloat(joint.ratio);
+			writer.WriteFloat(joint.constant);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		writer.WriteI32(joints.grooveJoints.Count);
+		for (int i = 0; i < joints.grooveJoints.Count; i++)
+		{
+			var joint = ref joints.grooveJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localGrooveB);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.perpImpulse);
+			writer.WriteFloat(joint.axialImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+		}
+
+		// The latched tooth is solver state, so it is serialized with the tuning
+		// values to keep rollback bit-exact.
+		writer.WriteI32(joints.ratchetJoints.Count);
+		for (int i = 0; i < joints.ratchetJoints.Count; i++)
+		{
+			var joint = ref joints.ratchetJoints[i];
+			writer.WriteFloat(joint.referenceAngle);
+			writer.WriteFloat(joint.pitch);
+			writer.WriteFloat(joint.phase);
+			writer.WriteFloat(joint.toothAngle);
+			writer.WriteFloat(joint.impulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32(joints.genericJoints.Count);
+		for (int i = 0; i < joints.genericJoints.Count; i++)
+		{
+			var joint = ref joints.genericJoints[i];
+			writer.WriteVector(joint.localAnchorA);
+			writer.WriteVector(joint.localAnchorB);
+			writer.WriteVector(joint.worldAnchorB);
+			writer.WriteFloat(joint.referenceAngle);
+			WriteGenericAxis(writer, joint.linearX);
+			WriteGenericAxis(writer, joint.linearY);
+			WriteGenericAxis(writer, joint.angular);
+			writer.WriteVector(joint.linearImpulse);
+			writer.WriteFloat(joint.angularImpulse);
+			writer.WriteFloat(joint.reactionImpulse);
+			writer.WriteFloat(joint.reactionTorqueImpulse);
+		}
+
+		writer.WriteI32List(joints.freeMetas);
+		writer.WriteI32List(joints.freeDistanceJoints);
+		writer.WriteI32List(joints.freeRevoluteJoints);
+		writer.WriteI32List(joints.freePrismaticJoints);
+		writer.WriteI32List(joints.freeWheelJoints);
+		writer.WriteI32List(joints.freeMouseJoints);
+		writer.WriteI32List(joints.freeAuxJoints);
+		writer.WriteI32List(joints.freeWeldJoints);
+		writer.WriteI32List(joints.freeFrictionJoints);
+		writer.WriteI32List(joints.freeMotorJoints);
+		writer.WriteI32List(joints.freePulleyJoints);
+		writer.WriteI32List(joints.freeGearJoints);
+		writer.WriteI32List(joints.freeGrooveJoints);
+		writer.WriteI32List(joints.freeRatchetJoints);
+		writer.WriteI32List(joints.freeGenericJoints);
+
+		writer.WriteI32(warmStart.Count);
+		for (int i = 0; i < warmStart.Count; i++)
+		{
+			writer.WriteU64(warmStart[i].pairKey);
+			writer.WriteU64(warmStart[i].subKey);
+			writer.WriteU32(warmStart[i].featureId);
+			writer.WriteVector(warmStart[i].position);
+			writer.WriteFloat(warmStart[i].normalImpulse);
+			writer.WriteFloat(warmStart[i].tangentImpulse);
+		}
+	}
+
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	{
+		tickCount = 0;
+
+		Reader reader = .(buffer);
+
+		uint32 magic;
+		if (!reader.ReadU32(out magic) || magic != Magic)
+			return false;
+
+		uint32 version;
+		if (!reader.ReadU32(out version) || version != FormatVersion)
+			return false;
+
+		if (!reader.ReadU64(out tickCount))
+			return false;
+
+		int slotCount;
+		if (!reader.ReadI32(out slotCount) || slotCount < 0)
+			return false;
+
+		storage.ResizeSlotCount(slotCount);
+		for (int i = 0; i < slotCount; i++)
+		{
+			bool active;
+			uint32 generation;
+			uint8 flags;
+			uint8 massMode;
+			uint8 motion;
+			bool hasTarget;
+			Vector2D targetPosition;
+			float targetRotation;
+			int colliderType;
+			Vector2D position;
+			Vector2D prevPosition;
+			Vector2D velocity;
+			float rotation;
+			float prevRotation;
+			float angularVelocity;
+			float mass;
+			float invMass;
+			float inertia;
+			float invInertia;
+			Vector2D centerOfMass;
+			float gravityScale;
+			float linearDamping;
+			float angularDamping;
+			Vector2D force;
+			float torque;
+			float sleepTimer;
+			AABB bodyAABB;
+			BodyTransform front;
+			BodyTransform back;
+
+			if (!reader.ReadBool(out active))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadU8(out flags))
+				return false;
+			if (!reader.ReadU8(out massMode))
+				return false;
+			if (!reader.ReadU8(out motion))
+				return false;
+			if (!reader.ReadBool(out hasTarget))
+				return false;
+			if (!reader.ReadVector(out targetPosition))
+				return false;
+			if (!reader.ReadFloat(out targetRotation))
+				return false;
+			if (!reader.ReadI32(out colliderType))
+				return false;
+			if (!reader.ReadVector(out position))
+				return false;
+			if (!reader.ReadVector(out prevPosition))
+				return false;
+			if (!reader.ReadVector(out velocity))
+				return false;
+			if (!reader.ReadFloat(out rotation))
+				return false;
+			if (!reader.ReadFloat(out prevRotation))
+				return false;
+			if (!reader.ReadFloat(out angularVelocity))
+				return false;
+			if (!reader.ReadFloat(out mass))
+				return false;
+			if (!reader.ReadFloat(out invMass))
+				return false;
+			if (!reader.ReadFloat(out inertia))
+				return false;
+			if (!reader.ReadFloat(out invInertia))
+				return false;
+			if (!reader.ReadVector(out centerOfMass))
+				return false;
+			if (!reader.ReadFloat(out gravityScale))
+				return false;
+			if (!reader.ReadFloat(out linearDamping))
+				return false;
+			if (!reader.ReadFloat(out angularDamping))
+				return false;
+			if (!reader.ReadVector(out force))
+				return false;
+			if (!reader.ReadFloat(out torque))
+				return false;
+			if (!reader.ReadFloat(out sleepTimer))
+				return false;
+			if (!reader.ReadAABB(out bodyAABB))
+				return false;
+			if (!reader.ReadTransform(out front))
+				return false;
+			if (!reader.ReadTransform(out back))
+				return false;
+
+			storage.active[i] = active;
+			storage.generations[i] = generation;
+			storage.flags[i] = (BodyFlags)flags;
+			storage.massModes[i] = (MassMode)massMode;
+			storage.motions[i] = (BodyMotion)motion;
+			storage.hasTargets[i] = hasTarget;
+			storage.targetPositions[i] = targetPosition;
+			storage.targetRotations[i] = targetRotation;
+			storage.colliderTypes[i] = (ColliderType)colliderType;
+			storage.positions[i] = position;
+			storage.prevPositions[i] = prevPosition;
+			storage.velocities[i] = velocity;
+			storage.rotations[i] = rotation;
+			storage.prevRotations[i] = prevRotation;
+			storage.angularVelocities[i] = angularVelocity;
+			storage.masses[i] = mass;
+			storage.invMasses[i] = invMass;
+			storage.inertias[i] = inertia;
+			storage.invInertias[i] = invInertia;
+			storage.centersOfMass[i] = centerOfMass;
+			storage.gravityScales[i] = gravityScale;
+			storage.linearDampings[i] = linearDamping;
+			storage.angularDampings[i] = angularDamping;
+			storage.forces[i] = force;
+			storage.torques[i] = torque;
+			storage.sleepTimers[i] = sleepTimer;
+			storage.bodyAABBs[i] = bodyAABB;
+			storage.frontBuffer[i] = front;
+			storage.backBuffer[i] = back;
+		}
+
+		if (!ReadI32List(ref reader, storage.freeSlots))
+			return false;
+		if (!ReadI32List(ref reader, storage.firstJointIndices))
+			return false;
+
+		int circleCount;
+		if (!reader.ReadI32(out circleCount) || circleCount < 0)
+			return false;
+		shapes.circles.Resize(circleCount);
+		for (int i = 0; i < circleCount; i++)
+		{
+			float radius;
+			Vector2D offset;
+			float restitution;
+			float friction;
+			if (!reader.ReadFloat(out radius))
+				return false;
+			if (!reader.ReadVector(out offset))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			CircleShape circle = .(0.0f);
+			circle.radius = radius;
+			circle.offset = offset;
+			circle.restitution = restitution;
+			circle.friction = friction;
+			shapes.circles[i] = circle;
+		}
+
+		int boxCount;
+		if (!reader.ReadI32(out boxCount) || boxCount < 0)
+			return false;
+		shapes.boxes.Resize(boxCount);
+		for (int i = 0; i < boxCount; i++)
+		{
+			Vector2D halfExtents;
+			Vector2D offset;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out halfExtents))
+				return false;
+			if (!reader.ReadVector(out offset))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			BoxShape shape = .(0.0f, 0.0f);
+			shape.halfExtents = halfExtents;
+			shape.offset = offset;
+			shape.restitution = restitution;
+			shape.friction = friction;
+			shapes.boxes[i] = shape;
+		}
+
+		int capsuleCount;
+		if (!reader.ReadI32(out capsuleCount) || capsuleCount < 0)
+			return false;
+		shapes.capsules.Resize(capsuleCount);
+		for (int i = 0; i < capsuleCount; i++)
+		{
+			Vector2D p1;
+			Vector2D p2;
+			float radius;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out p1))
+				return false;
+			if (!reader.ReadVector(out p2))
+				return false;
+			if (!reader.ReadFloat(out radius))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			CapsuleShape capsule = .(p1, p2, radius, restitution, friction);
+			shapes.capsules[i] = capsule;
+		}
+
+		int polygonShapeCount;
+		if (!reader.ReadI32(out polygonShapeCount) || polygonShapeCount < 0)
+			return false;
+		shapes.polygons.Resize(polygonShapeCount);
+		for (int i = 0; i < polygonShapeCount; i++)
+		{
+			int vertexCount;
+			if (!reader.ReadI32(out vertexCount) || vertexCount < 0 || vertexCount > PolygonShape.MaxVertices)
+				return false;
+
+			PolygonShape polygon = default;
+			polygon.count = vertexCount;
+			for (int v = 0; v < vertexCount; v++)
+			{
+				Vector2D vertex;
+				Vector2D normal;
+				if (!reader.ReadVector(out vertex))
+					return false;
+				if (!reader.ReadVector(out normal))
+					return false;
+				polygon.vertices[v] = vertex;
+				polygon.normals[v] = normal;
+			}
+
+			float restitution;
+			float friction;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+			polygon.restitution = restitution;
+			polygon.friction = friction;
+			shapes.polygons[i] = polygon;
+		}
+
+		int segmentCount;
+		if (!reader.ReadI32(out segmentCount) || segmentCount < 0)
+			return false;
+		shapes.segments.Resize(segmentCount);
+		for (int i = 0; i < segmentCount; i++)
+		{
+			Vector2D p1;
+			Vector2D p2;
+			Vector2D ghostPrev;
+			Vector2D ghostNext;
+			bool hasGhostVertices;
+			bool isOneSided;
+			float restitution;
+			float friction;
+			if (!reader.ReadVector(out p1))
+				return false;
+			if (!reader.ReadVector(out p2))
+				return false;
+			if (!reader.ReadVector(out ghostPrev))
+				return false;
+			if (!reader.ReadVector(out ghostNext))
+				return false;
+			if (!reader.ReadBool(out hasGhostVertices))
+				return false;
+			if (!reader.ReadBool(out isOneSided))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			SegmentShape segment = .(p1, p2, restitution, friction, isOneSided, hasGhostVertices, ghostPrev, ghostNext);
+			shapes.segments[i] = segment;
+		}
+
+		int chainCount;
+		if (!reader.ReadI32(out chainCount) || chainCount < 0)
+			return false;
+		shapes.chains.Resize(chainCount);
+		for (int i = 0; i < chainCount; i++)
+		{
+			int start;
+			int count;
+			bool loop;
+			float restitution;
+			float friction;
+			if (!reader.ReadI32(out start))
+				return false;
+			if (!reader.ReadI32(out count))
+				return false;
+			if (!reader.ReadBool(out loop))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+
+			ChainShape chain = default;
+			chain.vertices = shapes.chainVertices;
+			chain.start = start;
+			chain.count = count;
+			chain.loop = loop;
+			chain.restitution = restitution;
+			chain.friction = friction;
+			shapes.chains[i] = chain;
+		}
+
+		int metaCount;
+		if (!reader.ReadI32(out metaCount) || metaCount < 0)
+			return false;
+		shapes.metas.Resize(metaCount);
+		for (int i = 0; i < metaCount; i++)
+		{
+			int type;
+			uint32 categoryBits;
+			uint32 maskBits;
+			int groupIndex;
+			float restitution;
+			float friction;
+			float density;
+			int bodyIndex;
+			int nextShapeIndex;
+			int poolIndex;
+			uint32 generation;
+			bool active;
+			bool isSensor;
+
+			if (!reader.ReadI32(out type))
+				return false;
+			if (!reader.ReadU32(out categoryBits))
+				return false;
+			if (!reader.ReadU32(out maskBits))
+				return false;
+			if (!reader.ReadI32(out groupIndex))
+				return false;
+			if (!reader.ReadFloat(out restitution))
+				return false;
+			if (!reader.ReadFloat(out friction))
+				return false;
+			if (!reader.ReadFloat(out density))
+				return false;
+			if (!reader.ReadI32(out bodyIndex))
+				return false;
+			if (!reader.ReadI32(out nextShapeIndex))
+				return false;
+			if (!reader.ReadI32(out poolIndex))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadBool(out active))
+				return false;
+			if (!reader.ReadBool(out isSensor))
+				return false;
+
+			var meta = ref shapes.metas[i];
+			meta.type = (ColliderType)type;
+			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
+			meta.restitution = restitution;
+			meta.friction = friction;
+			meta.density = density;
+			meta.bodyIndex = bodyIndex;
+			meta.nextShapeIndex = nextShapeIndex;
+			meta.poolIndex = poolIndex;
+			meta.generation = generation;
+			meta.active = active;
+			meta.isSensor = isSensor;
+		}
+
+		if (!ReadI32List(ref reader, shapes.firstShapeIndices))
+			return false;
+
+		int chainVertexCount;
+		if (!reader.ReadI32(out chainVertexCount) || chainVertexCount < 0)
+			return false;
+		shapes.chainVertices.Resize(chainVertexCount);
+		for (int i = 0; i < chainVertexCount; i++)
+		{
+			Vector2D vertex;
+			if (!reader.ReadVector(out vertex))
+				return false;
+			shapes.chainVertices[i] = vertex;
+		}
+
+		if (!ReadI32List(ref reader, shapes.freeMetas))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeCircles))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeBoxes))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeCapsules))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freePolygons))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeSegments))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChains))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChainStarts))
+			return false;
+		if (!ReadI32List(ref reader, shapes.freeChainCounts))
+			return false;
+
+		int jointMetaCount;
+		if (!reader.ReadI32(out jointMetaCount) || jointMetaCount < 0)
+			return false;
+		joints.metas.Resize(jointMetaCount);
+		for (int i = 0; i < jointMetaCount; i++)
+		{
+			uint8 type;
+			uint32 bodyAIndex;
+			uint32 bodyAGeneration;
+			uint32 bodyBIndex;
+			uint32 bodyBGeneration;
+			int poolIndex;
+			int nextJointIndexA;
+			int nextJointIndexB;
+			uint32 generation;
+			bool active;
+			uint32 flags;
+			float breakForce;
+			float breakTorque;
+			float reactionForce;
+			float reactionTorque;
+
+			if (!reader.ReadU8(out type))
+				return false;
+			if (!reader.ReadU32(out bodyAIndex))
+				return false;
+			if (!reader.ReadU32(out bodyAGeneration))
+				return false;
+			if (!reader.ReadU32(out bodyBIndex))
+				return false;
+			if (!reader.ReadU32(out bodyBGeneration))
+				return false;
+			if (!reader.ReadI32(out poolIndex))
+				return false;
+			if (!reader.ReadI32(out nextJointIndexA))
+				return false;
+			if (!reader.ReadI32(out nextJointIndexB))
+				return false;
+			if (!reader.ReadU32(out generation))
+				return false;
+			if (!reader.ReadBool(out active))
+				return false;
+			if (!reader.ReadU32(out flags))
+				return false;
+			if (!reader.ReadFloat(out breakForce))
+				return false;
+			if (!reader.ReadFloat(out breakTorque))
+				return false;
+			if (!reader.ReadFloat(out reactionForce))
+				return false;
+			if (!reader.ReadFloat(out reactionTorque))
+				return false;
+
+			var meta = ref joints.metas[i];
+			meta.type = (JointType)type;
+			meta.bodyA = .(bodyAIndex, bodyAGeneration);
+			meta.bodyB = .(bodyBIndex, bodyBGeneration);
+			meta.poolIndex = poolIndex;
+			meta.nextJointIndexA = nextJointIndexA;
+			meta.nextJointIndexB = nextJointIndexB;
+			meta.generation = generation;
+			meta.active = active;
+			meta.flags = (JointFlags)(uint16)flags;
+			meta.breakForce = breakForce;
+			meta.breakTorque = breakTorque;
+			meta.reactionForce = reactionForce;
+			meta.reactionTorque = reactionTorque;
+		}
+
+		int distanceCount;
+		if (!reader.ReadI32(out distanceCount) || distanceCount < 0)
+			return false;
+		joints.distanceJoints.Resize(distanceCount);
+		for (int i = 0; i < distanceCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float minLength;
+			float maxLength;
+			float restLength;
+			float frequency;
+			float dampingRatio;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out minLength))
+				return false;
+			if (!reader.ReadFloat(out maxLength))
+				return false;
+			if (!reader.ReadFloat(out restLength))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			DistanceJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.minLength = minLength;
+			joint.maxLength = maxLength;
+			joint.restLength = restLength;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.distanceJoints[i] = joint;
+		}
+
+		int revoluteCount;
+		if (!reader.ReadI32(out revoluteCount) || revoluteCount < 0)
+			return false;
+		joints.revoluteJoints.Resize(revoluteCount);
+		for (int i = 0; i < revoluteCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float referenceAngle;
+			float lowerAngle;
+			float upperAngle;
+			float motorSpeed;
+			float maxMotorTorque;
+			float frequency;
+			float dampingRatio;
+			Vector2D pointImpulse;
+			float lowerImpulse;
+			float upperImpulse;
+			float motorImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out lowerAngle))
+				return false;
+			if (!reader.ReadFloat(out upperAngle))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorTorque))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadVector(out pointImpulse))
+				return false;
+			if (!reader.ReadFloat(out lowerImpulse))
+				return false;
+			if (!reader.ReadFloat(out upperImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			RevoluteJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.referenceAngle = referenceAngle;
+			joint.lowerAngle = lowerAngle;
+			joint.upperAngle = upperAngle;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorTorque = maxMotorTorque;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.pointImpulse = pointImpulse;
+			joint.lowerImpulse = lowerImpulse;
+			joint.upperImpulse = upperImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.revoluteJoints[i] = joint;
+		}
+
+		int prismaticCount;
+		if (!reader.ReadI32(out prismaticCount) || prismaticCount < 0)
+			return false;
+		joints.prismaticJoints.Resize(prismaticCount);
+		for (int i = 0; i < prismaticCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			Vector2D localAxisA;
+			float referenceAngle;
+			float lowerTranslation;
+			float upperTranslation;
+			float motorSpeed;
+			float maxMotorForce;
+			float perpImpulse;
+			float angularImpulse;
+			float lowerImpulse;
+			float upperImpulse;
+			float motorImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAxisA))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out lowerTranslation))
+				return false;
+			if (!reader.ReadFloat(out upperTranslation))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorForce))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out lowerImpulse))
+				return false;
+			if (!reader.ReadFloat(out upperImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			PrismaticJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.localAxisA = localAxisA;
+			joint.referenceAngle = referenceAngle;
+			joint.lowerTranslation = lowerTranslation;
+			joint.upperTranslation = upperTranslation;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorForce = maxMotorForce;
+			joint.perpImpulse = perpImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.lowerImpulse = lowerImpulse;
+			joint.upperImpulse = upperImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.prismaticJoints[i] = joint;
+		}
+
+		int wheelCount;
+		if (!reader.ReadI32(out wheelCount) || wheelCount < 0)
+			return false;
+		joints.wheelJoints.Resize(wheelCount);
+		for (int i = 0; i < wheelCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			Vector2D localAxisA;
+			float frequency;
+			float dampingRatio;
+			float motorSpeed;
+			float maxMotorTorque;
+			float perpImpulse;
+			float springImpulse;
+			float motorImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAxisA))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorTorque))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out springImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			WheelJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.localAxisA = localAxisA;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorTorque = maxMotorTorque;
+			joint.perpImpulse = perpImpulse;
+			joint.springImpulse = springImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.wheelJoints[i] = joint;
+		}
+
+		int mouseCount;
+		if (!reader.ReadI32(out mouseCount) || mouseCount < 0)
+			return false;
+		joints.mouseJoints.Resize(mouseCount);
+		for (int i = 0; i < mouseCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D target;
+			float maxForce;
+			float frequency;
+			float dampingRatio;
+			Vector2D pointImpulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out target))
+				return false;
+			if (!reader.ReadFloat(out maxForce))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadVector(out pointImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			MouseJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.target = target;
+			joint.maxForce = maxForce;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.pointImpulse = pointImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.mouseJoints[i] = joint;
+		}
+
+		int auxCount;
+		if (!reader.ReadI32(out auxCount) || auxCount < 0)
+			return false;
+		joints.auxJoints.Resize(auxCount);
+		for (int i = 0; i < auxCount; i++)
+		{
+			float referenceAngle;
+			float restAngle;
+			float lowerAngle;
+			float upperAngle;
+			float motorSpeed;
+			float maxMotorTorque;
+			float frequency;
+			float dampingRatio;
+			float springImpulse;
+			float lowerImpulse;
+			float upperImpulse;
+			float motorImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out restAngle))
+				return false;
+			if (!reader.ReadFloat(out lowerAngle))
+				return false;
+			if (!reader.ReadFloat(out upperAngle))
+				return false;
+			if (!reader.ReadFloat(out motorSpeed))
+				return false;
+			if (!reader.ReadFloat(out maxMotorTorque))
+				return false;
+			if (!reader.ReadFloat(out frequency))
+				return false;
+			if (!reader.ReadFloat(out dampingRatio))
+				return false;
+			if (!reader.ReadFloat(out springImpulse))
+				return false;
+			if (!reader.ReadFloat(out lowerImpulse))
+				return false;
+			if (!reader.ReadFloat(out upperImpulse))
+				return false;
+			if (!reader.ReadFloat(out motorImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			AuxJoint joint = default;
+			joint.referenceAngle = referenceAngle;
+			joint.restAngle = restAngle;
+			joint.lowerAngle = lowerAngle;
+			joint.upperAngle = upperAngle;
+			joint.motorSpeed = motorSpeed;
+			joint.maxMotorTorque = maxMotorTorque;
+			joint.frequency = frequency;
+			joint.dampingRatio = dampingRatio;
+			joint.springImpulse = springImpulse;
+			joint.lowerImpulse = lowerImpulse;
+			joint.upperImpulse = upperImpulse;
+			joint.motorImpulse = motorImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.auxJoints[i] = joint;
+		}
+
+		int weldCount;
+		if (!reader.ReadI32(out weldCount) || weldCount < 0)
+			return false;
+		joints.weldJoints.Resize(weldCount);
+		for (int i = 0; i < weldCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float referenceAngle;
+			float stiffness;
+			float damping;
+			Vector2D pointImpulse;
+			float angularImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out stiffness))
+				return false;
+			if (!reader.ReadFloat(out damping))
+				return false;
+			if (!reader.ReadVector(out pointImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			WeldJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.referenceAngle = referenceAngle;
+			joint.stiffness = stiffness;
+			joint.damping = damping;
+			joint.pointImpulse = pointImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.weldJoints[i] = joint;
+		}
+
+		int frictionCount;
+		if (!reader.ReadI32(out frictionCount) || frictionCount < 0)
+			return false;
+		joints.frictionJoints.Resize(frictionCount);
+		for (int i = 0; i < frictionCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float maxForce;
+			float maxTorque;
+			Vector2D linearImpulse;
+			float angularImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out maxForce))
+				return false;
+			if (!reader.ReadFloat(out maxTorque))
+				return false;
+			if (!reader.ReadVector(out linearImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			FrictionJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.maxForce = maxForce;
+			joint.maxTorque = maxTorque;
+			joint.linearImpulse = linearImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.frictionJoints[i] = joint;
+		}
+
+		int motorCount;
+		if (!reader.ReadI32(out motorCount) || motorCount < 0)
+			return false;
+		joints.motorJoints.Resize(motorCount);
+		for (int i = 0; i < motorCount; i++)
+		{
+			Vector2D linearOffset;
+			float angularOffset;
+			float correctionFactor;
+			float maxForce;
+			float maxTorque;
+			Vector2D linearImpulse;
+			float angularImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out linearOffset))
+				return false;
+			if (!reader.ReadFloat(out angularOffset))
+				return false;
+			if (!reader.ReadFloat(out correctionFactor))
+				return false;
+			if (!reader.ReadFloat(out maxForce))
+				return false;
+			if (!reader.ReadFloat(out maxTorque))
+				return false;
+			if (!reader.ReadVector(out linearImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			MotorJoint joint = default;
+			joint.linearOffset = linearOffset;
+			joint.angularOffset = angularOffset;
+			joint.correctionFactor = correctionFactor;
+			joint.maxForce = maxForce;
+			joint.maxTorque = maxTorque;
+			joint.linearImpulse = linearImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.motorJoints[i] = joint;
+		}
+
+		int pulleyCount;
+		if (!reader.ReadI32(out pulleyCount) || pulleyCount < 0)
+			return false;
+		joints.pulleyJoints.Resize(pulleyCount);
+		for (int i = 0; i < pulleyCount; i++)
+		{
+			Vector2D groundAnchorA;
+			Vector2D groundAnchorB;
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			float lengthA;
+			float lengthB;
+			float ratio;
+			float constant;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out groundAnchorA))
+				return false;
+			if (!reader.ReadVector(out groundAnchorB))
+				return false;
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadFloat(out lengthA))
+				return false;
+			if (!reader.ReadFloat(out lengthB))
+				return false;
+			if (!reader.ReadFloat(out ratio))
+				return false;
+			if (!reader.ReadFloat(out constant))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			PulleyJoint joint = default;
+			joint.groundAnchorA = groundAnchorA;
+			joint.groundAnchorB = groundAnchorB;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.lengthA = lengthA;
+			joint.lengthB = lengthB;
+			joint.ratio = ratio;
+			joint.constant = constant;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.pulleyJoints[i] = joint;
+		}
+
+		int gearCount;
+		if (!reader.ReadI32(out gearCount) || gearCount < 0)
+			return false;
+		joints.gearJoints.Resize(gearCount);
+		for (int i = 0; i < gearCount; i++)
+		{
+			uint32 jointAIndex;
+			uint32 jointAGeneration;
+			uint32 jointBIndex;
+			uint32 jointBGeneration;
+			float ratio;
+			float constant;
+			float impulse;
+			float reactionImpulse;
+
+			if (!reader.ReadU32(out jointAIndex))
+				return false;
+			if (!reader.ReadU32(out jointAGeneration))
+				return false;
+			if (!reader.ReadU32(out jointBIndex))
+				return false;
+			if (!reader.ReadU32(out jointBGeneration))
+				return false;
+			if (!reader.ReadFloat(out ratio))
+				return false;
+			if (!reader.ReadFloat(out constant))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			GearJoint joint = default;
+			joint.jointA = .(jointAIndex, jointAGeneration);
+			joint.jointB = .(jointBIndex, jointBGeneration);
+			joint.ratio = ratio;
+			joint.constant = constant;
+			joint.impulse = impulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.gearJoints[i] = joint;
+		}
+
+		int grooveCount;
+		if (!reader.ReadI32(out grooveCount) || grooveCount < 0)
+			return false;
+		joints.grooveJoints.Resize(grooveCount);
+		for (int i = 0; i < grooveCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localGrooveB;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float perpImpulse;
+			float axialImpulse;
+			float reactionImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localGrooveB))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out perpImpulse))
+				return false;
+			if (!reader.ReadFloat(out axialImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+
+			GrooveJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localGrooveB = localGrooveB;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.perpImpulse = perpImpulse;
+			joint.axialImpulse = axialImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joints.grooveJoints[i] = joint;
+		}
+
+		int ratchetCount;
+		if (!reader.ReadI32(out ratchetCount) || ratchetCount < 0)
+			return false;
+		joints.ratchetJoints.Resize(ratchetCount);
+		for (int i = 0; i < ratchetCount; i++)
+		{
+			float referenceAngle;
+			float pitch;
+			float phase;
+			float toothAngle;
+			float impulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!reader.ReadFloat(out pitch))
+				return false;
+			if (!reader.ReadFloat(out phase))
+				return false;
+			if (!reader.ReadFloat(out toothAngle))
+				return false;
+			if (!reader.ReadFloat(out impulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			RatchetJoint joint = default;
+			joint.referenceAngle = referenceAngle;
+			joint.pitch = pitch;
+			joint.phase = phase;
+			joint.toothAngle = toothAngle;
+			joint.impulse = impulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.ratchetJoints[i] = joint;
+		}
+
+		int genericCount;
+		if (!reader.ReadI32(out genericCount) || genericCount < 0)
+			return false;
+		joints.genericJoints.Resize(genericCount);
+		for (int i = 0; i < genericCount; i++)
+		{
+			Vector2D localAnchorA;
+			Vector2D localAnchorB;
+			Vector2D worldAnchorB;
+			float referenceAngle;
+			GenericAxis linearX;
+			GenericAxis linearY;
+			GenericAxis angular;
+			Vector2D linearImpulse;
+			float angularImpulse;
+			float reactionImpulse;
+			float reactionTorqueImpulse;
+
+			if (!reader.ReadVector(out localAnchorA))
+				return false;
+			if (!reader.ReadVector(out localAnchorB))
+				return false;
+			if (!reader.ReadVector(out worldAnchorB))
+				return false;
+			if (!reader.ReadFloat(out referenceAngle))
+				return false;
+			if (!ReadGenericAxis(ref reader, out linearX))
+				return false;
+			if (!ReadGenericAxis(ref reader, out linearY))
+				return false;
+			if (!ReadGenericAxis(ref reader, out angular))
+				return false;
+			if (!reader.ReadVector(out linearImpulse))
+				return false;
+			if (!reader.ReadFloat(out angularImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionImpulse))
+				return false;
+			if (!reader.ReadFloat(out reactionTorqueImpulse))
+				return false;
+
+			GenericJoint joint = default;
+			joint.localAnchorA = localAnchorA;
+			joint.localAnchorB = localAnchorB;
+			joint.worldAnchorB = worldAnchorB;
+			joint.referenceAngle = referenceAngle;
+			joint.linearX = linearX;
+			joint.linearY = linearY;
+			joint.angular = angular;
+			joint.linearImpulse = linearImpulse;
+			joint.angularImpulse = angularImpulse;
+			joint.reactionImpulse = reactionImpulse;
+			joint.reactionTorqueImpulse = reactionTorqueImpulse;
+			joints.genericJoints[i] = joint;
+		}
+
+		if (!ReadI32List(ref reader, joints.freeMetas))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeDistanceJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeRevoluteJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freePrismaticJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeWheelJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeMouseJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeAuxJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeWeldJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeFrictionJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeMotorJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freePulleyJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGearJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGrooveJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeRatchetJoints))
+			return false;
+		if (!ReadI32List(ref reader, joints.freeGenericJoints))
+			return false;
+
+		int warmStartCount;
+		if (!reader.ReadI32(out warmStartCount) || warmStartCount < 0)
+			return false;
+		warmStart.Resize(warmStartCount);
+		for (int i = 0; i < warmStartCount; i++)
+		{
+			uint64 pairKey;
+			uint64 subKey;
+			uint32 featureId;
+			Vector2D position;
+			float normalImpulse;
+			float tangentImpulse;
+			if (!reader.ReadU64(out pairKey))
+				return false;
+			if (!reader.ReadU64(out subKey))
+				return false;
+			if (!reader.ReadU32(out featureId))
+				return false;
+			if (!reader.ReadVector(out position))
+				return false;
+			if (!reader.ReadFloat(out normalImpulse))
+				return false;
+			if (!reader.ReadFloat(out tangentImpulse))
+				return false;
+			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
+		}
+
+		if (reader.failed || reader.position != buffer.Count)
+			return false;
+
+		return true;
+	}
+
+	private static void WriteGenericAxis(Writer writer, GenericAxis axis)
+	{
+		writer.WriteU8((uint8)axis.mode);
+		writer.WriteFloat(axis.lower);
+		writer.WriteFloat(axis.upper);
+		writer.WriteFloat(axis.stiffness);
+		writer.WriteFloat(axis.damping);
+		writer.WriteFloat(axis.motorSpeed);
+		writer.WriteFloat(axis.maxMotorForce);
+	}
+
+	private static bool ReadGenericAxis(ref Reader reader, out GenericAxis axis)
+	{
+		axis = default;
+
+		uint8 mode;
+		float lower;
+		float upper;
+		float stiffness;
+		float damping;
+		float motorSpeed;
+		float maxMotorForce;
+
+		if (!reader.ReadU8(out mode))
+			return false;
+		if (!reader.ReadFloat(out lower))
+			return false;
+		if (!reader.ReadFloat(out upper))
+			return false;
+		if (!reader.ReadFloat(out stiffness))
+			return false;
+		if (!reader.ReadFloat(out damping))
+			return false;
+		if (!reader.ReadFloat(out motorSpeed))
+			return false;
+		if (!reader.ReadFloat(out maxMotorForce))
+			return false;
+
+		if (mode > (uint8)JointDofMode.Motor)
+			return false;
+
+		axis.mode = (JointDofMode)mode;
+		axis.lower = lower;
+		axis.upper = upper;
+		axis.stiffness = stiffness;
+		axis.damping = damping;
+		axis.motorSpeed = motorSpeed;
+		axis.maxMotorForce = maxMotorForce;
+		return true;
+	}
+
+	private static bool ReadI32List(ref Reader reader, List<int> values)
+	{
+		int count;
+		if (!reader.ReadI32(out count) || count < 0)
+			return false;
+
+		values.Resize(count);
+		for (int i = 0; i < count; i++)
+		{
+			int value;
+			if (!reader.ReadI32(out value))
+				return false;
+			values[i] = value;
+		}
+		return true;
+	}
+
+	// Sequential little-endian writer over a caller-owned reusable buffer.
+	private struct Writer
+	{
+		private List<uint8> buffer;
+
+		public this(List<uint8> buffer)
+		{
+			this.buffer = buffer;
+			buffer.Clear();
+		}
+
+		public void WriteU8(uint8 value)
+		{
+			buffer.Add(value);
+		}
+
+		public void WriteBool(bool value)
+		{
+			buffer.Add(value ? 1 : 0);
+		}
+
+		public void WriteU32(uint32 value)
+		{
+			buffer.Add((uint8)(value & 0xFF));
+			buffer.Add((uint8)((value >> 8) & 0xFF));
+			buffer.Add((uint8)((value >> 16) & 0xFF));
+			buffer.Add((uint8)((value >> 24) & 0xFF));
+		}
+
+		public void WriteI32(int value)
+		{
+			WriteU32((uint32)value);
+		}
+
+		public void WriteU64(uint64 value)
+		{
+			WriteU32((uint32)value);
+			WriteU32((uint32)(value >> 32));
+		}
+
+		public void WriteFloat(float value)
+		{
+			WriteU32(BitConverter.Convert<float, uint32>(value));
+		}
+
+		public void WriteVector(Vector2D value)
+		{
+			WriteFloat(value.x);
+			WriteFloat(value.y);
+		}
+
+		public void WriteAABB(AABB value)
+		{
+			WriteVector(value.min);
+			WriteVector(value.max);
+		}
+
+		public void WriteTransform(BodyTransform value)
+		{
+			WriteVector(value.position);
+			WriteFloat(value.rotation);
+		}
+
+		public void WriteI32List(List<int> values)
+		{
+			WriteI32(values.Count);
+			for (int i = 0; i < values.Count; i++)
+				WriteI32(values[i]);
+		}
+	}
+
+	// Sequential little-endian reader. Every read reports failure instead of
+	// trapping, so a truncated or foreign buffer cannot corrupt the world.
+	private struct Reader
+	{
+		private List<uint8> buffer;
+		public int position;
+		public bool failed;
+
+		public this(List<uint8> buffer)
+		{
+			this.buffer = buffer;
+			this.position = 0;
+			this.failed = false;
+		}
+
+		public bool ReadU8(out uint8 value) mut
+		{
+			if (position < 0 || position >= buffer.Count)
+			{
+				failed = true;
+				value = 0;
+				return false;
+			}
+
+			value = buffer[position];
+			position++;
+			return true;
+		}
+
+		public bool ReadBool(out bool value) mut
+		{
+			uint8 raw;
+			if (!ReadU8(out raw))
+			{
+				value = false;
+				return false;
+			}
+
+			value = raw != 0;
+			return true;
+		}
+
+		public bool ReadU32(out uint32 value) mut
+		{
+			value = 0;
+			for (int i = 0; i < 4; i++)
+			{
+				uint8 chunk;
+				if (!ReadU8(out chunk))
+					return false;
+				value |= (uint32)chunk << (i * 8);
+			}
+			return true;
+		}
+
+		public bool ReadI32(out int value) mut
+		{
+			uint32 raw;
+			if (!ReadU32(out raw))
+			{
+				value = 0;
+				return false;
+			}
+
+			// Sign-extend through int32: native int is 64-bit, so a plain (int)raw
+			// would turn serialized -1 sentinels into 4294967295.
+			value = (int)(int32)raw;
+			return true;
+		}
+
+		public bool ReadU64(out uint64 value) mut
+		{
+			value = 0;
+			uint32 low;
+			uint32 high;
+			if (!ReadU32(out low))
+				return false;
+			if (!ReadU32(out high))
+				return false;
+			value = (uint64)low | ((uint64)high << 32);
+			return true;
+		}
+
+		public bool ReadFloat(out float value) mut
+		{
+			uint32 bits;
+			if (!ReadU32(out bits))
+			{
+				value = 0.0f;
+				return false;
+			}
+
+			value = BitConverter.Convert<uint32, float>(bits);
+			return true;
+		}
+
+		public bool ReadVector(out Vector2D value) mut
+		{
+			float x;
+			float y;
+			if (!ReadFloat(out x))
+			{
+				value = .Zero;
+				return false;
+			}
+			if (!ReadFloat(out y))
+			{
+				value = .Zero;
+				return false;
+			}
+
+			value = .(x, y);
+			return true;
+		}
+
+		public bool ReadAABB(out AABB value) mut
+		{
+			Vector2D min;
+			Vector2D max;
+			if (!ReadVector(out min))
+			{
+				value = .(.Zero, .Zero);
+				return false;
+			}
+			if (!ReadVector(out max))
+			{
+				value = .(.Zero, .Zero);
+				return false;
+			}
+
+			value = .(min, max);
+			return true;
+		}
+
+		public bool ReadTransform(out BodyTransform value) mut
+		{
+			Vector2D position;
+			float rotation;
+			if (!ReadVector(out position))
+			{
+				value = .(.Zero, 0.0f);
+				return false;
+			}
+			if (!ReadFloat(out rotation))
+			{
+				value = .(.Zero, 0.0f);
+				return false;
+			}
+
+			value = .(position, rotation);
+			return true;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Serialization/StateHasher.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Serialization;
+
+// Deterministic FNV-1a state hash. Bodies are visited in slot index order and
+// inactive slots contribute a single marker, so the hash depends only on the
+// simulation state and never on container iteration order. Float fields are
+// hashed through their canonical IEEE-754 bit pattern (with -0.0 folded to
+// +0.0f), which makes two bit-identical simulations hash identically.
+public static class StateHasher
+{
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart)
+	{
+		uint64 hash = ComputeBodies(storage, tickCount);
+		HashShapes(ref hash, shapes);
+		HashJoints(ref hash, joints);
+		HashWarmStart(ref hash, warmStart);
+		return hash;
+	}
+
+	// Joint configuration, accumulated warm-start impulses and reaction state are
+	// rollback state: two worlds with different joint impulses diverge next tick.
+	private static void HashJoints(ref uint64 hash, JointStorage joints)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.metas.Count);
+		for (int i = 0; i < joints.metas.Count; i++)
+		{
+			var meta = ref joints.metas[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)meta.type);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyA.index);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyA.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyB.index);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyB.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextJointIndexA);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextJointIndexB);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)(uint16)meta.flags);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.breakForce);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.breakTorque);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.reactionForce);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.reactionTorque);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.distanceJoints.Count);
+		for (int i = 0; i < joints.distanceJoints.Count; i++)
+		{
+			var joint = ref joints.distanceJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.minLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.restLength);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.revoluteJoints.Count);
+		for (int i = 0; i < joints.revoluteJoints.Count; i++)
+		{
+			var joint = ref joints.revoluteJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxMotorTorque);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = HashVector(hash, joint.pointImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.prismaticJoints.Count);
+		for (int i = 0; i < joints.prismaticJoints.Count; i++)
+		{
+			var joint = ref joints.prismaticJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = HashVector(hash, joint.localAxisA);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerTranslation);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperTranslation);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxMotorForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.perpImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.wheelJoints.Count);
+		for (int i = 0; i < joints.wheelJoints.Count; i++)
+		{
+			var joint = ref joints.wheelJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = HashVector(hash, joint.localAxisA);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxMotorTorque);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.perpImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.springImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.mouseJoints.Count);
+		for (int i = 0; i < joints.mouseJoints.Count; i++)
+		{
+			var joint = ref joints.mouseJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.target);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = HashVector(hash, joint.pointImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.auxJoints.Count);
+		for (int i = 0; i < joints.auxJoints.Count; i++)
+		{
+			var joint = ref joints.auxJoints[i];
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.restAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxMotorTorque);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.frequency);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.dampingRatio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.springImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lowerImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.upperImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.motorImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.weldJoints.Count);
+		for (int i = 0; i < joints.weldJoints.Count; i++)
+		{
+			var joint = ref joints.weldJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.stiffness);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.damping);
+			hash = HashVector(hash, joint.pointImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.frictionJoints.Count);
+		for (int i = 0; i < joints.frictionJoints.Count; i++)
+		{
+			var joint = ref joints.frictionJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxTorque);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.motorJoints.Count);
+		for (int i = 0; i < joints.motorJoints.Count; i++)
+		{
+			var joint = ref joints.motorJoints[i];
+			hash = HashVector(hash, joint.linearOffset);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularOffset);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.correctionFactor);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxForce);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.maxTorque);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.pulleyJoints.Count);
+		for (int i = 0; i < joints.pulleyJoints.Count; i++)
+		{
+			var joint = ref joints.pulleyJoints[i];
+			hash = HashVector(hash, joint.groundAnchorA);
+			hash = HashVector(hash, joint.groundAnchorB);
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lengthA);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.lengthB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.ratio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.constant);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		// Gear references are part of the state: a peer must resolve the same two
+		// joints for the constraint to be replayed identically.
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.gearJoints.Count);
+		for (int i = 0; i < joints.gearJoints.Count; i++)
+		{
+			var joint = ref joints.gearJoints[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointA.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointA.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointB.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)joint.jointB.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.ratio);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.constant);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.grooveJoints.Count);
+		for (int i = 0; i < joints.grooveJoints.Count; i++)
+		{
+			var joint = ref joints.grooveJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localGrooveB);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.perpImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.axialImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+		}
+
+		// The latched tooth is solver state: two peers that diverge on it would
+		// ratchet differently, so it is part of the hash.
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.ratchetJoints.Count);
+		for (int i = 0; i < joints.ratchetJoints.Count; i++)
+		{
+			var joint = ref joints.ratchetJoints[i];
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.pitch);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.phase);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.toothAngle);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.impulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.genericJoints.Count);
+		for (int i = 0; i < joints.genericJoints.Count; i++)
+		{
+			var joint = ref joints.genericJoints[i];
+			hash = HashVector(hash, joint.localAnchorA);
+			hash = HashVector(hash, joint.localAnchorB);
+			hash = HashVector(hash, joint.worldAnchorB);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.referenceAngle);
+			hash = HashGenericAxis(hash, joint.linearX);
+			hash = HashGenericAxis(hash, joint.linearY);
+			hash = HashGenericAxis(hash, joint.angular);
+			hash = HashVector(hash, joint.linearImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.angularImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, joint.reactionTorqueImpulse);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMetas.Count);
+		for (int i = 0; i < joints.freeMetas.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMetas[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeDistanceJoints.Count);
+		for (int i = 0; i < joints.freeDistanceJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeDistanceJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeRevoluteJoints.Count);
+		for (int i = 0; i < joints.freeRevoluteJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeRevoluteJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freePrismaticJoints.Count);
+		for (int i = 0; i < joints.freePrismaticJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freePrismaticJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeWheelJoints.Count);
+		for (int i = 0; i < joints.freeWheelJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeWheelJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMouseJoints.Count);
+		for (int i = 0; i < joints.freeMouseJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMouseJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeAuxJoints.Count);
+		for (int i = 0; i < joints.freeAuxJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeAuxJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeWeldJoints.Count);
+		for (int i = 0; i < joints.freeWeldJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeWeldJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeFrictionJoints.Count);
+		for (int i = 0; i < joints.freeFrictionJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeFrictionJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeMotorJoints.Count);
+		for (int i = 0; i < joints.freeMotorJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeMotorJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freePulleyJoints.Count);
+		for (int i = 0; i < joints.freePulleyJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freePulleyJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGearJoints.Count);
+		for (int i = 0; i < joints.freeGearJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGearJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGrooveJoints.Count);
+		for (int i = 0; i < joints.freeGrooveJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGrooveJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeRatchetJoints.Count);
+		for (int i = 0; i < joints.freeRatchetJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeRatchetJoints[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)joints.freeGenericJoints.Count);
+		for (int i = 0; i < joints.freeGenericJoints.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, joints.freeGenericJoints[i]);
+	}
+
+	// A configurable axis contributes its mode and every tuning value; unused
+	// fields are still hashed so two authoring paths that differ invisibly to the
+	// solver produce different hashes.
+	private static uint64 HashGenericAxis(uint64 hash, GenericAxis axis)
+	{
+		var result = hash;
+		result = PhysicsMath.Fnv1aHash(result, (uint8)axis.mode);
+		result = PhysicsMath.Fnv1aHash(result, axis.lower);
+		result = PhysicsMath.Fnv1aHash(result, axis.upper);
+		result = PhysicsMath.Fnv1aHash(result, axis.stiffness);
+		result = PhysicsMath.Fnv1aHash(result, axis.damping);
+		result = PhysicsMath.Fnv1aHash(result, axis.motorSpeed);
+		result = PhysicsMath.Fnv1aHash(result, axis.maxMotorForce);
+		return result;
+	}
+
+	// The cached contact impulses decide next tick's trajectory, so a state hash
+	// that ignored them could call two divergent futures identical. The mirror
+	// list is emitted in deterministic manifold order.
+	private static void HashWarmStart(ref uint64 hash, List<WarmStartImpulse> warmStart)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)warmStart.Count);
+		for (int i = 0; i < warmStart.Count; i++)
+		{
+			var impulse = ref warmStart[i];
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.pairKey);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.subKey);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.featureId);
+			hash = HashVector(hash, impulse.position);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.normalImpulse);
+			hash = PhysicsMath.Fnv1aHash(hash, impulse.tangentImpulse);
+		}
+	}
+
+	public static uint64 ComputeBodies(BodyStorage storage, uint64 tickCount)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		hash = PhysicsMath.Fnv1aHash(hash, tickCount);
+
+		int slotCount = storage.positions.Count;
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)slotCount);
+
+		for (int i = 0; i < slotCount; i++)
+		{
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)i);
+
+			bool isActive = storage.active[i];
+			hash = PhysicsMath.Fnv1aHash(hash, isActive ? (uint8)1 : (uint8)0);
+			if (!isActive)
+				continue;
+
+			hash = PhysicsMath.Fnv1aHash(hash, storage.generations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.flags[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.massModes[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.motions[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.hasTargets[i] ? (uint8)1 : (uint8)0);
+			if (storage.hasTargets[i])
+			{
+				hash = HashVector(hash, storage.targetPositions[i]);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.targetRotations[i]);
+			}
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.colliderTypes[i]);
+
+			hash = HashVector(hash, storage.positions[i]);
+			hash = HashVector(hash, storage.prevPositions[i]);
+			hash = HashVector(hash, storage.velocities[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.rotations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.prevRotations[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.angularVelocities[i]);
+
+			hash = PhysicsMath.Fnv1aHash(hash, storage.masses[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.invMasses[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.inertias[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.invInertias[i]);
+			hash = HashVector(hash, storage.centersOfMass[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.gravityScales[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.linearDampings[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.angularDampings[i]);
+
+			// Accumulators and rest timers are carried into the next tick, so they
+			// are rollback state just like transforms and velocities.
+			hash = HashVector(hash, storage.forces[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.torques[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.sleepTimers[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.firstJointIndices[i]);
+		}
+
+		return hash;
+	}
+
+	public static uint64 ComputeShapes(ShapeStorage shapes)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashShapes(ref hash, shapes);
+		return hash;
+	}
+
+	private static uint64 HashVector(uint64 hash, Vector2D value)
+	{
+		var result = hash;
+		result = PhysicsMath.Fnv1aHash(result, value.x);
+		result = PhysicsMath.Fnv1aHash(result, value.y);
+		return result;
+	}
+
+	private static void HashShapes(ref uint64 hash, ShapeStorage shapes)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.circles.Count);
+		for (int i = 0; i < shapes.circles.Count; i++)
+		{
+			var shape = ref shapes.circles[i];
+			hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
+			hash = HashVector(hash, shape.offset);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.boxes.Count);
+		for (int i = 0; i < shapes.boxes.Count; i++)
+		{
+			var shape = ref shapes.boxes[i];
+			hash = HashVector(hash, shape.halfExtents);
+			hash = HashVector(hash, shape.offset);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.capsules.Count);
+		for (int i = 0; i < shapes.capsules.Count; i++)
+		{
+			var shape = ref shapes.capsules[i];
+			hash = HashVector(hash, shape.p1);
+			hash = HashVector(hash, shape.p2);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.radius);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.polygons.Count);
+		for (int i = 0; i < shapes.polygons.Count; i++)
+		{
+			var shape = ref shapes.polygons[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)shape.count);
+			for (int v = 0; v < shape.count && v < PolygonShape.MaxVertices; v++)
+			{
+				hash = HashVector(hash, shape.vertices[v]);
+				hash = HashVector(hash, shape.normals[v]);
+			}
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.segments.Count);
+		for (int i = 0; i < shapes.segments.Count; i++)
+		{
+			var shape = ref shapes.segments[i];
+			hash = HashVector(hash, shape.p1);
+			hash = HashVector(hash, shape.p2);
+			hash = HashVector(hash, shape.ghostPrev);
+			hash = HashVector(hash, shape.ghostNext);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.hasGhostVertices ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.isOneSided ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.chains.Count);
+		for (int i = 0; i < shapes.chains.Count; i++)
+		{
+			var shape = ref shapes.chains[i];
+			hash = PhysicsMath.Fnv1aHash(hash, shape.start);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.count);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.loop ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, shape.friction);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.metas.Count);
+		for (int i = 0; i < shapes.metas.Count; i++)
+		{
+			var meta = ref shapes.metas[i];
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)meta.type);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.categoryBits);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.maskBits);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.groupIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.restitution);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.friction);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.density);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.nextShapeIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.active ? (uint8)1 : (uint8)0);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.isSensor ? (uint8)1 : (uint8)0);
+		}
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);
+		for (int i = 0; i < shapes.firstShapeIndices.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.firstShapeIndices[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.chainVertices.Count);
+		for (int i = 0; i < shapes.chainVertices.Count; i++)
+			hash = HashVector(hash, shapes.chainVertices[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeMetas.Count);
+		for (int i = 0; i < shapes.freeMetas.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeMetas[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeCircles.Count);
+		for (int i = 0; i < shapes.freeCircles.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeCircles[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeBoxes.Count);
+		for (int i = 0; i < shapes.freeBoxes.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeBoxes[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeCapsules.Count);
+		for (int i = 0; i < shapes.freeCapsules.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeCapsules[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freePolygons.Count);
+		for (int i = 0; i < shapes.freePolygons.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freePolygons[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeSegments.Count);
+		for (int i = 0; i < shapes.freeSegments.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeSegments[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChains.Count);
+		for (int i = 0; i < shapes.freeChains.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChains[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainStarts.Count);
+		for (int i = 0; i < shapes.freeChainStarts.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChainStarts[i]);
+
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainCounts.Count);
+		for (int i = 0; i < shapes.freeChainCounts.Count; i++)
+			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChainCounts[i]);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Threading/JobSystem.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Threading;
+
+// Body for one element of a dispatched range. A function pointer (not a
+// delegate) keeps dispatch allocation-free: the caller passes whatever state it
+// needs through `context` and no closure is ever created.
+public typealias RangeBodyFunc = function void(void* context, int32 index);
+
+// Persistent zero-allocation worker pool used to fan independent simulation
+// stages across cores.
+//
+// Everything that allocates happens once in the constructor: the worker
+// Threads, one WaitEvent per worker for wake-ups and one completion WaitEvent.
+// Every DispatchRange afterwards only touches plain fields, two Interlocked
+// counters, the wake events and the completion event, so a dispatch never
+// creates objects, closures, boxes or strings.
+//
+// The calling thread is a first-class worker: it claims chunks from the same
+// atomic cursor and only blocks on the completion event after the range is
+// exhausted. With `workerCount == 0` the pool spawns nothing and executes every
+// range inline on the calling thread, which is the single-thread parity mode.
+//
+// DispatchRange may be called from any single thread: the caller becomes the
+// dispatcher for that call and executes range elements itself. Calls must not
+// overlap (the dispatch slot is shared), which callers such as PhysicsWorld
+// guarantee by serializing Step() behind one lock. Stop() likewise must not race
+// an in-flight dispatch.
+public class JobSystem
+{
+	// Safety cap for automatic pools so an implausible CPU count reported by the
+	// platform cannot spawn an unbounded number of threads.
+	public const int32 MaxWorkers = 256;
+
+	// Indices are claimed in small chunks to keep Interlocked traffic low while
+	// still guaranteeing that every index of the range runs exactly once.
+	private const int32 RangeClaimSize = 16;
+
+	private List<Thread> workers = new .() ~ delete _;
+	private List<WaitEvent> wakeEvents = new .() ~ delete _;
+	private WaitEvent completionEvent;
+
+	private int32 workerCount;
+	private bool started;
+
+	// Dispatch state, only valid while a DispatchRange call is in flight.
+	private int32 rangeStart;
+	private int32 rangeCount;
+	private RangeBodyFunc rangeBody;
+	private void* rangeContext;
+
+	// Next unclaimed index (in [0, rangeCount)) and the number of workers that
+	// have not finished the current dispatch. Both are only touched atomically.
+	private int32 nextIndex;
+	private int32 remainingWorkers;
+
+	private volatile bool stopRequested;
+
+	// Workers owned by the pool, excluding the calling thread.
+	public int32 WorkerCount => workerCount;
+
+	// Workers plus the calling thread, i.e. the maximum number of range elements
+	// that can run concurrently.
+	public int32 TotalThreadCount => workerCount + 1;
+
+	public bool IsRunning => started;
+
+	public this()
+	{
+		Init(ComputeAutomaticWorkerCount());
+	}
+
+	public this(int32 workerCount)
+	{
+		Init(workerCount);
+	}
+
+	public ~this()
+	{
+		Stop();
+	}
+
+	// One worker per logical CPU minus the calling thread, as the physics
+	// pipeline plans specify. Machines with a single usable CPU fall back to the
+	// inline single-thread mode.
+	public static int32 ComputeAutomaticWorkerCount()
+	{
+		int32 cpus = Platform.BfpSystem_GetNumLogicalCPUs(null);
+		if (cpus <= 1)
+			return 0;
+		return Math.Clamp(cpus - 1, 0, MaxWorkers);
+	}
+
+	// Runs `body(context, start + i)` for every i in [0, count). Blocks until all
+	// indices have completed. Callback execution order is intentionally
+	// unspecified; every index runs exactly once on exactly one thread. The
+	// calling thread participates as the dispatcher and may be any thread; only
+	// one dispatch may be in flight at a time.
+	public void DispatchRange(int32 start, int32 count, RangeBodyFunc body, void* context)
+	{
+		Debug.Assert(started);
+		Debug.Assert(body != null);
+
+		if (count <= 0)
+			return;
+
+		if (workerCount == 0)
+		{
+			for (int32 i = 0; i < count; i++)
+				body(context, start + i);
+			return;
+		}
+
+		// Publish the dispatch, then the SeqCst exchanges reset the atomic
+		// counters and hand the release edge to every thread that claims work.
+		rangeStart = start;
+		rangeCount = count;
+		rangeBody = body;
+		rangeContext = context;
+		Interlocked.Exchange(ref nextIndex, 0);
+		Interlocked.Exchange(ref remainingWorkers, workerCount);
+
+		for (int32 i = 0; i < workerCount; i++)
+			wakeEvents[i].Set();
+
+		// The calling thread participates instead of idling while the workers run.
+		ExecuteRange();
+
+		completionEvent.WaitFor();
+	}
+
+	public void DispatchRange(int32 start, int32 count, RangeBodyFunc body)
+	{
+		DispatchRange(start, count, body, null);
+	}
+
+	// Joins and deletes every worker. Safe to call more than once, but it must not
+	// race a DispatchRange call.
+	public void Stop()
+	{
+		if (!started)
+			return;
+		started = false;
+
+		if (workerCount == 0)
+			return;
+
+		stopRequested = true;
+		Interlocked.Fence();
+
+		for (int32 i = 0; i < workerCount; i++)
+			wakeEvents[i].Set();
+
+		for (int32 i = 0; i < workers.Count; i++)
+		{
+			Thread thread = workers[i];
+			thread.Join();
+			delete thread;
+		}
+		workers.Clear();
+
+		for (int32 i = 0; i < wakeEvents.Count; i++)
+			delete wakeEvents[i];
+		wakeEvents.Clear();
+
+		DeleteAndNullify!(completionEvent);
+	}
+
+	private void Init(int32 requestedWorkerCount)
+	{
+		Debug.Assert(requestedWorkerCount >= 0);
+
+		workerCount = Math.Clamp(requestedWorkerCount, 0, MaxWorkers);
+		started = true;
+
+		if (workerCount == 0)
+			return;
+
+		completionEvent = new .();
+		wakeEvents.Reserve(workerCount);
+		workers.Reserve(workerCount);
+
+		for (int32 i = 0; i < workerCount; i++)
+		{
+			wakeEvents.Add(new .());
+
+			// Each thread owns one captured index for its whole life; this is the
+			// only closure the pool ever creates.
+			int32 workerIndex = i;
+			Thread thread = new Thread(new () => WorkerProc(workerIndex));
+			workers.Add(thread);
+			thread.Start(false);
+		}
+	}
+
+	// Worker loop: sleep until a dispatch or shutdown wake-up arrives, drain the
+	// range, then publish completion. The wake event is auto-reset, so exactly
+	// one signal is consumed per dispatch and no wake-up is ever lost.
+	private void WorkerProc(int32 index)
+	{
+		WaitEvent wakeEvent = wakeEvents[index];
+		while (true)
+		{
+			wakeEvent.WaitFor();
+			if (stopRequested)
+				return;
+
+			ExecuteRange();
+
+			if (Interlocked.Decrement(ref remainingWorkers) == 0)
+				completionEvent.Set();
+		}
+	}
+
+	// Claims chunks from the shared atomic cursor until the range is exhausted.
+	// Reads of the dispatch fields happen after an Interlocked operation, so they
+	// observe everything the dispatcher published before resetting the counters.
+	private void ExecuteRange()
+	{
+		while (true)
+		{
+			int32 chunkStart = Interlocked.Add(ref nextIndex, RangeClaimSize) - RangeClaimSize;
+			if (chunkStart >= rangeCount)
+				return;
+
+			int32 chunkEnd = Math.Min(chunkStart + RangeClaimSize, rangeCount);
+			int32 start = rangeStart;
+			RangeBodyFunc body = rangeBody;
+			void* context = rangeContext;
+			for (int32 i = chunkStart; i < chunkEnd; i++)
+				body(context, start + i);
+		}
+	}
+}

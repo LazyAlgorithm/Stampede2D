@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 11;
+	public const uint32 FormatVersion = 13;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -35,6 +35,11 @@ public static class PhysicsSnapshot
 			writer.WriteBool(storage.active[i]);
 			writer.WriteU32(storage.generations[i]);
 			writer.WriteU8((uint8)storage.flags[i]);
+			writer.WriteU8((uint8)storage.massModes[i]);
+			writer.WriteU8((uint8)storage.motions[i]);
+			writer.WriteBool(storage.hasTargets[i]);
+			writer.WriteVector(storage.targetPositions[i]);
+			writer.WriteFloat(storage.targetRotations[i]);
 			writer.WriteI32((int32)storage.colliderTypes[i]);
 
 			writer.WriteVector(storage.positions[i]);
@@ -144,6 +149,7 @@ public static class PhysicsSnapshot
 			writer.WriteI32(meta.filter.groupIndex);
 			writer.WriteFloat(meta.restitution);
 			writer.WriteFloat(meta.friction);
+			writer.WriteFloat(meta.density);
 			writer.WriteI32(meta.bodyIndex);
 			writer.WriteI32(meta.nextShapeIndex);
 			writer.WriteI32(meta.poolIndex);
@@ -479,6 +485,11 @@ public static class PhysicsSnapshot
 			bool active;
 			uint32 generation;
 			uint8 flags;
+			uint8 massMode;
+			uint8 motion;
+			bool hasTarget;
+			Vector2D targetPosition;
+			float targetRotation;
 			int colliderType;
 			Vector2D position;
 			Vector2D prevPosition;
@@ -506,6 +517,16 @@ public static class PhysicsSnapshot
 			if (!reader.ReadU32(out generation))
 				return false;
 			if (!reader.ReadU8(out flags))
+				return false;
+			if (!reader.ReadU8(out massMode))
+				return false;
+			if (!reader.ReadU8(out motion))
+				return false;
+			if (!reader.ReadBool(out hasTarget))
+				return false;
+			if (!reader.ReadVector(out targetPosition))
+				return false;
+			if (!reader.ReadFloat(out targetRotation))
 				return false;
 			if (!reader.ReadI32(out colliderType))
 				return false;
@@ -553,6 +574,11 @@ public static class PhysicsSnapshot
 			storage.active[i] = active;
 			storage.generations[i] = generation;
 			storage.flags[i] = (BodyFlags)flags;
+			storage.massModes[i] = (MassMode)massMode;
+			storage.motions[i] = (BodyMotion)motion;
+			storage.hasTargets[i] = hasTarget;
+			storage.targetPositions[i] = targetPosition;
+			storage.targetRotations[i] = targetRotation;
 			storage.colliderTypes[i] = (ColliderType)colliderType;
 			storage.positions[i] = position;
 			storage.prevPositions[i] = prevPosition;
@@ -775,6 +801,7 @@ public static class PhysicsSnapshot
 			int groupIndex;
 			float restitution;
 			float friction;
+			float density;
 			int bodyIndex;
 			int nextShapeIndex;
 			int poolIndex;
@@ -794,6 +821,8 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out friction))
 				return false;
+			if (!reader.ReadFloat(out density))
+				return false;
 			if (!reader.ReadI32(out bodyIndex))
 				return false;
 			if (!reader.ReadI32(out nextShapeIndex))
@@ -812,6 +841,7 @@ public static class PhysicsSnapshot
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
 			meta.restitution = restitution;
 			meta.friction = friction;
+			meta.density = density;
 			meta.bodyIndex = bodyIndex;
 			meta.nextShapeIndex = nextShapeIndex;
 			meta.poolIndex = poolIndex;

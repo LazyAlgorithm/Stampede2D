@@ -396,6 +396,14 @@ public static class StateHasher
 
 			hash = PhysicsMath.Fnv1aHash(hash, storage.generations[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.flags[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.massModes[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)storage.motions[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.hasTargets[i] ? (uint8)1 : (uint8)0);
+			if (storage.hasTargets[i])
+			{
+				hash = HashVector(hash, storage.targetPositions[i]);
+				hash = PhysicsMath.Fnv1aHash(hash, storage.targetRotations[i]);
+			}
 			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.colliderTypes[i]);
 
 			hash = HashVector(hash, storage.positions[i]);
@@ -522,6 +530,7 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, meta.filter.groupIndex);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.restitution);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.friction);
+			hash = PhysicsMath.Fnv1aHash(hash, meta.density);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.bodyIndex);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.nextShapeIndex);
 			hash = PhysicsMath.Fnv1aHash(hash, meta.poolIndex);

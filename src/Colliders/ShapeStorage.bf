@@ -20,6 +20,11 @@ public struct ShapeMeta
 	public uint32 generation;
 	public bool active;
 	public bool isSensor;
+
+	// Mass per unit area. A body in Density mass mode derives its total mass from
+	// the sum of area * density; an explicit-mass body uses density only to weigh
+	// each shape's share of that mass. Zero makes a shape massless.
+	public float density;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -100,9 +105,9 @@ public class ShapeStorage
 		return GetShapeType(GetFirstShapeIndex(bodyIndex));
 	}
 
-	public ShapeId AddCircle(int bodyIndex, CircleShape shape, CollisionFilter filter)
+	public ShapeId AddCircle(int bodyIndex, CircleShape shape, CollisionFilter filter, float density = 1.0f)
 	{
-		int metaIndex = AllocateMeta(.Circle, bodyIndex, filter, shape.restitution, shape.friction);
+		int metaIndex = AllocateMeta(.Circle, bodyIndex, filter, shape.restitution, shape.friction, density);
 
 		int poolIndex;
 		if (freeCircles.Count > 0)
@@ -119,9 +124,9 @@ public class ShapeStorage
 		return .((uint32)metaIndex, metas[metaIndex].generation);
 	}
 
-	public ShapeId AddBox(int bodyIndex, BoxShape shape, CollisionFilter filter)
+	public ShapeId AddBox(int bodyIndex, BoxShape shape, CollisionFilter filter, float density = 1.0f)
 	{
-		int metaIndex = AllocateMeta(.Box, bodyIndex, filter, shape.restitution, shape.friction);
+		int metaIndex = AllocateMeta(.Box, bodyIndex, filter, shape.restitution, shape.friction, density);
 
 		int poolIndex;
 		if (freeBoxes.Count > 0)
@@ -138,9 +143,9 @@ public class ShapeStorage
 		return .((uint32)metaIndex, metas[metaIndex].generation);
 	}
 
-	public ShapeId AddCapsule(int bodyIndex, CapsuleShape shape, CollisionFilter filter)
+	public ShapeId AddCapsule(int bodyIndex, CapsuleShape shape, CollisionFilter filter, float density = 1.0f)
 	{
-		int metaIndex = AllocateMeta(.Capsule, bodyIndex, filter, shape.restitution, shape.friction);
+		int metaIndex = AllocateMeta(.Capsule, bodyIndex, filter, shape.restitution, shape.friction, density);
 
 		int poolIndex;
 		if (freeCapsules.Count > 0)
@@ -159,9 +164,9 @@ public class ShapeStorage
 
 	// The caller is expected to pass a shape produced by PolygonShape.TryCreate;
 	// the pool never validates or rewinds vertices itself.
-	public ShapeId AddPolygon(int bodyIndex, PolygonShape shape, CollisionFilter filter)
+	public ShapeId AddPolygon(int bodyIndex, PolygonShape shape, CollisionFilter filter, float density = 1.0f)
 	{
-		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction);
+		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction, density);
 
 		int poolIndex;
 		if (freePolygons.Count > 0)
@@ -178,9 +183,9 @@ public class ShapeStorage
 		return .((uint32)metaIndex, metas[metaIndex].generation);
 	}
 
-	public ShapeId AddSegment(int bodyIndex, SegmentShape shape, CollisionFilter filter)
+	public ShapeId AddSegment(int bodyIndex, SegmentShape shape, CollisionFilter filter, float density = 1.0f)
 	{
-		int metaIndex = AllocateMeta(.Segment, bodyIndex, filter, shape.restitution, shape.friction);
+		int metaIndex = AllocateMeta(.Segment, bodyIndex, filter, shape.restitution, shape.friction, density);
 
 		int poolIndex;
 		if (freeSegments.Count > 0)
@@ -199,7 +204,7 @@ public class ShapeStorage
 
 	// Copies the polyline into the shared vertex pool. The shape keeps a
 	// reference to the pool List plus its [start, start + count) range.
-	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter)
+	public ShapeId AddChain(int bodyIndex, Span<Vector2D> vertexValues, bool loop, float restitution, float friction, CollisionFilter filter, float density = 1.0f)
 	{
 		if (vertexValues.Length < 2)
 			return ShapeId.Invalid;
@@ -208,7 +213,7 @@ public class ShapeStorage
 		if (start < 0)
 			return ShapeId.Invalid;
 
-		int metaIndex = AllocateMeta(.Chain, bodyIndex, filter, restitution, friction);
+		int metaIndex = AllocateMeta(.Chain, bodyIndex, filter, restitution, friction, density);
 
 		int poolIndex;
 		if (freeChains.Count > 0)
@@ -275,6 +280,47 @@ public class ShapeStorage
 		if (!TryGetMeta(id, out metaIndex))
 			return false;
 		return metas[metaIndex].isSensor;
+	}
+
+	// Per-shape mass density (mass per square meter). Negative values are clamped
+	// to zero, which makes the shape contribute no mass.
+	public bool SetDensity(ShapeId id, float density)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+			return false;
+
+		metas[metaIndex].density = density > 0.0f ? density : 0.0f;
+		return true;
+	}
+
+	public bool TryGetDensity(ShapeId id, out float density)
+	{
+		int metaIndex;
+		if (!TryGetMeta(id, out metaIndex))
+		{
+			density = 1.0f;
+			return false;
+		}
+		density = metas[metaIndex].density;
+		return true;
+	}
+
+	public float GetShapeDensity(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count || !metas[shapeIndex].active)
+			return 1.0f;
+		return metas[shapeIndex].density;
+	}
+
+	// area * density: the shape's share of the body mass. For an explicit-mass
+	// body this is only a distribution weight; for a Density-mode body it is the
+	// shape's mass itself.
+	public float GetShapeMassWeight(int shapeIndex)
+	{
+		if (shapeIndex < 0 || shapeIndex >= metas.Count || !metas[shapeIndex].active)
+			return 0.0f;
+		return GetShapeArea(shapeIndex) * metas[shapeIndex].density;
 	}
 
 	// Body-level sensor state used by the narrowphase: a pair is a sensor pair
@@ -583,7 +629,7 @@ public class ShapeStorage
 		return chainVertices[index];
 	}
 
-	private int AllocateMeta(ColliderType type, int bodyIndex, CollisionFilter filter, float restitution, float friction)
+	private int AllocateMeta(ColliderType type, int bodyIndex, CollisionFilter filter, float restitution, float friction, float density)
 	{
 		int metaIndex;
 		if (freeMetas.Count > 0)
@@ -604,6 +650,7 @@ public class ShapeStorage
 		meta.poolIndex = -1;
 		meta.active = true;
 		meta.isSensor = false;
+		meta.density = density > 0.0f ? density : 0.0f;
 		meta.generation++;
 		if (meta.generation == 0)
 			meta.generation = 1;
@@ -679,6 +726,7 @@ public class ShapeStorage
 		meta.type = .None;
 		meta.active = false;
 		meta.isSensor = false;
+		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;
 		meta.poolIndex = -1;

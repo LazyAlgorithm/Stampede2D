@@ -75,6 +75,24 @@ class Program
 
 			if (args[argIndex] == "--test-rope")
 				return RopeTests.Run();
+
+			if (args[argIndex] == "--golden-hash")
+			{
+				bool check = args.Contains("--check");
+				StringView path = "Example/golden/linux-x64.txt";
+				for (int32 i = 0; i < args.Count - 1; i++)
+				{
+					if (args[i] == "--check")
+						path = args[i + 1];
+				}
+				return DeterminismTests.GoldenHash(check, path);
+			}
+
+			if (args[argIndex] == "--test-density")
+				return DensityTests.Run();
+
+			if (args[argIndex] == "--test-world-settings")
+				return WorldSettingsTests.Run();
 		}
 
 		const int32 screenWidth = 1500;
@@ -250,7 +268,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 19;
+		const int32 suiteCount = 21;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -327,6 +345,14 @@ class Program
 
 		Console.WriteLine("=== test-all: rope ===");
 		if (RopeTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: density ===");
+		if (DensityTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: world-settings ===");
+		if (WorldSettingsTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

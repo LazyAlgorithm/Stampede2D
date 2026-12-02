@@ -2,6 +2,9 @@ namespace Stampede2D.Globals;
 
 public class PhysicsSettings
 {
+	// Defaults for a new PhysicsWorld. Each world carries its own gravity vector
+	// and fixed timestep, so these constants only seed world creation and never
+	// override a world that has been retuned.
 	public const float GravityConstant = -9.81f;
 	public const float DeltaTime = 1.0f / 60.0f;
 	public const double MaxFrameTime = 0.25;

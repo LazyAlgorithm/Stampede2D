@@ -104,6 +104,59 @@ public class PhysicsWorld
 	public AABB worldBounds = .(.(0.0f, 0.0f), .(16.0f, 12.0f));
 	public bool useWorldBounds = true;
 
+	// Per-world simulation settings. PhysicsSettings supplies the defaults for a
+	// new world, but gravity and the fixed timestep can be retuned per world so
+	// two games (or a 2D/3D pair) never share a global value. Step(float) still
+	// accepts an explicit timestep for variable-step callers.
+	private Vector2D worldGravity = .(0.0f, PhysicsSettings.GravityConstant);
+	private float stepDeltaTime = PhysicsSettings.DeltaTime;
+
+	// World gravity in m/s^2, applied as an acceleration to every dynamic body.
+	// Rigidbody.gravityScale / gravityMultiplier scales it per body.
+	public Vector2D gravity
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return worldGravity;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				worldGravity = value;
+		}
+	}
+
+	// Fixed timestep used by Step() (the no-argument overload) and Simulate().
+	public float fixedDeltaTime
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return stepDeltaTime;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				stepDeltaTime = value > 0.0f ? value : PhysicsSettings.DeltaTime;
+		}
+	}
+
+	// Convenience view of fixedDeltaTime as steps per second.
+	public float tickRate
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return 1.0f / stepDeltaTime;
+		}
+		set
+		{
+			using (syncMonitor.Enter())
+				stepDeltaTime = value > 0.0f ? 1.0f / value : PhysicsSettings.DeltaTime;
+		}
+	}
+
 	// Each worker receives this many narrowphase slices so the pool's chunked
 	// range claiming still spreads candidate pairs across threads.
 	private const int SlicesPerWorker = 8;
@@ -185,11 +238,15 @@ public class PhysicsWorld
 		get
 		{
 			double stepTime;
+			float stepDelta;
 			using (syncMonitor.Enter())
+			{
 				stepTime = lastStepTime;
+				stepDelta = stepDeltaTime;
+			}
 
 			double elapsed = stopwatch.Elapsed.TotalSeconds - stepTime;
-			return Math.Clamp((float)(elapsed / PhysicsSettings.DeltaTime), 0.0f, 1.0f);
+			return Math.Clamp((float)(elapsed / stepDelta), 0.0f, 1.0f);
 		}
 	}
 
@@ -214,18 +271,18 @@ public class PhysicsWorld
 		}
 	}
 
-	public BodyId CreateBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
+	public BodyId CreateBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation);
+			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
 	}
 
 	// Preferred API: creates a body and returns a Rigidbody handle that exposes
 	// engine-style properties while the actual state stays in the SoA storage.
-	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false)
+	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
 	{
 		using (syncMonitor.Enter())
-			return .(this, storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation));
+			return .(this, storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity));
 	}
 
 	public void DestroyBody(BodyId id)
@@ -246,56 +303,56 @@ public class PhysicsWorld
 			return storage.IsValid(id);
 	}
 
-	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero)
+	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset));
+			storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset), density);
 	}
 
-	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero)
+	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset));
+			storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset), density);
 	}
 
 	// Compound API: appends a shape to the body's intrusive shape list and
 	// recalculates the body's mass, centroid and inertia.
-	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddCircleShape(id, CircleShape(radius, restitution, friction, offset), filter);
+			return storage.AddCircleShape(id, CircleShape(radius, restitution, friction, offset), filter, density);
 	}
 
-	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter);
+			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter, density);
 	}
 
 	// Capsules are authored as a half-length along the body-local X axis plus a
 	// radius and an offset; the storage shape keeps the two local endpoints.
-	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter);
+			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter, density);
 	}
 
-	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddPolygonShape(id, vertices, restitution, friction, filter);
+			return storage.AddPolygonShape(id, vertices, restitution, friction, filter, density);
 	}
 
-	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter);
+			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction), filter, density);
 	}
 
-	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default)
+	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter);
+			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density);
 	}
 
 	public bool RemoveShape(ShapeId shapeId)
@@ -329,6 +386,35 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return storage.IsShapeSensor(shapeId);
+	}
+
+	// Per-shape mass density. Queued like the other mass mutations so lockstep
+	// peers apply it on the same tick; the owning body's mass, center of mass and
+	// inertia are recalculated when the command is applied.
+	public bool SetShapeDensity(ShapeId shapeId, float density)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsShapeValid(shapeId))
+				return false;
+
+			QueueLocal(PhysicsCommand.SetShapeDensity(shapeId, density));
+			return true;
+		}
+	}
+
+	public bool TryGetShapeDensity(ShapeId shapeId, out float density)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetShapeDensity(shapeId, out density);
+	}
+
+	public float GetShapeDensity(ShapeId shapeId)
+	{
+		float density;
+		if (TryGetShapeDensity(shapeId, out density))
+			return density;
+		return 1.0f;
 	}
 
 	// Per-tick contact/sensor events, valid until the next Step(). The buffers are
@@ -1565,10 +1651,18 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetAngularVelocity(id, angularVelocity));
 	}
 
+	// Explicit mass assignment; also switches the body out of Density mode.
 	public void SetMass(BodyId id, float mass)
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetMass(id, mass));
+	}
+
+	// Switches the body to Density mode: total mass = sum(shape area * density).
+	public void SetMassFromDensity(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMassFromDensity(id));
 	}
 
 	public void SetGravityScale(BodyId id, float gravityScale)
@@ -1581,6 +1675,24 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			QueueLocal(PhysicsCommand.SetStatic(id, isStatic));
+	}
+
+	public void SetMotion(BodyId id, BodyMotion motion)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMotion(id, motion));
+	}
+
+	public bool TryGetMotion(BodyId id, out BodyMotion motion)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetMotion(id, out motion);
+	}
+
+	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation));
 	}
 
 	public void SetFreezeRotation(BodyId id, bool freezeRotation)
@@ -1629,6 +1741,12 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetMass(id, out mass);
+	}
+
+	public bool TryGetMassMode(BodyId id, out MassMode mode)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetMassMode(id, out mode);
 	}
 
 	public bool TryGetGravityScale(BodyId id, out float gravityScale)
@@ -1938,11 +2056,12 @@ public class PhysicsWorld
 			double now = stopwatch.Elapsed.TotalSeconds;
 			if (now >= nextStepTime)
 			{
-				Step(PhysicsSettings.DeltaTime);
-				nextStepTime += PhysicsSettings.DeltaTime;
+				float deltaTime = fixedDeltaTime;
+				Step(deltaTime);
+				nextStepTime += deltaTime;
 
 				if (now - nextStepTime > PhysicsSettings.MaxFrameTime)
-					nextStepTime = now + PhysicsSettings.DeltaTime;
+					nextStepTime = now + deltaTime;
 			}
 			else
 			{
@@ -1964,6 +2083,7 @@ public class PhysicsWorld
 		public ImpulseSolver solver;
 		public AABB worldBounds;
 		public bool useWorldBounds;
+		public Vector2D gravity;
 		public float deltaTime;
 	}
 
@@ -1988,6 +2108,12 @@ public class PhysicsWorld
 	// no heap allocation. Public so lockstep clients and deterministic test
 	// harnesses can drive the world manually; Simulate() wraps it in a wall-clock
 	// fixed-timestep loop for interactive demos.
+	// Advances by this world's fixedDeltaTime.
+	public void Step()
+	{
+		Step(fixedDeltaTime);
+	}
+
 	public void Step(float deltaTime)
 	{
 		using (syncMonitor.Enter())
@@ -2001,6 +2127,7 @@ public class PhysicsWorld
 			context.solver = solver;
 			context.worldBounds = worldBounds;
 			context.useWorldBounds = useWorldBounds;
+			context.gravity = worldGravity;
 			context.deltaTime = deltaTime;
 
 			// 1. Velocity integration on 1:1 body slots. Positions move after the
@@ -2224,7 +2351,7 @@ public class PhysicsWorld
 			return false;
 
 		Vector2D velocity = storage.velocities[awakeIndex] * (1.0f + storage.linearDampings[awakeIndex] * deltaTime)
-			- .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[awakeIndex]) * deltaTime;
+			- worldGravity * storage.gravityScales[awakeIndex] * deltaTime;
 		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
 
 		Vector2D contactPoint = manifold.points[0].position;
@@ -2249,12 +2376,23 @@ public class PhysicsWorld
 		storage.prevPositions[index] = storage.positions[index];
 		storage.prevRotations[index] = storage.rotations[index];
 
+		if (storage.motions[index] == .Kinematic)
+		{
+			// No dynamics: a target sets the velocity that lands exactly on it.
+			if (storage.hasTargets[index])
+			{
+				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * (1.0f / context.deltaTime);
+				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * (1.0f / context.deltaTime);
+			}
+			return;
+		}
+
 		bool freezeRotation = flags.HasFlag(.FreezeRotation);
 		float deltaTime = context.deltaTime;
 
 		Vector2D velocity = storage.velocities[index];
 		velocity += (storage.forces[index] * storage.invMasses[index]
-			+ .(0.0f, PhysicsSettings.GravityConstant * storage.gravityScales[index])) * deltaTime;
+			+ context.gravity * storage.gravityScales[index]) * deltaTime;
 
 		float angularVelocity = storage.angularVelocities[index];
 		if (!freezeRotation)
@@ -2285,6 +2423,17 @@ public class PhysicsWorld
 
 		if (!flags.HasFlag(.FreezeRotation))
 			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;
+
+		if (storage.motions[index] == .Kinematic)
+		{
+			// Land exactly on the target; velocity stays so contacts see the motion.
+			if (storage.hasTargets[index])
+			{
+				storage.positions[index] = storage.targetPositions[index];
+				storage.rotations[index] = storage.targetRotations[index];
+			}
+			return;
+		}
 
 		// Each body clamps itself, so the world-bounds pass needs no barrier of its
 		// own and stays deterministic per slot.
@@ -2436,6 +2585,7 @@ public class PhysicsWorld
 	{
 		return storage.active[index]
 			&& !storage.flags[index].HasFlag(.IsStatic)
+			&& storage.motions[index] != .Kinematic
 			&& !storage.flags[index].HasFlag(.IsSleeping);
 	}
 
@@ -2711,10 +2861,18 @@ public class PhysicsWorld
 			storage.SetAngularVelocity(command.body, command.scalar);
 		case .SetMass:
 			storage.SetMass(command.body, command.scalar);
+		case .SetMassFromDensity:
+			storage.SetMassFromDensity(command.body);
+		case .SetShapeDensity:
+			storage.SetShapeDensity(command.shape, command.scalar);
 		case .SetGravityScale:
 			storage.SetGravityScale(command.body, command.scalar);
 		case .SetStatic:
 			storage.SetStatic(command.body, command.boolValue);
+		case .SetMotion:
+			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
+		case .SetKinematicTarget:
+			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
 		case .SetFreezeRotation:
 			storage.SetFreezeRotation(command.body, command.boolValue);
 		case .SetLinearDamping:

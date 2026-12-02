@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Diagnostics;
+using System.IO;
 using Stampede2D;
 using Stampede2D.Bodies;
 using Stampede2D.Globals;
@@ -374,6 +375,47 @@ public static class DeterminismTests
 	// Static chain terrain spanning the arena, three one-sided segment ramps and
 	// two static side walls. Everyone is created in the same order in every
 	// world so body handles and slot indices line up exactly.
+	// Records one ComputeStateHash() per 100 ticks of the 512-body stress scene.
+	private static void RecordGolden(int32 workerCount, String output)
+	{
+		PhysicsWorld world = scope .(workerCount);
+		List<Rigidbody> bodies = scope .();
+		BuildStressScene(world, bodies, StressBodyCount);
+		for (int tick = 1; tick <= StressTicks; tick++)
+		{
+			world.Step(PhysicsSettings.DeltaTime);
+			if ((tick % 100) == 0)
+				output.AppendF("{} 0x{:X16}\n", tick, world.ComputeStateHash());
+		}
+	}
+
+	// --golden-hash prints the golden run; --golden-hash --check [path] compares the
+	// single-thread and 4-worker runs against the stored file.
+	public static int GoldenHash(bool check, StringView path)
+	{
+		String single = scope .();
+		RecordGolden(0, single);
+		if (!check)
+		{
+			Console.Write(single);
+			return 0;
+		}
+
+		String parallel = scope .();
+		RecordGolden(4, parallel);
+		String stored = scope .();
+		if (File.ReadAllText(path, stored) case .Err)
+		{
+			Console.WriteLine(scope $"golden: cannot read {path}");
+			return 1;
+		}
+		stored.Replace("\r\n", "\n");
+		bool stMatches = (single == stored);
+		bool mtMatches = (parallel == stored);
+		Console.WriteLine(scope $"golden: ST {stMatches ? "match" : "MISMATCH"}, MT {mtMatches ? "match" : "MISMATCH"} ({path})");
+		return (stMatches && mtMatches) ? 0 : 1;
+	}
+
 	private static void BuildStressScene(PhysicsWorld world, List<Rigidbody> bodies, int bodyCount)
 	{
 		world.useWorldBounds = false;
