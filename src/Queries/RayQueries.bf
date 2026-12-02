@@ -200,21 +200,27 @@ extension PhysicsWorld
 					hit.normal = normal.Rotate(rotation);
 					hit.isSensor = meta.isSensor;
 
-					// Bounded insertion keeps the nearest hits.Length without scratch memory.
-					int place = Math.Min(total, hits.Length);
-					while (place > 0 && hit.IsBefore(hits[place - 1]))
-					{
-						if (place < hits.Length)
-							hits[place] = hits[place - 1];
-						place--;
-					}
-					if (place < hits.Length)
-						hits[place] = hit;
+					InsertHit(hits, total, hit);
 					total++;
 				}
 			}
 			return total;
 		}
+	}
+
+	// Bounded insertion keeps the first hits.Length without scratch memory; total
+	// is the number of hits offered before this one.
+	private static void InsertHit(Span<RayHit> hits, int total, RayHit hit)
+	{
+		int place = Math.Min(total, hits.Length);
+		while (place > 0 && hit.IsBefore(hits[place - 1]))
+		{
+			if (place < hits.Length)
+				hits[place] = hits[place - 1];
+			place--;
+		}
+		if (place < hits.Length)
+			hits[place] = hit;
 	}
 
 	// shortcut: any step, restore or shape change costs one O(bodies) refresh on

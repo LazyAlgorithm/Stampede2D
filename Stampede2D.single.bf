@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (55 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (57 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -21581,6 +21581,325 @@ public class PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Queries/ConvexDistance.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// A convex point set inflated by radius: circle = 1 point, capsule and segment
+// = 2, box and polygon = their corners. One distance routine covers every pair.
+struct ConvexProxy
+{
+	public int count;
+	public float radius;
+	public Vector2D[PolygonShape.MaxVertices] points;
+
+	public void Add(Vector2D point) mut
+	{
+		points[count++] = point;
+	}
+
+	public int Support(Vector2D direction)
+	{
+		int best = 0;
+		float bestDot = Vector2D.Dot(points[0], direction);
+		for (int i = 1; i < count; i++)
+		{
+			float dot = Vector2D.Dot(points[i], direction);
+			if (dot > bestDot)
+			{
+				best = i;
+				bestDot = dot;
+			}
+		}
+		return best;
+	}
+}
+
+struct ProxyDistance
+{
+	// Surface separation; negative is penetration depth.
+	public float distance;
+	public Vector2D pointA;
+	public Vector2D pointB;
+	// Unit, from B toward A.
+	public Vector2D normal;
+}
+
+// Deterministic 2D GJK with an EPA fallback for overlapping cores: fixed
+// iteration caps, lowest index wins ties, no heap use.
+static class ConvexDistance
+{
+	// Cores closer than this are resolved by EPA (the GJK normal is noise there).
+	private const float CoreEpsilon = 0.00001f;
+	private const int MaxIterations = 64;
+	// A Minkowski difference of two 64-gons has at most 128 corners.
+	private const int MaxPolytope = PolygonShape.MaxVertices * 2 + 4;
+
+	// A vertex of the Minkowski difference B - A.
+	struct Vertex
+	{
+		public Vector2D a;
+		public Vector2D b;
+		public Vector2D w;
+		public int indexA;
+		public int indexB;
+		public float weight;
+	}
+
+	// offsetA translates A (used to sweep it).
+	public static ProxyDistance Compute(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB)
+	{
+		ProxyDistance result = default;
+		Vector2D pointA, pointB;
+		if (!Gjk(proxyA, offsetA, proxyB, out pointA, out pointB))
+		{
+			Vector2D delta = pointA - pointB;
+			float length = delta.Length;
+			result.normal = delta / length;
+			result.distance = length;
+		}
+		else
+		{
+			float depth;
+			Epa(proxyA, offsetA, proxyB, out result.normal, out depth, out pointA, out pointB);
+			result.distance = -depth;
+		}
+
+		result.distance -= proxyA.radius + proxyB.radius;
+		result.pointA = pointA - result.normal * proxyA.radius;
+		result.pointB = pointB + result.normal * proxyB.radius;
+		return result;
+	}
+
+	private static Vertex MakeVertex(ConvexProxy* proxyA, Vector2D offsetA, int indexA, ConvexProxy* proxyB, int indexB)
+	{
+		Vertex v = default;
+		v.indexA = indexA;
+		v.indexB = indexB;
+		v.a = proxyA.points[indexA] + offsetA;
+		v.b = proxyB.points[indexB];
+		v.w = v.b - v.a;
+		return v;
+	}
+
+	private static Vertex Support(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB, Vector2D direction)
+	{
+		return MakeVertex(proxyA, offsetA, proxyA.Support(-direction), proxyB, proxyB.Support(direction));
+	}
+
+	// Returns true when the cores overlap or touch; otherwise the closest points.
+	private static bool Gjk(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB, out Vector2D pointA, out Vector2D pointB)
+	{
+		Vertex[3] simplex = default;
+		simplex[0] = MakeVertex(proxyA, offsetA, 0, proxyB, 0);
+		int count = 1;
+
+		for (int iteration = 0; iteration < MaxIterations; iteration++)
+		{
+			if (count == 2)
+				SolveEdge(ref simplex, ref count);
+			else if (count == 3)
+				SolveTriangle(ref simplex, ref count);
+			else
+				simplex[0].weight = 1.0f;
+
+			if (count == 3)
+				break;
+
+			Vector2D closest = simplex[0].w * simplex[0].weight;
+			if (count == 2)
+				closest += simplex[1].w * simplex[1].weight;
+			if (closest.LengthSquared <= CoreEpsilon * CoreEpsilon)
+				break;
+
+			// For an edge, the perpendicular is more accurate than the closest point.
+			Vector2D direction = -closest;
+			if (count == 2)
+			{
+				Vector2D perpendicular = (simplex[1].w - simplex[0].w).Perp;
+				direction = Vector2D.Dot(perpendicular, direction) >= 0.0f ? perpendicular : -perpendicular;
+			}
+
+			Vertex next = Support(proxyA, offsetA, proxyB, direction);
+			bool repeated = false;
+			for (int i = 0; i < count; i++)
+				repeated |= simplex[i].indexA == next.indexA && simplex[i].indexB == next.indexB;
+			// Ties along a flat face offer new corners that get no closer; stop there.
+			if (repeated || Vector2D.Dot(next.w - simplex[0].w, direction) <= CoreEpsilon * direction.Length)
+				break;
+			simplex[count++] = next;
+		}
+
+		pointA = .Zero;
+		pointB = .Zero;
+		// A capped loop can leave the last simplex unsolved.
+		if (count == 3)
+			SolveTriangle(ref simplex, ref count);
+		if (count == 3)
+			return true;
+		if (count == 2)
+			SolveEdge(ref simplex, ref count);
+		else
+			simplex[0].weight = 1.0f;
+		for (int i = 0; i < count; i++)
+		{
+			pointA += simplex[i].a * simplex[i].weight;
+			pointB += simplex[i].b * simplex[i].weight;
+		}
+		return (pointA - pointB).LengthSquared <= CoreEpsilon * CoreEpsilon;
+	}
+
+	private static void SolveEdge(ref Vertex[3] simplex, ref int count)
+	{
+		Vector2D a = simplex[0].w;
+		Vector2D edge = simplex[1].w - a;
+		float lengthSquared = edge.LengthSquared;
+		float t = lengthSquared > 0.0f ? -Vector2D.Dot(a, edge) / lengthSquared : 0.0f;
+		if (t <= 0.0f)
+		{
+			simplex[0].weight = 1.0f;
+			count = 1;
+		}
+		else if (t >= 1.0f)
+		{
+			simplex[0] = simplex[1];
+			simplex[0].weight = 1.0f;
+			count = 1;
+		}
+		else
+		{
+			simplex[0].weight = 1.0f - t;
+			simplex[1].weight = t;
+			count = 2;
+		}
+	}
+
+	// Keeps the triangle (count 3) when it contains the origin, else its closest edge.
+	private static void SolveTriangle(ref Vertex[3] simplex, ref int count)
+	{
+		Vector2D a = simplex[0].w;
+		Vector2D b = simplex[1].w;
+		Vector2D c = simplex[2].w;
+		float area = Vector2D.Cross(b - a, c - a);
+		if (area != 0.0f
+			&& Vector2D.Cross(b - a, -a) * area >= 0.0f
+			&& Vector2D.Cross(c - b, -b) * area >= 0.0f
+			&& Vector2D.Cross(a - c, -c) * area >= 0.0f)
+			return;
+
+		Vertex[3] best = default;
+		int bestCount = 0;
+		float bestSquared = float.MaxValue;
+		for (int i = 0; i < 3; i++)
+		{
+			Vertex[3] edge = default;
+			edge[0] = simplex[i];
+			edge[1] = simplex[(i + 1) % 3];
+			int edgeCount = 2;
+			SolveEdge(ref edge, ref edgeCount);
+			Vector2D closest = edge[0].w * edge[0].weight;
+			if (edgeCount == 2)
+				closest += edge[1].w * edge[1].weight;
+			if (closest.LengthSquared < bestSquared)
+			{
+				bestSquared = closest.LengthSquared;
+				best = edge;
+				bestCount = edgeCount;
+			}
+		}
+		simplex = best;
+		count = bestCount;
+	}
+
+	// Penetration of overlapping cores: grow a polytope inside B - A until its
+	// edge nearest the origin lies on the boundary.
+	private static void Epa(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB,
+		out Vector2D normal, out float depth, out Vector2D pointA, out Vector2D pointB)
+	{
+		Vertex[MaxPolytope] polytope = default;
+		polytope[0] = Support(proxyA, offsetA, proxyB, .(1.0f, 0.0f));
+		polytope[1] = Support(proxyA, offsetA, proxyB, .(-1.0f, 0.0f));
+		if ((polytope[1].w - polytope[0].w).LengthSquared <= CoreEpsilon * CoreEpsilon)
+			polytope[1] = Support(proxyA, offsetA, proxyB, .(0.0f, 1.0f));
+		if ((polytope[1].w - polytope[0].w).LengthSquared <= CoreEpsilon * CoreEpsilon)
+			polytope[1] = Support(proxyA, offsetA, proxyB, .(0.0f, -1.0f));
+
+		Vector2D line = polytope[1].w - polytope[0].w;
+		Vector2D side = line.LengthSquared > 0.0f ? line.Perp.Normalized : Vector2D(0.0f, 1.0f);
+		polytope[2] = Support(proxyA, offsetA, proxyB, side);
+		if (Math.Abs(Vector2D.Dot(polytope[2].w - polytope[0].w, side)) <= CoreEpsilon)
+			polytope[2] = Support(proxyA, offsetA, proxyB, -side);
+
+		float height = Vector2D.Dot(polytope[2].w - polytope[0].w, side);
+		if (line.LengthSquared == 0.0f || Math.Abs(height) <= CoreEpsilon)
+		{
+			// Flat difference (point or collinear segments): the cores only touch.
+			normal = side;
+			depth = 0.0f;
+			pointA = polytope[0].a;
+			pointB = polytope[0].b;
+			float lengthSquared = line.LengthSquared;
+			if (lengthSquared > 0.0f)
+			{
+				float s = Math.Clamp(-Vector2D.Dot(polytope[0].w, line) / lengthSquared, 0.0f, 1.0f);
+				pointA += (polytope[1].a - polytope[0].a) * s;
+				pointB += (polytope[1].b - polytope[0].b) * s;
+			}
+			return;
+		}
+
+		int count = 3;
+		if (height < 0.0f) // wind counter-clockwise
+		{
+			Vertex swap = polytope[1];
+			polytope[1] = polytope[2];
+			polytope[2] = swap;
+		}
+
+		int bestEdge = 0;
+		while (true)
+		{
+			depth = float.MaxValue;
+			normal = side;
+			for (int i = 0; i < count; i++)
+			{
+				Vector2D edge = polytope[(i + 1) % count].w - polytope[i].w;
+				Vector2D outward = Vector2D(edge.y, -edge.x).Normalized;
+				if (outward.LengthSquared == 0.0f)
+					continue;
+				float distance = Vector2D.Dot(outward, polytope[i].w);
+				if (distance < depth)
+				{
+					depth = distance;
+					normal = outward;
+					bestEdge = i;
+				}
+			}
+
+			if (count == MaxPolytope)
+				break;
+			Vertex next = Support(proxyA, offsetA, proxyB, normal);
+			if (Vector2D.Dot(next.w, normal) - depth <= CoreEpsilon)
+				break;
+
+			for (int i = count; i > bestEdge + 1; i--)
+				polytope[i] = polytope[i - 1];
+			polytope[bestEdge + 1] = next;
+			count++;
+		}
+
+		Vertex from = polytope[bestEdge];
+		Vertex to = polytope[(bestEdge + 1) % count];
+		Vector2D span = to.w - from.w;
+		float t = Math.Clamp(-Vector2D.Dot(from.w, span) / span.LengthSquared, 0.0f, 1.0f);
+		pointA = from.a + (to.a - from.a) * t;
+		pointB = from.b + (to.b - from.b) * t;
+		depth = Math.Max(depth, 0.0f);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Queries/RayQueries.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
@@ -21778,21 +22097,27 @@ extension PhysicsWorld
 					hit.normal = normal.Rotate(rotation);
 					hit.isSensor = meta.isSensor;
 
-					// Bounded insertion keeps the nearest hits.Length without scratch memory.
-					int place = Math.Min(total, hits.Length);
-					while (place > 0 && hit.IsBefore(hits[place - 1]))
-					{
-						if (place < hits.Length)
-							hits[place] = hits[place - 1];
-						place--;
-					}
-					if (place < hits.Length)
-						hits[place] = hit;
+					InsertHit(hits, total, hit);
 					total++;
 				}
 			}
 			return total;
 		}
+	}
+
+	// Bounded insertion keeps the first hits.Length without scratch memory; total
+	// is the number of hits offered before this one.
+	private static void InsertHit(Span<RayHit> hits, int total, RayHit hit)
+	{
+		int place = Math.Min(total, hits.Length);
+		while (place > 0 && hit.IsBefore(hits[place - 1]))
+		{
+			if (place < hits.Length)
+				hits[place] = hits[place - 1];
+			place--;
+		}
+		if (place < hits.Length)
+			hits[place] = hit;
 	}
 
 	// shortcut: any step, restore or shape change costs one O(bodies) refresh on
@@ -21837,6 +22162,369 @@ extension PhysicsWorld
 			for (int i = 0; i < chain.SegmentCount; i++)
 				RayGeometry.Segment(origin, direction, chain.GetSegmentStart(i), chain.GetSegmentEnd(i), chain.isTwoSided, ref distance, ref normal);
 		default:
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Queries/ShapeQueries.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+public struct ShapeDistance
+{
+	// Surface separation; negative is penetration depth.
+	public float distance;
+	public Vector2D pointA;
+	public Vector2D pointB;
+	// Unit, from B toward A.
+	public Vector2D normal;
+}
+
+// Shape casts and overlap tests. Hits reuse RayHit: distance is the travel along
+// the unit direction at impact, point lies on the hit collider and normal points
+// from it toward the query shape. All queries share RaycastAll's rules: one hit
+// per collider, sorted by distance, body token, collider index; the first
+// hits.Length are written and the total returned (an empty span only counts);
+// -1 for invalid input with hits untouched.
+extension PhysicsWorld
+{
+	// Shapes within this separation count as touching.
+	private const float TouchTolerance = 0.0001f;
+	// shortcut: a near-tangent cast that has not converged by then is a miss.
+	private const int MaxCastIterations = 64;
+
+	// Sweeps desc, placed at centre and angle, by distance along direction.
+	// distance 0 is a pure overlap test and ignores direction. A shape already
+	// overlapping at the start hits at distance 0, with the minimum-translation
+	// normal. One-sided segments and chains stop only casts hitting their front.
+	public int QueryShape(ColliderDesc desc, Vector2D centre, float angle, Vector2D direction, float distance,
+		Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
+	{
+		if (!IsFinite(centre) || !(Math.Abs(angle) <= float.MaxValue) || !(distance >= 0.0f && distance <= float.MaxValue))
+			return -1;
+
+		Vector2D unit = .Zero;
+		if (distance > 0.0f)
+		{
+			float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
+			if (!IsFinite(direction) || scale == 0.0f)
+				return -1;
+			unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
+		}
+
+		ConvexProxy query = default;
+		if (!BuildQueryProxy(desc, angle, ref query))
+			return -1;
+
+		return QueryProxy(&query, centre, unit, distance, hits, mask, exclude, sensors);
+	}
+
+	// Colliders containing point (boundary included).
+	public int OverlapPoint(Vector2D point, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
+	{
+		if (!IsFinite(point))
+			return -1;
+
+		ConvexProxy query = default;
+		query.Add(.Zero);
+		return QueryProxy(&query, point, .Zero, 0.0f, hits, mask, exclude, sensors);
+	}
+
+	// Colliders whose geometry (not just bounds) overlaps region.
+	public int OverlapAABB(AABB region, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
+	{
+		if (!IsFinite(region.min) || !IsFinite(region.max) || !region.IsValid)
+			return -1;
+
+		Vector2D centre = region.Center;
+		Vector2D half = region.Extents;
+		ConvexProxy query = default;
+		query.Add(.(-half.x, -half.y));
+		query.Add(.(half.x, -half.y));
+		query.Add(.(half.x, half.y));
+		query.Add(.(-half.x, half.y));
+		return QueryProxy(&query, centre, .Zero, 0.0f, hits, mask, exclude, sensors);
+	}
+
+	// Closest point of a solid shape to point (point itself when inside). False
+	// for a stale shape or non-finite point.
+	public bool ClosestPoint(ShapeId shape, Vector2D point, out Vector2D closest)
+	{
+		closest = .Zero;
+		if (!IsFinite(point))
+			return false;
+
+		using (syncMonitor.Enter())
+		{
+			int index;
+			if (!shapes.TryGetMeta(shape, out index))
+				return false;
+
+			ConvexProxy query = default;
+			query.Add(.Zero);
+			ConvexProxy part = default;
+			ProxyDistance best = default;
+			best.distance = float.MaxValue;
+			for (int i = 0; i < PartCount(index); i++)
+			{
+				Vector2D front;
+				BuildShapeProxy(index, i, point, ref part, out front);
+				ProxyDistance current = ConvexDistance.Compute(&query, .Zero, &part);
+				if (current.distance < best.distance)
+					best = current;
+			}
+			closest = best.distance <= 0.0f ? point : point + best.pointB;
+			return true;
+		}
+	}
+
+	// Separation between two colliders (chains: the closest or deepest link).
+	// False for a stale shape.
+	public bool Distance(ShapeId shapeA, ShapeId shapeB, out ShapeDistance result)
+	{
+		result = default;
+		using (syncMonitor.Enter())
+		{
+			int indexA, indexB;
+			bool validA = shapes.TryGetMeta(shapeA, out indexA);
+			bool validB = shapes.TryGetMeta(shapeB, out indexB);
+			if (!validA || !validB)
+				return false;
+
+			Vector2D origin = storage.positions[shapes.metas[indexA].bodyIndex];
+			ConvexProxy a = default;
+			ConvexProxy b = default;
+			ProxyDistance best = default;
+			best.distance = float.MaxValue;
+			Vector2D front;
+			for (int i = 0; i < PartCount(indexA); i++)
+			{
+				BuildShapeProxy(indexA, i, origin, ref a, out front);
+				for (int j = 0; j < PartCount(indexB); j++)
+				{
+					BuildShapeProxy(indexB, j, origin, ref b, out front);
+					ProxyDistance current = ConvexDistance.Compute(&a, .Zero, &b);
+					if (current.distance < best.distance)
+						best = current;
+				}
+			}
+
+			result.distance = best.distance;
+			result.pointA = origin + best.pointA;
+			result.pointB = origin + best.pointB;
+			result.normal = best.normal;
+			return true;
+		}
+	}
+
+	private static bool IsFinite(Vector2D v) => Math.Abs(v.x) <= float.MaxValue && Math.Abs(v.y) <= float.MaxValue;
+
+	// Rotated core points of desc relative to its centre; false for bad dimensions.
+	private static bool BuildQueryProxy(ColliderDesc desc, float angle, ref ConvexProxy proxy)
+	{
+		// Written so that NaN fails every test.
+		switch (desc.type)
+		{
+		case .Circle:
+			if (!(desc.radius > 0.0f && desc.radius <= float.MaxValue))
+				return false;
+			proxy.radius = desc.radius;
+			proxy.Add(.Zero);
+		case .Box:
+			Vector2D half = desc.halfExtents;
+			if (!(half.x > 0.0f && half.y > 0.0f) || !IsFinite(half))
+				return false;
+			proxy.Add(Vector2D(-half.x, -half.y).Rotate(angle));
+			proxy.Add(Vector2D(half.x, -half.y).Rotate(angle));
+			proxy.Add(Vector2D(half.x, half.y).Rotate(angle));
+			proxy.Add(Vector2D(-half.x, half.y).Rotate(angle));
+		case .Capsule:
+			if (!(desc.radius > 0.0f && desc.radius <= float.MaxValue && desc.halfLength >= 0.0f && desc.halfLength <= float.MaxValue))
+				return false;
+			proxy.radius = desc.radius;
+			proxy.Add(Vector2D(-desc.halfLength, 0.0f).Rotate(angle));
+			proxy.Add(Vector2D(desc.halfLength, 0.0f).Rotate(angle));
+		case .Polygon:
+			if (desc.vertexCount < PolygonShape.MinVertices || desc.vertexCount > PolygonShape.MaxVertices
+				|| !(desc.radius >= 0.0f && desc.radius <= float.MaxValue))
+				return false;
+			var vertices = desc.vertices;
+			for (int i = 0; i < desc.vertexCount; i++)
+			{
+				if (!IsFinite(vertices[i]))
+					return false;
+			}
+			PolygonShape polygon;
+			if (!PolygonShape.TryCreate(.(&vertices[0], desc.vertexCount), out polygon))
+				return false;
+			proxy.radius = desc.radius;
+			for (int i = 0; i < polygon.count; i++)
+				proxy.Add(polygon.vertices[i].Rotate(angle));
+		default:
+			return false;
+		}
+		return true;
+	}
+
+	// A chain is queried link by link; every other shape is one convex part.
+	// shortcut: a query core crossing a chain seam may get that link's along-chain
+	// normal; use ghost vertices as the narrowphase does if that matters.
+	private int PartCount(int shapeIndex)
+	{
+		var meta = ref shapes.metas[shapeIndex];
+		return meta.type == .Chain ? shapes.chains[meta.poolIndex].SegmentCount : 1;
+	}
+
+	// World-space core of one part relative to origin. front is the blocking side
+	// of a one-sided segment or chain link, zero for every other shape.
+	private void BuildShapeProxy(int shapeIndex, int part, Vector2D origin, ref ConvexProxy proxy, out Vector2D front)
+	{
+		var meta = ref shapes.metas[shapeIndex];
+		Vector2D position = storage.positions[meta.bodyIndex] - origin;
+		float rotation = storage.rotations[meta.bodyIndex];
+		proxy.count = 0;
+		proxy.radius = 0.0f;
+		front = .Zero;
+
+		switch (meta.type)
+		{
+		case .Circle:
+			CircleShape circle = shapes.circles[meta.poolIndex];
+			proxy.radius = circle.radius;
+			proxy.Add(position + circle.offset.Rotate(rotation));
+		case .Box:
+			BoxShape boxShape = shapes.boxes[meta.poolIndex];
+			Vector2D half = boxShape.halfExtents;
+			Vector2D offset = boxShape.offset;
+			proxy.Add(position + (offset + .(-half.x, -half.y)).Rotate(rotation));
+			proxy.Add(position + (offset + .(half.x, -half.y)).Rotate(rotation));
+			proxy.Add(position + (offset + .(half.x, half.y)).Rotate(rotation));
+			proxy.Add(position + (offset + .(-half.x, half.y)).Rotate(rotation));
+		case .Capsule:
+			CapsuleShape capsule = shapes.capsules[meta.poolIndex];
+			proxy.radius = capsule.radius;
+			proxy.Add(position + capsule.p1.Rotate(rotation));
+			proxy.Add(position + capsule.p2.Rotate(rotation));
+		case .Polygon:
+			var polygon = ref shapes.polygons[meta.poolIndex];
+			proxy.radius = polygon.radius;
+			for (int i = 0; i < polygon.count; i++)
+				proxy.Add(position + polygon.vertices[i].Rotate(rotation));
+		case .Segment:
+			SegmentShape segment = shapes.segments[meta.poolIndex];
+			proxy.Add(position + segment.p1.Rotate(rotation));
+			proxy.Add(position + segment.p2.Rotate(rotation));
+			if (segment.isOneSided)
+				front = (proxy.points[1] - proxy.points[0]).Perp.Normalized;
+		case .Chain:
+			ChainShape chain = shapes.chains[meta.poolIndex];
+			proxy.Add(position + chain.GetSegmentStart(part).Rotate(rotation));
+			proxy.Add(position + chain.GetSegmentEnd(part).Rotate(rotation));
+			if (!chain.isTwoSided)
+				front = (proxy.points[1] - proxy.points[0]).Perp.Normalized;
+		default:
+			proxy.Add(position);
+		}
+	}
+
+	// Conservative advancement: step by the separation over the closing speed,
+	// which for convex shapes can never pass the first contact.
+	private static bool Sweep(ConvexProxy* query, Vector2D unit, float distance, ConvexProxy* target, Vector2D front,
+		out float time, out ProxyDistance contact)
+	{
+		time = 0.0f;
+		for (int iteration = 0; iteration < MaxCastIterations; iteration++)
+		{
+			contact = ConvexDistance.Compute(query, unit * time, target);
+			if (contact.distance <= TouchTolerance)
+				return time == 0.0f || front == .Zero || Vector2D.Dot(unit, front) < 0.0f;
+
+			float closing = -Vector2D.Dot(unit, contact.normal);
+			if (distance == 0.0f || closing <= 0.0f)
+				return false;
+
+			// Aim inside the tolerance so the final normal is still well defined.
+			float next = time + (contact.distance - TouchTolerance * 0.5f) / closing;
+			if (next > distance + TouchTolerance || time >= distance)
+				return false;
+			time = Math.Min(next, distance);
+		}
+		contact = default;
+		return false;
+	}
+
+	// query points are relative to centre; so is all the math, for far-away worlds.
+	private int QueryProxy(ConvexProxy* query, Vector2D centre, Vector2D unit, float distance,
+		Span<RayHit> hits, uint32 mask, uint32 exclude, bool sensors)
+	{
+		using (syncMonitor.Enter())
+		{
+			SyncQueryTree();
+
+			Vector2D min = query.points[0];
+			Vector2D max = query.points[0];
+			for (int i = 1; i < query.count; i++)
+			{
+				min = Vector2D.Min(min, query.points[i]);
+				max = Vector2D.Max(max, query.points[i]);
+			}
+			float margin = query.radius + TouchTolerance;
+			AABB start = .(centre + min - .(margin, margin), centre + max + .(margin, margin));
+			// shortcut: one AABB around the whole sweep (capped like the ray segment);
+			// walk the tree along the path if long diagonal casts get expensive.
+			Vector2D travel = unit * Math.Min(distance, 1e15f);
+			treeBroadphase.QueryAABB(start.Combined(.(start.min + travel, start.max + travel)), queryCandidates);
+
+			ConvexProxy target = default;
+			int total = 0;
+			for (int slot in queryCandidates)
+			{
+				uint32 token = storage.tokens[slot];
+				if (token == exclude && exclude != 0)
+					continue;
+
+				for (int shape = shapes.GetFirstShapeIndex(slot); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
+				{
+					var meta = ref shapes.metas[shape];
+					if ((meta.filter.Normalized.categoryBits & mask) == 0 || (meta.isSensor && !sensors))
+						continue;
+
+					// Per collider: earliest link, then the deepest at that time.
+					bool found = false;
+					float bestTime = 0.0f;
+					ProxyDistance best = default;
+					for (int part = 0; part < PartCount(shape); part++)
+					{
+						Vector2D front;
+						BuildShapeProxy(shape, part, centre, ref target, out front);
+						float time;
+						ProxyDistance contact;
+						if (!Sweep(query, unit, distance, &target, front, out time, out contact))
+							continue;
+						if (!found || time < bestTime || (time == bestTime && contact.distance < best.distance))
+						{
+							found = true;
+							bestTime = time;
+							best = contact;
+						}
+					}
+					if (!found)
+						continue;
+
+					RayHit hit = .();
+					hit.bodyToken = token;
+					hit.colliderIndex = meta.colliderIndex;
+					hit.distance = bestTime;
+					hit.point = centre + best.pointB;
+					hit.normal = best.normal;
+					hit.isSensor = meta.isSensor;
+					InsertHit(hits, total, hit);
+					total++;
+				}
+			}
+			return total;
 		}
 	}
 }

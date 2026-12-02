@@ -100,6 +100,9 @@ class Program
 			if (args[argIndex] == "--test-sleep-policy")
 				return SleepPolicyTests.Run();
 
+			if (args[argIndex] == "--test-shape-query")
+				return ShapeQueryTests.Run();
+
 			if (args[argIndex] == "--test-raycast")
 				return RaycastTests.Run();
 			if (args[argIndex] == "--test-body-status")
@@ -297,7 +300,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 29;
+		const int32 suiteCount = 30;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -422,6 +425,10 @@ class Program
 
 		Console.WriteLine("=== test-all: raycast ===");
 		if (RaycastTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: shape-query ===");
+		if (ShapeQueryTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
