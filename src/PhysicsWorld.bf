@@ -40,6 +40,25 @@ public class PhysicsWorld
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
 	private BroadphaseSAP broadphase = new .() ~ delete _;
+	private BroadphaseTree treeBroadphase = new .() ~ delete _;
+
+	// Selects the pair generator. Both emit identical ascending pairKey lists, so
+	// the choice never changes simulation results; SAP stays the default.
+	public BroadphaseKind broadphaseKind = .SAP;
+
+	// Tree used for AABB/ray/shape candidate queries; maintained while
+	// broadphaseKind == .Tree.
+	public BroadphaseTree BroadphaseQueries => treeBroadphase;
+
+	private List<uint64> ActivePairs => broadphaseKind == .Tree ? treeBroadphase.pairs : broadphase.pairs;
+
+	private void UpdateBroadphase()
+	{
+		if (broadphaseKind == .Tree)
+			treeBroadphase.Update(storage, joints);
+		else
+			broadphase.Update(storage, joints);
+	}
 
 	// Persistent worker pool. It is created in the constructor (or recreated by
 	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
@@ -1583,7 +1602,7 @@ public class PhysicsWorld
 		{
 			int total = 0;
 			total += commands.GetBufferCapacity();
-			total += broadphase.GetBufferCapacity();
+			total += broadphase.GetBufferCapacity() + treeBroadphase.GetBufferCapacity();
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity();
 			total += eventBuffer.GetBufferCapacity();
@@ -1809,6 +1828,13 @@ public class PhysicsWorld
 		}
 	}
 
+	// Tight AABB of a body slot as of the last AABB refresh (slot index, not a handle).
+	public AABB GetBodyAABBBySlot(int slot)
+	{
+		using (syncMonitor.Enter())
+			return storage.bodyAABBs[slot];
+	}
+
 	public AABB GetBodyAABB(BodyId id)
 	{
 		AABB aabb;
@@ -1952,11 +1978,12 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			storage.UpdateAABBs();
-			broadphase.Update(storage, joints);
+			UpdateBroadphase();
 
 			destination.Clear();
-			for (int i = 0; i < broadphase.pairs.Count; i++)
-				destination.Add(broadphase.pairs[i]);
+			List<uint64> active = ActivePairs;
+			for (int i = 0; i < active.Count; i++)
+				destination.Add(active[i]);
 			return destination.Count;
 		}
 	}
@@ -2165,18 +2192,18 @@ public class PhysicsWorld
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
 			// Joints with collideConnected == false drop their pair here.
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
-			broadphase.Update(storage, joints);
+			UpdateBroadphase();
 
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
-			int pairCount = broadphase.pairs.Count;
+			int pairCount = ActivePairs.Count;
 			int sliceCount = ComputeSliceCount(pairCount);
 			PrepareSlices(pairCount, sliceCount);
 
 			NarrowphaseContext narrowphaseContext = .();
 			narrowphaseContext.storage = storage;
-			narrowphaseContext.pairs = broadphase.pairs;
+			narrowphaseContext.pairs = ActivePairs;
 			narrowphaseContext.slices = workerManifolds;
 			narrowphaseContext.sliceStarts = sliceStarts;
 			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);

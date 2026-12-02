@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using Stampede2D;
 using Stampede2D.Bodies;
+using Stampede2D.Collision;
 using Stampede2D.Globals;
 
 namespace Example;
@@ -24,8 +25,8 @@ namespace Example;
 //      bit-identically, in single-thread and in parallel mode.
 public static class DeterminismTests
 {
-	private const int StressBodyCount = 512;
-	private const int StressTicks = 1800;
+	public const int StressBodyCount = 512;
+	public const int StressTicks = 1800;
 	private const int StaticBodyCount = 7;
 	private const int LockstepBodyCount = 96;
 	private const int LockstepTicks = 300;
@@ -376,9 +377,10 @@ public static class DeterminismTests
 	// two static side walls. Everyone is created in the same order in every
 	// world so body handles and slot indices line up exactly.
 	// Records one ComputeStateHash() per 100 ticks of the 512-body stress scene.
-	private static void RecordGolden(int32 workerCount, String output)
+	private static void RecordGolden(int32 workerCount, String output, BroadphaseKind kind = .SAP)
 	{
 		PhysicsWorld world = scope .(workerCount);
+		world.broadphaseKind = kind;
 		List<Rigidbody> bodies = scope .();
 		BuildStressScene(world, bodies, StressBodyCount);
 		for (int tick = 1; tick <= StressTicks; tick++)
@@ -410,13 +412,19 @@ public static class DeterminismTests
 			return 1;
 		}
 		stored.Replace("\r\n", "\n");
-		bool stMatches = (single == stored);
+		String tree = scope .();
+		RecordGolden(0, tree, .Tree);
+		String treeParallel = scope .();
+		RecordGolden(4, treeParallel, .Tree);
+		bool treeMatches = (tree == stored) && (treeParallel == stored);
+		Console.WriteLine(scope $"golden: broadphase tree ST+MT {treeMatches ? "match" : "MISMATCH"}");
+		bool stMatches = (single == stored) && treeMatches;
 		bool mtMatches = (parallel == stored);
 		Console.WriteLine(scope $"golden: ST {stMatches ? "match" : "MISMATCH"}, MT {mtMatches ? "match" : "MISMATCH"} ({path})");
 		return (stMatches && mtMatches) ? 0 : 1;
 	}
 
-	private static void BuildStressScene(PhysicsWorld world, List<Rigidbody> bodies, int bodyCount)
+	public static void BuildStressScene(PhysicsWorld world, List<Rigidbody> bodies, int bodyCount)
 	{
 		world.useWorldBounds = false;
 

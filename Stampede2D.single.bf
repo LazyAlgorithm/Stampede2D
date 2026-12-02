@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (48 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (50 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -4119,6 +4119,500 @@ public class ShapeStorage
 
 
 // ---------------------------------------------------------------------------
+// src/Collision/AABBTree.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+// Dynamic AABB tree (Box2D-style): leaves hold caller-supplied fat AABBs plus an
+// integer user value, insertion picks the sibling with a surface-area heuristic,
+// and every insert/remove walks back up applying AVL-style rotations. All ties
+// break toward a fixed child, so the structure is a pure function of the call
+// sequence. Node arrays only grow while the tree is being populated; queries and
+// Move() calls reuse their buffers.
+public class AABBTree
+{
+	private List<AABB> nodeBounds = new .() ~ delete _;
+	private List<int> parents = new .() ~ delete _;
+	private List<int> children1 = new .() ~ delete _;
+	private List<int> children2 = new .() ~ delete _;
+	private List<int> heights = new .() ~ delete _;
+	private List<int> userValues = new .() ~ delete _;
+	private List<int> stack = new .() ~ delete _;
+	private int root = -1;
+	private int freeList = -1;
+	private int leafCount;
+
+	public int LeafCount => leafCount;
+	public bool IsEmpty => root == -1;
+	public int Height => root == -1 ? 0 : heights[root];
+
+	public int GetBufferCapacity()
+	{
+		return nodeBounds.Capacity + parents.Capacity + children1.Capacity + children2.Capacity
+			+ heights.Capacity + userValues.Capacity + stack.Capacity;
+	}
+
+	public AABB GetBounds(int proxy)
+	{
+		return nodeBounds[proxy];
+	}
+
+	public void Clear()
+	{
+		nodeBounds.Clear();
+		parents.Clear();
+		children1.Clear();
+		children2.Clear();
+		heights.Clear();
+		userValues.Clear();
+		root = -1;
+		freeList = -1;
+		leafCount = 0;
+	}
+
+	// Inserts a leaf and returns its proxy handle (a node index).
+	public int CreateProxy(AABB bounds, int userValue)
+	{
+		int leaf = AllocateLeaf(bounds, userValue);
+		InsertLeaf(leaf);
+		return leaf;
+	}
+
+	public void DestroyProxy(int proxy)
+	{
+		RemoveLeaf(proxy);
+		FreeNode(proxy);
+		leafCount--;
+	}
+
+	public void MoveProxy(int proxy, AABB bounds)
+	{
+		RemoveLeaf(proxy);
+		nodeBounds[proxy] = bounds;
+		InsertLeaf(proxy);
+	}
+
+	// Bulk insert in O(n log n). On an empty tree the leaves are built top-down by
+	// median split (axis of larger centre spread, ties broken on user value);
+	// otherwise they are inserted one by one in list order.
+	// shortcut: a non-empty tree falls back to incremental inserts, upgrade to a
+	// full rebuild if a huge static batch is ever added after the first step.
+	// The list holds leaves made by AllocateLeaf; it is reordered in place.
+	public void BulkInsert(List<int> leaves)
+	{
+		if (leaves.Count == 0)
+			return;
+
+		if (root != -1)
+		{
+			for (int leaf in leaves)
+				InsertLeaf(leaf);
+			return;
+		}
+
+		root = Build(leaves, 0, leaves.Count);
+		parents[root] = -1;
+	}
+
+	// Creates a leaf without linking it into the tree (see BulkInsert).
+	public int AllocateLeaf(AABB bounds, int userValue)
+	{
+		int node = AllocateNode();
+		nodeBounds[node] = bounds;
+		userValues[node] = userValue;
+		heights[node] = 0;
+		leafCount++;
+		return node;
+	}
+
+	// Appends the user value of every leaf whose fat bounds overlap region.
+	public void QueryAABB(AABB region, List<int> results)
+	{
+		if (root == -1)
+			return;
+
+		stack.Clear();
+		stack.Add(root);
+		while (stack.Count > 0)
+		{
+			int node = stack.PopBack();
+			if (!nodeBounds[node].Overlaps(region))
+				continue;
+
+			if (children1[node] == -1)
+			{
+				results.Add(userValues[node]);
+			}
+			else
+			{
+				stack.Add(children2[node]);
+				stack.Add(children1[node]);
+			}
+		}
+	}
+
+	// Appends the user value of every leaf whose fat bounds touch the segment
+	// start -> end. Candidates only; the caller refines against real shapes.
+	public void QueryRay(Vector2D start, Vector2D end, List<int> results)
+	{
+		if (root == -1)
+			return;
+
+		AABB segmentBounds = .(Vector2D.Min(start, end), Vector2D.Max(start, end));
+		Vector2D delta = end - start;
+		Vector2D normal = .(-delta.y, delta.x);
+		Vector2D absNormal = .(Math.Abs(normal.x), Math.Abs(normal.y));
+
+		stack.Clear();
+		stack.Add(root);
+		while (stack.Count > 0)
+		{
+			int node = stack.PopBack();
+			AABB bounds = nodeBounds[node];
+			if (!bounds.Overlaps(segmentBounds))
+				continue;
+
+			// Separating-axis test against the segment's normal.
+			Vector2D center = bounds.Center;
+			Vector2D extents = bounds.Extents;
+			Vector2D offset = start - center;
+			float separation = Math.Abs(normal.x * offset.x + normal.y * offset.y);
+			if (separation > absNormal.x * extents.x + absNormal.y * extents.y)
+				continue;
+
+			if (children1[node] == -1)
+			{
+				results.Add(userValues[node]);
+			}
+			else
+			{
+				stack.Add(children2[node]);
+				stack.Add(children1[node]);
+			}
+		}
+	}
+
+	private int AllocateNode()
+	{
+		if (freeList != -1)
+		{
+			int node = freeList;
+			freeList = parents[node];
+			parents[node] = -1;
+			children1[node] = -1;
+			children2[node] = -1;
+			heights[node] = 0;
+			return node;
+		}
+
+		nodeBounds.Add(default);
+		parents.Add(-1);
+		children1.Add(-1);
+		children2.Add(-1);
+		heights.Add(0);
+		userValues.Add(-1);
+		return nodeBounds.Count - 1;
+	}
+
+	private void FreeNode(int node)
+	{
+		parents[node] = freeList;
+		heights[node] = -1;
+		freeList = node;
+	}
+
+	private int Build(List<int> leaves, int start, int end)
+	{
+		if (end - start == 1)
+		{
+			int only = leaves[start];
+			parents[only] = -1;
+			return only;
+		}
+
+		AABB centers = .(.(float.MaxValue, float.MaxValue), .(-float.MaxValue, -float.MaxValue));
+		for (int i = start; i < end; i++)
+		{
+			Vector2D center = nodeBounds[leaves[i]].Center;
+			centers.min = Vector2D.Min(centers.min, center);
+			centers.max = Vector2D.Max(centers.max, center);
+		}
+
+		int axis = (centers.max.x - centers.min.x) >= (centers.max.y - centers.min.y) ? 0 : 1;
+		int middle = start + (end - start) / 2;
+		SelectNth(leaves, start, end - 1, middle, axis);
+
+		int left = Build(leaves, start, middle);
+		int right = Build(leaves, middle, end);
+		int node = AllocateNode();
+		children1[node] = left;
+		children2[node] = right;
+		parents[left] = node;
+		parents[right] = node;
+		heights[node] = 1 + Math.Max(heights[left], heights[right]);
+		nodeBounds[node] = nodeBounds[left].Combined(nodeBounds[right]);
+		return node;
+	}
+
+	private bool LeafLess(int a, int b, int axis)
+	{
+		float ca = axis == 0 ? nodeBounds[a].Center.x : nodeBounds[a].Center.y;
+		float cb = axis == 0 ? nodeBounds[b].Center.x : nodeBounds[b].Center.y;
+		if (ca != cb)
+			return ca < cb;
+		return userValues[a] < userValues[b];
+	}
+
+	// Quickselect with a total order (centre, user value), so no equal keys exist.
+	// shortcut: median-of-three pivot, adversarial input is O(n^2), upgrade to
+	// introselect if untrusted layouts ever feed the bulk build.
+	private void SelectNth(List<int> leaves, int low, int high, int nth, int axis)
+	{
+		var low;
+		var high;
+		while (low < high)
+		{
+			int mid = low + (high - low) / 2;
+			if (LeafLess(leaves[mid], leaves[low], axis)) Swap(leaves, mid, low);
+			if (LeafLess(leaves[high], leaves[low], axis)) Swap(leaves, high, low);
+			if (LeafLess(leaves[high], leaves[mid], axis)) Swap(leaves, high, mid);
+
+			// Two elements are already ordered by the three swaps above.
+			if (high - low < 2)
+				return;
+
+			int pivotIndex = high - 1;
+			Swap(leaves, mid, pivotIndex);
+			int pivot = leaves[pivotIndex];
+			int store = low;
+			for (int i = low; i < pivotIndex; i++)
+			{
+				if (LeafLess(leaves[i], pivot, axis))
+				{
+					Swap(leaves, i, store);
+					store++;
+				}
+			}
+			Swap(leaves, store, pivotIndex);
+
+			if (store == nth)
+				return;
+			if (nth < store)
+				high = store - 1;
+			else
+				low = store + 1;
+		}
+	}
+
+	private static void Swap(List<int> list, int a, int b)
+	{
+		int temp = list[a];
+		list[a] = list[b];
+		list[b] = temp;
+	}
+
+	private void InsertLeaf(int leaf)
+	{
+		parents[leaf] = -1;
+		if (root == -1)
+		{
+			root = leaf;
+			return;
+		}
+
+		AABB leafBounds = nodeBounds[leaf];
+		int index = root;
+		while (children1[index] != -1)
+		{
+			int child1 = children1[index];
+			int child2 = children2[index];
+
+			float area = nodeBounds[index].Perimeter;
+			float combinedArea = nodeBounds[index].Combined(leafBounds).Perimeter;
+			float cost = 2.0f * combinedArea;
+			float inheritance = 2.0f * (combinedArea - area);
+
+			float cost1 = DescentCost(child1, leafBounds) + inheritance;
+			float cost2 = DescentCost(child2, leafBounds) + inheritance;
+			if (cost < cost1 && cost < cost2)
+				break;
+
+			index = cost1 < cost2 ? child1 : child2;
+		}
+
+		int sibling = index;
+		int oldParent = parents[sibling];
+		int newParent = AllocateNode();
+		parents[newParent] = oldParent;
+		nodeBounds[newParent] = leafBounds.Combined(nodeBounds[sibling]);
+		heights[newParent] = heights[sibling] + 1;
+
+		if (oldParent != -1)
+		{
+			if (children1[oldParent] == sibling)
+				children1[oldParent] = newParent;
+			else
+				children2[oldParent] = newParent;
+		}
+		else
+		{
+			root = newParent;
+		}
+
+		children1[newParent] = sibling;
+		children2[newParent] = leaf;
+		parents[sibling] = newParent;
+		parents[leaf] = newParent;
+
+		Refit(parents[leaf]);
+	}
+
+	private float DescentCost(int child, AABB leafBounds)
+	{
+		float combined = leafBounds.Combined(nodeBounds[child]).Perimeter;
+		if (children1[child] == -1)
+			return combined;
+		return combined - nodeBounds[child].Perimeter;
+	}
+
+	private void RemoveLeaf(int leaf)
+	{
+		if (leaf == root)
+		{
+			root = -1;
+			return;
+		}
+
+		int parent = parents[leaf];
+		int grandParent = parents[parent];
+		int sibling = children1[parent] == leaf ? children2[parent] : children1[parent];
+
+		if (grandParent != -1)
+		{
+			if (children1[grandParent] == parent)
+				children1[grandParent] = sibling;
+			else
+				children2[grandParent] = sibling;
+			parents[sibling] = grandParent;
+			FreeNode(parent);
+			Refit(grandParent);
+		}
+		else
+		{
+			root = sibling;
+			parents[sibling] = -1;
+			FreeNode(parent);
+		}
+	}
+
+	// Walks from index to the root, rotating where unbalanced and refreshing
+	// heights and bounds.
+	private void Refit(int start)
+	{
+		int index = start;
+		while (index != -1)
+		{
+			index = Balance(index);
+			int child1 = children1[index];
+			int child2 = children2[index];
+			heights[index] = 1 + Math.Max(heights[child1], heights[child2]);
+			nodeBounds[index] = nodeBounds[child1].Combined(nodeBounds[child2]);
+			index = parents[index];
+		}
+	}
+
+	private void ReplaceInParent(int oldNode, int newNode)
+	{
+		int parent = parents[newNode];
+		if (parent == -1)
+			root = newNode;
+		else if (children1[parent] == oldNode)
+			children1[parent] = newNode;
+		else
+			children2[parent] = newNode;
+	}
+
+	private int Balance(int a)
+	{
+		if (children1[a] == -1 || heights[a] < 2)
+			return a;
+
+		int b = children1[a];
+		int c = children2[a];
+		int balance = heights[c] - heights[b];
+
+		if (balance > 1)
+		{
+			// Rotate C up.
+			int f = children1[c];
+			int g = children2[c];
+			children1[c] = a;
+			parents[c] = parents[a];
+			parents[a] = c;
+			ReplaceInParent(a, c);
+
+			if (heights[f] > heights[g])
+			{
+				children2[c] = f;
+				children2[a] = g;
+				parents[g] = a;
+				nodeBounds[a] = nodeBounds[b].Combined(nodeBounds[g]);
+				nodeBounds[c] = nodeBounds[a].Combined(nodeBounds[f]);
+				heights[a] = 1 + Math.Max(heights[b], heights[g]);
+				heights[c] = 1 + Math.Max(heights[a], heights[f]);
+			}
+			else
+			{
+				children2[c] = g;
+				children2[a] = f;
+				parents[f] = a;
+				nodeBounds[a] = nodeBounds[b].Combined(nodeBounds[f]);
+				nodeBounds[c] = nodeBounds[a].Combined(nodeBounds[g]);
+				heights[a] = 1 + Math.Max(heights[b], heights[f]);
+				heights[c] = 1 + Math.Max(heights[a], heights[g]);
+			}
+			return c;
+		}
+
+		if (balance < -1)
+		{
+			// Rotate B up.
+			int d = children1[b];
+			int e = children2[b];
+			children1[b] = a;
+			parents[b] = parents[a];
+			parents[a] = b;
+			ReplaceInParent(a, b);
+
+			if (heights[d] > heights[e])
+			{
+				children2[b] = d;
+				children1[a] = e;
+				parents[e] = a;
+				nodeBounds[a] = nodeBounds[c].Combined(nodeBounds[e]);
+				nodeBounds[b] = nodeBounds[a].Combined(nodeBounds[d]);
+				heights[a] = 1 + Math.Max(heights[c], heights[e]);
+				heights[b] = 1 + Math.Max(heights[a], heights[d]);
+			}
+			else
+			{
+				children2[b] = e;
+				children1[a] = d;
+				parents[d] = a;
+				nodeBounds[a] = nodeBounds[c].Combined(nodeBounds[d]);
+				nodeBounds[b] = nodeBounds[a].Combined(nodeBounds[e]);
+				heights[a] = 1 + Math.Max(heights[c], heights[d]);
+				heights[b] = 1 + Math.Max(heights[a], heights[e]);
+			}
+			return b;
+		}
+
+		return a;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Collision/BroadphaseSAP.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Collision;
@@ -4365,6 +4859,230 @@ public class BroadphaseSAP
 			}
 
 			pairs[j + 1] = current;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Collision/BroadphaseTree.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Collision;
+
+public enum BroadphaseKind
+{
+	// One-dimensional sweep-and-prune over every body (BroadphaseSAP).
+	SAP,
+	// Separate static and dynamic AABB trees (BroadphaseTree).
+	Tree
+}
+
+// Tree broadphase with the same pair interface as BroadphaseSAP. Bodies live in
+// one of two AABBTrees (static / non-static) keyed by body slot; a proxy stores a
+// fat AABB (the SAP interval, BroadphaseMargin around the body, plus FatSlack)
+// and is only reinserted once the exact interval leaves it. Candidates from the
+// tree are re-tested against the exact interval, so the emitted pair set equals
+// SAP's, and the final heap sort gives the same ascending canonical pairKey order.
+public class BroadphaseTree
+{
+	// Extra room around the SAP interval before a proxy must be reinserted.
+	public const float FatSlack = 0.15f;
+
+	public List<uint64> pairs = new .() ~ delete _;
+	public int PairCount => pairs.Count;
+
+	public AABBTree staticTree = new .() ~ delete _;
+	public AABBTree dynamicTree = new .() ~ delete _;
+
+	private BodyStorage queryStorage;
+	private List<int> proxies = new .() ~ delete _;
+	// 0 = not in a tree, 1 = static tree, 2 = dynamic tree.
+	private List<uint8> kinds = new .() ~ delete _;
+	private List<int> candidates = new .() ~ delete _;
+	private List<int> bulkLeaves = new .() ~ delete _;
+
+	public void Update(BodyStorage storage)
+	{
+		Update(storage, null);
+	}
+
+	public void Update(BodyStorage storage, JointStorage joints)
+	{
+		queryStorage = storage;
+		int slotCount = storage.generations.Count;
+		while (proxies.Count < slotCount)
+		{
+			proxies.Add(-1);
+			kinds.Add(0);
+		}
+
+		float margin = PhysicsSettings.BroadphaseMargin;
+
+		// 1. Bring every proxy in line with its body: add, remove, switch tree,
+		// or reinsert when the exact interval escaped the fat bounds.
+		bulkLeaves.Clear();
+		for (int slot = 0; slot < slotCount; slot++)
+		{
+			if (!IsEligible(storage, slot))
+			{
+				Remove(slot);
+				continue;
+			}
+
+			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
+			AABB exact = Exact(storage, slot, margin);
+			AABBTree tree = want == 1 ? staticTree : dynamicTree;
+
+			if (kinds[slot] == want)
+			{
+				if (!tree.GetBounds(proxies[slot]).Contains(exact))
+					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
+				continue;
+			}
+
+			Remove(slot);
+			kinds[slot] = want;
+			if (want == 1)
+			{
+				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
+				bulkLeaves.Add(proxies[slot]);
+			}
+			else
+			{
+				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
+			}
+		}
+		staticTree.BulkInsert(bulkLeaves);
+
+		// 2. Every non-static body asks both trees; slot order x sorted output
+		// keeps the result independent of tree shape.
+		pairs.Clear();
+		for (int slot = 0; slot < slotCount; slot++)
+		{
+			if (kinds[slot] != 2)
+				continue;
+
+			AABB exactA = Exact(storage, slot, margin);
+			bool sleepingA = storage.flags[slot].HasFlag(.IsSleeping);
+			CollisionFilter filterA = storage.GetCollisionFilter(slot);
+
+			candidates.Clear();
+			dynamicTree.QueryAABB(exactA, candidates);
+			staticTree.QueryAABB(exactA, candidates);
+
+			for (int other in candidates)
+			{
+				if (other == slot || !exactA.Overlaps(Exact(storage, other, margin)))
+					continue;
+
+				bool otherStatic = kinds[other] == 1;
+				// Each dynamic pair is found from both sides; keep the lower slot.
+				if (!otherStatic && other < slot)
+					continue;
+
+				// Sleeping bodies only pair with an awake non-static partner.
+				if (sleepingA && (otherStatic || storage.flags[other].HasFlag(.IsSleeping)))
+					continue;
+
+				if (!filterA.ShouldCollide(storage.GetCollisionFilter(other)))
+					continue;
+
+				if (joints != null && joints.SuppressesContact(slot, other))
+					continue;
+
+				pairs.Add(BroadphaseSAP.MakePairKey(slot, other));
+			}
+		}
+
+		HeapSort<uint64>(pairs);
+	}
+
+	// Slots whose tight body AABB overlaps region, ascending. Valid after Update().
+	public void QueryAABB(AABB region, List<int> slots)
+	{
+		slots.Clear();
+		dynamicTree.QueryAABB(region, slots);
+		staticTree.QueryAABB(region, slots);
+
+		int write = 0;
+		for (int read = 0; read < slots.Count; read++)
+		{
+			if (queryStorage.bodyAABBs[slots[read]].Overlaps(region))
+				slots[write++] = slots[read];
+		}
+		slots.Resize(write);
+		HeapSort<int>(slots);
+	}
+
+	// Slots whose fat proxy touches the segment (candidates for a ray cast), ascending.
+	public void QueryRay(Vector2D start, Vector2D end, List<int> slots)
+	{
+		slots.Clear();
+		dynamicTree.QueryRay(start, end, slots);
+		staticTree.QueryRay(start, end, slots);
+		HeapSort<int>(slots);
+	}
+
+	public int GetBufferCapacity()
+	{
+		return pairs.Capacity + proxies.Capacity + kinds.Capacity + candidates.Capacity
+			+ bulkLeaves.Capacity + staticTree.GetBufferCapacity() + dynamicTree.GetBufferCapacity();
+	}
+
+	private static AABB Exact(BodyStorage storage, int slot, float margin)
+	{
+		AABB aabb = storage.bodyAABBs[slot];
+		return .(.(aabb.min.x - margin, aabb.min.y - margin), .(aabb.max.x + margin, aabb.max.y + margin));
+	}
+
+	private void Remove(int slot)
+	{
+		if (kinds[slot] == 0)
+			return;
+
+		(kinds[slot] == 1 ? staticTree : dynamicTree).DestroyProxy(proxies[slot]);
+		kinds[slot] = 0;
+		proxies[slot] = -1;
+	}
+
+	private static bool IsEligible(BodyStorage storage, int index)
+	{
+		return storage.active[index]
+			&& storage.colliderTypes[index] != .None
+			&& !storage.flags[index].HasFlag(.OutOfWorld);
+	}
+
+	// In-place, allocation-free O(n log n) sort.
+	public static void HeapSort<T>(List<T> list) where bool : operator T < T
+	{
+		int count = list.Count;
+		for (int start = count / 2 - 1; start >= 0; start--)
+			SiftDown<T>(list, start, count);
+		for (int end = count - 1; end > 0; end--)
+		{
+			T temp = list[0];
+			list[0] = list[end];
+			list[end] = temp;
+			SiftDown<T>(list, 0, end);
+		}
+	}
+
+	private static void SiftDown<T>(List<T> list, int start, int count) where bool : operator T < T
+	{
+		int root = start;
+		while (true)
+		{
+			int child = root * 2 + 1;
+			if (child >= count)
+				return;
+			if (child + 1 < count && list[child] < list[child + 1])
+				child++;
+			if (!(list[root] < list[child]))
+				return;
+			T temp = list[root];
+			list[root] = list[child];
+			list[child] = temp;
+			root = child;
 		}
 	}
 }
@@ -16387,6 +17105,25 @@ public class PhysicsWorld
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
 	private BroadphaseSAP broadphase = new .() ~ delete _;
+	private BroadphaseTree treeBroadphase = new .() ~ delete _;
+
+	// Selects the pair generator. Both emit identical ascending pairKey lists, so
+	// the choice never changes simulation results; SAP stays the default.
+	public BroadphaseKind broadphaseKind = .SAP;
+
+	// Tree used for AABB/ray/shape candidate queries; maintained while
+	// broadphaseKind == .Tree.
+	public BroadphaseTree BroadphaseQueries => treeBroadphase;
+
+	private List<uint64> ActivePairs => broadphaseKind == .Tree ? treeBroadphase.pairs : broadphase.pairs;
+
+	private void UpdateBroadphase()
+	{
+		if (broadphaseKind == .Tree)
+			treeBroadphase.Update(storage, joints);
+		else
+			broadphase.Update(storage, joints);
+	}
 
 	// Persistent worker pool. It is created in the constructor (or recreated by
 	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
@@ -17930,7 +18667,7 @@ public class PhysicsWorld
 		{
 			int total = 0;
 			total += commands.GetBufferCapacity();
-			total += broadphase.GetBufferCapacity();
+			total += broadphase.GetBufferCapacity() + treeBroadphase.GetBufferCapacity();
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity();
 			total += eventBuffer.GetBufferCapacity();
@@ -18156,6 +18893,13 @@ public class PhysicsWorld
 		}
 	}
 
+	// Tight AABB of a body slot as of the last AABB refresh (slot index, not a handle).
+	public AABB GetBodyAABBBySlot(int slot)
+	{
+		using (syncMonitor.Enter())
+			return storage.bodyAABBs[slot];
+	}
+
 	public AABB GetBodyAABB(BodyId id)
 	{
 		AABB aabb;
@@ -18299,11 +19043,12 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			storage.UpdateAABBs();
-			broadphase.Update(storage, joints);
+			UpdateBroadphase();
 
 			destination.Clear();
-			for (int i = 0; i < broadphase.pairs.Count; i++)
-				destination.Add(broadphase.pairs[i]);
+			List<uint64> active = ActivePairs;
+			for (int i = 0; i < active.Count; i++)
+				destination.Add(active[i]);
 			return destination.Count;
 		}
 	}
@@ -18512,18 +19257,18 @@ public class PhysicsWorld
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
 			// Joints with collideConnected == false drop their pair here.
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
-			broadphase.Update(storage, joints);
+			UpdateBroadphase();
 
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
-			int pairCount = broadphase.pairs.Count;
+			int pairCount = ActivePairs.Count;
 			int sliceCount = ComputeSliceCount(pairCount);
 			PrepareSlices(pairCount, sliceCount);
 
 			NarrowphaseContext narrowphaseContext = .();
 			narrowphaseContext.storage = storage;
-			narrowphaseContext.pairs = broadphase.pairs;
+			narrowphaseContext.pairs = ActivePairs;
 			narrowphaseContext.slices = workerManifolds;
 			narrowphaseContext.sliceStarts = sliceStarts;
 			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);
