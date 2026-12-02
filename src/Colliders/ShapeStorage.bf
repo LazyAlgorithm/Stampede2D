@@ -25,6 +25,13 @@ public struct ShapeMeta
 	// the sum of area * density; an explicit-mass body uses density only to weigh
 	// each shape's share of that mass. Zero makes a shape massless.
 	public float density;
+
+	// Stable 0-based per-body collider index (never reused until the body dies)
+	// and the collider-local angle the geometry was authored with. The rotation
+	// is already baked into the stored shape (box becomes a polygon), so it is
+	// metadata for queries and snapshots, not applied again at runtime.
+	public int colliderIndex;
+	public float localRotation;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -42,6 +49,10 @@ public class ShapeStorage
 
 	// Head of each body's shape list, indexed by body slot.
 	public List<int> firstShapeIndices = new .() ~ delete _;
+
+	// Next collider index to hand out per body; reset when the body's shapes are
+	// all removed (body destruction or legacy Set*Shape replacement).
+	public List<int> nextColliderIndices = new .() ~ delete _;
 
 	// Shared vertex pool used by chain shapes (segments are addressed as a range
 	// inside this list). Free ranges are coalesced lazily by first-fit reuse.
@@ -61,6 +72,20 @@ public class ShapeStorage
 	{
 		while (firstShapeIndices.Count < bodyCount)
 			firstShapeIndices.Add(-1);
+		while (nextColliderIndices.Count < bodyCount)
+			nextColliderIndices.Add(0);
+	}
+
+	// ShapeId of the body's collider with the given stable index, or Invalid when
+	// the index was never used or its collider has been removed (vacant).
+	public ShapeId FindCollider(int bodyIndex, int colliderIndex)
+	{
+		for (int s = GetFirstShapeIndex(bodyIndex); s >= 0; s = metas[s].nextShapeIndex)
+		{
+			if (metas[s].colliderIndex == colliderIndex)
+				return .((uint32)s, metas[s].generation);
+		}
+		return ShapeId.Invalid;
 	}
 
 	public bool IsShapeValid(ShapeId id)
@@ -246,6 +271,7 @@ public class ShapeStorage
 
 		int shapeIndex = firstShapeIndices[bodyIndex];
 		firstShapeIndices[bodyIndex] = -1;
+		nextColliderIndices[bodyIndex] = 0;
 
 		while (shapeIndex >= 0)
 		{
@@ -664,6 +690,8 @@ public class ShapeStorage
 		EnsureBodyCapacity(bodyIndex + 1);
 		metas[metaIndex].bodyIndex = bodyIndex;
 		metas[metaIndex].nextShapeIndex = -1;
+		metas[metaIndex].colliderIndex = nextColliderIndices[bodyIndex]++;
+		metas[metaIndex].localRotation = 0.0f;
 
 		if (firstShapeIndices[bodyIndex] < 0)
 		{

@@ -16,6 +16,9 @@ class Program
 	{
 		for (int32 argIndex = 0; argIndex < args.Count; argIndex++)
 		{
+			if (args[argIndex] == "--test-collider-frame")
+				return ColliderFrameTests.Run();
+
 			if (args[argIndex] == "--test-compound")
 				return CompoundTests.Run();
 
@@ -277,7 +280,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 24;
+		const int32 suiteCount = 25;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -306,6 +309,10 @@ class Program
 
 		Console.WriteLine("=== test-all: jobsystem ===");
 		if (JobSystemTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: collider-frame ===");
+		if (ColliderFrameTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: compound ===");

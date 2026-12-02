@@ -257,6 +257,76 @@ public class BodyStorage
 		return shapeId;
 	}
 
+	// Adds a collider described by desc, centred at `centre` and rotated by
+	// localAngle about that centre (body-local frame). Local rotation is baked
+	// into the stored geometry; a rotated box is stored as a 4-vertex polygon.
+	public ShapeId AddCollider(BodyId id, ColliderDesc desc, Vector2D centre, ColliderSettings settings, float localAngle)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		float c = PhysicsMath.Cos(localAngle);
+		float s = PhysicsMath.Sin(localAngle);
+		bool rotated = localAngle != 0.0f;
+
+		ShapeId shapeId = ShapeId.Invalid;
+		switch (desc.type)
+		{
+		case .Circle:
+			shapeId = shapes.AddCircle(index, CircleShape(desc.radius, settings.restitution, settings.friction, centre), settings.filter, settings.density);
+		case .Box:
+			if (!rotated)
+				shapeId = shapes.AddBox(index, BoxShape(desc.halfExtents.x * 2.0f, desc.halfExtents.y * 2.0f, settings.restitution, settings.friction, centre), settings.filter, settings.density);
+			else
+			{
+				Vector2D[4] corners = .(.(-desc.halfExtents.x, -desc.halfExtents.y), .(desc.halfExtents.x, -desc.halfExtents.y), .(desc.halfExtents.x, desc.halfExtents.y), .(-desc.halfExtents.x, desc.halfExtents.y));
+				for (int i = 0; i < 4; i++)
+					corners[i] = centre + .(corners[i].x * c - corners[i].y * s, corners[i].x * s + corners[i].y * c);
+				PolygonShape poly;
+				if (PolygonShape.TryCreate(corners, out poly, settings.restitution, settings.friction))
+					shapeId = shapes.AddPolygon(index, poly, settings.filter, settings.density);
+			}
+		case .Capsule:
+			{
+				float h = desc.halfLength;
+				Vector2D a = centre + .(-h * c, -h * s);
+				Vector2D b = centre + .(h * c, h * s);
+				shapeId = shapes.AddCapsule(index, CapsuleShape(a, b, desc.radius, settings.restitution, settings.friction), settings.filter, settings.density);
+			}
+		case .Polygon:
+			{
+				Vector2D[PolygonShape.MaxVertices] pts = default;
+				for (int i = 0; i < desc.vertexCount; i++)
+				{
+					Vector2D v = desc.vertices[i];
+					pts[i] = centre + .(v.x * c - v.y * s, v.x * s + v.y * c);
+				}
+				PolygonShape poly;
+				if (PolygonShape.TryCreate(Span<Vector2D>(&pts[0], desc.vertexCount), out poly, settings.restitution, settings.friction))
+					shapeId = shapes.AddPolygon(index, poly, settings.filter, settings.density);
+			}
+		default:
+		}
+
+		if (!shapeId.IsValid)
+			return ShapeId.Invalid;
+
+		int metaIndex;
+		if (shapes.TryGetMeta(shapeId, out metaIndex))
+			shapes.metas[metaIndex].localRotation = localAngle;
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId GetColliderShape(BodyId id, int colliderIndex)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+		return shapes.FindCollider(index, colliderIndex);
+	}
+
 	public bool RemoveShape(ShapeId shapeId)
 	{
 		int metaIndex;

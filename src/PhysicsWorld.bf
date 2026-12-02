@@ -322,6 +322,27 @@ public class PhysicsWorld
 			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
 	}
 
+	// A body with no colliders; attach them with AddCollider. Mass stays the
+	// explicit value until colliders define a distribution.
+	public BodyId CreateEmptyBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
+	{
+		return CreateBody(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
+	}
+
+	public ShapeId AddCollider(BodyId id, ColliderDesc desc, Vector2D centre, ColliderSettings settings, float localAngle = 0.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddCollider(id, desc, centre, settings, localAngle);
+	}
+
+	// Collider by stable per-body index (0 = first collider ever added). Invalid
+	// when the index is vacant or out of range.
+	public ShapeId GetColliderShape(BodyId id, int colliderIndex)
+	{
+		using (syncMonitor.Enter())
+			return storage.GetColliderShape(id, colliderIndex);
+	}
+
 	// Preferred API: creates a body and returns a Rigidbody handle that exposes
 	// engine-style properties while the actual state stays in the SoA storage.
 	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)

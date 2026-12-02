@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (50 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (51 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -354,6 +354,76 @@ public class BodyStorage
 
 		AfterShapesChanged(index);
 		return shapeId;
+	}
+
+	// Adds a collider described by desc, centred at `centre` and rotated by
+	// localAngle about that centre (body-local frame). Local rotation is baked
+	// into the stored geometry; a rotated box is stored as a 4-vertex polygon.
+	public ShapeId AddCollider(BodyId id, ColliderDesc desc, Vector2D centre, ColliderSettings settings, float localAngle)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+
+		float c = PhysicsMath.Cos(localAngle);
+		float s = PhysicsMath.Sin(localAngle);
+		bool rotated = localAngle != 0.0f;
+
+		ShapeId shapeId = ShapeId.Invalid;
+		switch (desc.type)
+		{
+		case .Circle:
+			shapeId = shapes.AddCircle(index, CircleShape(desc.radius, settings.restitution, settings.friction, centre), settings.filter, settings.density);
+		case .Box:
+			if (!rotated)
+				shapeId = shapes.AddBox(index, BoxShape(desc.halfExtents.x * 2.0f, desc.halfExtents.y * 2.0f, settings.restitution, settings.friction, centre), settings.filter, settings.density);
+			else
+			{
+				Vector2D[4] corners = .(.(-desc.halfExtents.x, -desc.halfExtents.y), .(desc.halfExtents.x, -desc.halfExtents.y), .(desc.halfExtents.x, desc.halfExtents.y), .(-desc.halfExtents.x, desc.halfExtents.y));
+				for (int i = 0; i < 4; i++)
+					corners[i] = centre + .(corners[i].x * c - corners[i].y * s, corners[i].x * s + corners[i].y * c);
+				PolygonShape poly;
+				if (PolygonShape.TryCreate(corners, out poly, settings.restitution, settings.friction))
+					shapeId = shapes.AddPolygon(index, poly, settings.filter, settings.density);
+			}
+		case .Capsule:
+			{
+				float h = desc.halfLength;
+				Vector2D a = centre + .(-h * c, -h * s);
+				Vector2D b = centre + .(h * c, h * s);
+				shapeId = shapes.AddCapsule(index, CapsuleShape(a, b, desc.radius, settings.restitution, settings.friction), settings.filter, settings.density);
+			}
+		case .Polygon:
+			{
+				Vector2D[PolygonShape.MaxVertices] pts = default;
+				for (int i = 0; i < desc.vertexCount; i++)
+				{
+					Vector2D v = desc.vertices[i];
+					pts[i] = centre + .(v.x * c - v.y * s, v.x * s + v.y * c);
+				}
+				PolygonShape poly;
+				if (PolygonShape.TryCreate(Span<Vector2D>(&pts[0], desc.vertexCount), out poly, settings.restitution, settings.friction))
+					shapeId = shapes.AddPolygon(index, poly, settings.filter, settings.density);
+			}
+		default:
+		}
+
+		if (!shapeId.IsValid)
+			return ShapeId.Invalid;
+
+		int metaIndex;
+		if (shapes.TryGetMeta(shapeId, out metaIndex))
+			shapes.metas[metaIndex].localRotation = localAngle;
+		AfterShapesChanged(index);
+		return shapeId;
+	}
+
+	public ShapeId GetColliderShape(BodyId id, int colliderIndex)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return ShapeId.Invalid;
+		return shapes.FindCollider(index, colliderIndex);
 	}
 
 	public bool RemoveShape(ShapeId shapeId)
@@ -3081,6 +3151,68 @@ public struct CircleShape
 
 
 // ---------------------------------------------------------------------------
+// src/Colliders/ColliderDesc.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D.Colliders;
+
+// Shape description for PhysicsWorld.AddCollider. Dimensions are in the
+// collider's own frame; AddCollider places it at a centre and local angle.
+public struct ColliderDesc
+{
+	public ColliderType type;
+	public float radius;
+	public float halfLength;
+	public Vector2D halfExtents;
+	public int vertexCount;
+	public Vector2D[PolygonShape.MaxVertices] vertices;
+
+	public static ColliderDesc Circle(float radius)
+	{
+		ColliderDesc d = default;
+		d.type = .Circle;
+		d.radius = radius;
+		return d;
+	}
+
+	public static ColliderDesc Box(float width, float height)
+	{
+		ColliderDesc d = default;
+		d.type = .Box;
+		d.halfExtents = .(width * 0.5f, height * 0.5f);
+		return d;
+	}
+
+	// Capsule along the collider-local X axis.
+	public static ColliderDesc Capsule(float halfLength, float radius)
+	{
+		ColliderDesc d = default;
+		d.type = .Capsule;
+		d.halfLength = halfLength;
+		d.radius = radius;
+		return d;
+	}
+
+	public static ColliderDesc Polygon(Span<Vector2D> points)
+	{
+		ColliderDesc d = default;
+		d.type = .Polygon;
+		d.vertexCount = Math.Min(points.Length, PolygonShape.MaxVertices);
+		for (int i = 0; i < d.vertexCount; i++)
+			d.vertices[i] = points[i];
+		return d;
+	}
+}
+
+public struct ColliderSettings
+{
+	public float restitution = 0.5f;
+	public float friction = 0.4f;
+	public float density = 1.0f;
+	public CollisionFilter filter = CollisionFilter.Default;
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Colliders/ColliderType.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Colliders;
@@ -3455,6 +3587,13 @@ public struct ShapeMeta
 	// the sum of area * density; an explicit-mass body uses density only to weigh
 	// each shape's share of that mass. Zero makes a shape massless.
 	public float density;
+
+	// Stable 0-based per-body collider index (never reused until the body dies)
+	// and the collider-local angle the geometry was authored with. The rotation
+	// is already baked into the stored shape (box becomes a polygon), so it is
+	// metadata for queries and snapshots, not applied again at runtime.
+	public int colliderIndex;
+	public float localRotation;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -3472,6 +3611,10 @@ public class ShapeStorage
 
 	// Head of each body's shape list, indexed by body slot.
 	public List<int> firstShapeIndices = new .() ~ delete _;
+
+	// Next collider index to hand out per body; reset when the body's shapes are
+	// all removed (body destruction or legacy Set*Shape replacement).
+	public List<int> nextColliderIndices = new .() ~ delete _;
 
 	// Shared vertex pool used by chain shapes (segments are addressed as a range
 	// inside this list). Free ranges are coalesced lazily by first-fit reuse.
@@ -3491,6 +3634,20 @@ public class ShapeStorage
 	{
 		while (firstShapeIndices.Count < bodyCount)
 			firstShapeIndices.Add(-1);
+		while (nextColliderIndices.Count < bodyCount)
+			nextColliderIndices.Add(0);
+	}
+
+	// ShapeId of the body's collider with the given stable index, or Invalid when
+	// the index was never used or its collider has been removed (vacant).
+	public ShapeId FindCollider(int bodyIndex, int colliderIndex)
+	{
+		for (int s = GetFirstShapeIndex(bodyIndex); s >= 0; s = metas[s].nextShapeIndex)
+		{
+			if (metas[s].colliderIndex == colliderIndex)
+				return .((uint32)s, metas[s].generation);
+		}
+		return ShapeId.Invalid;
 	}
 
 	public bool IsShapeValid(ShapeId id)
@@ -3676,6 +3833,7 @@ public class ShapeStorage
 
 		int shapeIndex = firstShapeIndices[bodyIndex];
 		firstShapeIndices[bodyIndex] = -1;
+		nextColliderIndices[bodyIndex] = 0;
 
 		while (shapeIndex >= 0)
 		{
@@ -4094,6 +4252,8 @@ public class ShapeStorage
 		EnsureBodyCapacity(bodyIndex + 1);
 		metas[metaIndex].bodyIndex = bodyIndex;
 		metas[metaIndex].nextShapeIndex = -1;
+		metas[metaIndex].colliderIndex = nextColliderIndices[bodyIndex]++;
+		metas[metaIndex].localRotation = 0.0f;
 
 		if (firstShapeIndices[bodyIndex] < 0)
 		{
@@ -17438,6 +17598,27 @@ public class PhysicsWorld
 			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
 	}
 
+	// A body with no colliders; attach them with AddCollider. Mass stays the
+	// explicit value until colliders define a distribution.
+	public BodyId CreateEmptyBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
+	{
+		return CreateBody(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
+	}
+
+	public ShapeId AddCollider(BodyId id, ColliderDesc desc, Vector2D centre, ColliderSettings settings, float localAngle = 0.0f)
+	{
+		using (syncMonitor.Enter())
+			return storage.AddCollider(id, desc, centre, settings, localAngle);
+	}
+
+	// Collider by stable per-body index (0 = first collider ever added). Invalid
+	// when the index is vacant or out of range.
+	public ShapeId GetColliderShape(BodyId id, int colliderIndex)
+	{
+		using (syncMonitor.Enter())
+			return storage.GetColliderShape(id, colliderIndex);
+	}
+
 	// Preferred API: creates a body and returns a Rigidbody handle that exposes
 	// engine-style properties while the actual state stays in the SoA storage.
 	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
@@ -20272,7 +20453,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 13;
+	public const uint32 FormatVersion = 14;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -20409,9 +20590,12 @@ public static class PhysicsSnapshot
 			writer.WriteU32(meta.generation);
 			writer.WriteBool(meta.active);
 			writer.WriteBool(meta.isSensor);
+			writer.WriteI32(meta.colliderIndex);
+			writer.WriteFloat(meta.localRotation);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
+		writer.WriteI32List(shapes.nextColliderIndices);
 		writer.WriteI32(shapes.chainVertices.Count);
 		for (int i = 0; i < shapes.chainVertices.Count; i++)
 			writer.WriteVector(shapes.chainVertices[i]);
@@ -21061,6 +21245,8 @@ public static class PhysicsSnapshot
 			uint32 generation;
 			bool active;
 			bool isSensor;
+			int colliderIndex;
+			float localRotation;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -21088,8 +21274,14 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadBool(out isSensor))
 				return false;
+			if (!reader.ReadI32(out colliderIndex))
+				return false;
+			if (!reader.ReadFloat(out localRotation))
+				return false;
 
 			var meta = ref shapes.metas[i];
+			meta.colliderIndex = colliderIndex;
+			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
 			meta.restitution = restitution;
@@ -21104,6 +21296,8 @@ public static class PhysicsSnapshot
 		}
 
 		if (!ReadI32List(ref reader, shapes.firstShapeIndices))
+			return false;
+		if (!ReadI32List(ref reader, shapes.nextColliderIndices))
 			return false;
 
 		int chainVertexCount;

@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 13;
+	public const uint32 FormatVersion = 14;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -156,9 +156,12 @@ public static class PhysicsSnapshot
 			writer.WriteU32(meta.generation);
 			writer.WriteBool(meta.active);
 			writer.WriteBool(meta.isSensor);
+			writer.WriteI32(meta.colliderIndex);
+			writer.WriteFloat(meta.localRotation);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
+		writer.WriteI32List(shapes.nextColliderIndices);
 		writer.WriteI32(shapes.chainVertices.Count);
 		for (int i = 0; i < shapes.chainVertices.Count; i++)
 			writer.WriteVector(shapes.chainVertices[i]);
@@ -808,6 +811,8 @@ public static class PhysicsSnapshot
 			uint32 generation;
 			bool active;
 			bool isSensor;
+			int colliderIndex;
+			float localRotation;
 
 			if (!reader.ReadI32(out type))
 				return false;
@@ -835,8 +840,14 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadBool(out isSensor))
 				return false;
+			if (!reader.ReadI32(out colliderIndex))
+				return false;
+			if (!reader.ReadFloat(out localRotation))
+				return false;
 
 			var meta = ref shapes.metas[i];
+			meta.colliderIndex = colliderIndex;
+			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
 			meta.restitution = restitution;
@@ -851,6 +862,8 @@ public static class PhysicsSnapshot
 		}
 
 		if (!ReadI32List(ref reader, shapes.firstShapeIndices))
+			return false;
+		if (!ReadI32List(ref reader, shapes.nextColliderIndices))
 			return false;
 
 		int chainVertexCount;
