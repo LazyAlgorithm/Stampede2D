@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (76 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (77 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -12136,6 +12136,21 @@ public static class TokenSource
 		uint32 token = (uint32)Interlocked.Increment(ref counter);
 		return token != 0 ? token : (uint32)Interlocked.Increment(ref counter);
 	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Globals/Version.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Library version (semantic versioning; see docs/api-stability.md).
+public static class Version
+{
+	public const int Major = 0;
+	public const int Minor = 9;
+	public const int Patch = 0;
+	public const String Text = "0.9.0";
 }
 
 

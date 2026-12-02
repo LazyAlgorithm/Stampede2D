@@ -8,8 +8,9 @@ has no rendering or platform dependencies, so the same world can drive a game cl
 server, a lockstep netcode session or a test harness. The included `Example` project uses
 [raylib-beef](https://github.com/Starpelly/raylib-beef) for the interactive demo.
 
-> **Status: pre-1.0.** The API is used by the demo and the 21 test suites in this repository,
-> but it may still change between releases.
+> **Status: pre-1.0** (`Stampede2D.Version.Text` is `0.9.0`). See
+> [API stability](docs/api-stability.md), [determinism](docs/determinism.md) and the
+> [Tallow provider mapping](docs/tallow-provider.md).
 
 ---
 
@@ -18,7 +19,7 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
 - **Deterministic by design** — identical state hashes regardless of how many worker threads run
   the step. A single-thread inline mode (`workerCount: 0`) is available for parity checks and
   debugging.
-- **Parallel 11-stage `Step()`** — velocity integration, AABB refresh, broadphase, narrowphase,
+- **Parallel `Step()`** — velocity integration, AABB refresh, broadphase, narrowphase,
   warm start, velocity iterations, position integration, NGS position correction, sleep update and
   bookkeeping all run through a persistent worker pool.
 - **Zero steady-state allocation** — every contact, manifold, constraint and solver buffer is owned
@@ -29,6 +30,8 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
   correction, sensor shapes, contact events and collision layers/groups.
 - **Mass properties** — explicit body mass or per-collider density (area × density), compound
   center of mass with parallel-axis inertia, and per-body gravity multipliers.
+- **Queries and CCD** — raycasts, shape casts, overlap, closest-point and distance queries over a
+  dynamic AABB tree; swept continuous collision against tunnelling.
 - **Sleeping** — union-find sleep islands with wake-on-touch, so settled piles stay asleep and a
   single moving body does not keep waking its neighbours.
 - **16 joint types** — distance/rope/spring, revolute, prismatic, wheel, weld, friction, motor,
@@ -100,7 +103,7 @@ Or launch the compiled binary directly (path depends on platform and config):
 
 ### 4. Run the tests
 
-The example executable contains 50 headless test suites:
+The example executable contains 51 headless test suites:
 
 ```sh
 BeefBuild -config=Release -run -args --test-all
@@ -110,7 +113,7 @@ BeefBuild -config=Release -run -args --test-all
 
 Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
 `--test-mt-parity`, `--test-portability`, `--test-joint-stress`, `--test-density`, `--test-world-settings`,
-`--test-showcase` or `--test-sleep-pile`. Run the binary with no arguments
+`--test-showcase`, `--test-readme-snippets` or `--test-sleep-pile`. Run the binary with no arguments
 to start the interactive demo.
 
 ### Demo controls
@@ -280,6 +283,126 @@ ball.GetInterpolatedPose(clock.Alpha, out pose);
 measured from the body origin. `SetKinematicTarget(position, rotation, ticks)` spreads a kinematic
 move evenly over several steps, for targets that arrive less often than the world steps.
 
+## Shapes and colliders
+
+A body owns any number of colliders. Each keeps a stable per-body index (0 = the first ever
+added), its own material, filter, sensor flag and density.
+
+```beef
+Rigidbody body = world.AddBody(.(0.0f, 3.0f), 2.0f);
+body.AddCircleShape(0.3f, offset: .(-0.5f, 0.0f));
+body.AddBoxShape(1.0f, 0.2f);
+
+// Placed with a centre and local angle: circle, box, capsule (along local +X) or polygon.
+ColliderSettings settings = .();
+settings.friction = 0.8f;
+ShapeId arm = world.AddCollider(body.id, ColliderDesc.Capsule(0.4f, 0.1f), .(0.0f, 0.5f), settings,
+	localAngle: Math.PI_f * 0.5f);
+ShapeId first = world.GetColliderShape(body.id, 0);
+
+// Convex hull of up to 64 points, optionally with rounded corners.
+Vector2D[4] points = .(.(-0.5f, 0.0f), .(0.5f, 0.0f), .(0.3f, 0.6f), .(-0.3f, 0.6f));
+PolygonShape hull;
+if (PolygonShape.FromPoints(points, out hull, radius: 0.05f))
+	body.AddPolygonShape(hull);
+
+// Terrain: a chain of segments, one- or two-sided.
+Rigidbody terrain = world.AddBody(.Zero, isStatic: true);
+Vector2D[3] ridge = .(.(-10.0f, 0.0f), .(0.0f, 1.0f), .(10.0f, 0.0f));
+terrain.AddChainShape(ridge, isTwoSided: true);
+
+// Live material and filter edits, per collider or (SetBody*) for every collider.
+world.SetShapeFriction(arm, 0.2f);
+world.SetBodyRestitution(body.id, 0.5f);
+world.SetShapeFrictionCombine(arm, .Maximum); // Maximum > Multiply > Minimum > Average
+world.SetBodyCollisionFilter(body.id, .(0x0004, 0xFFFFFFFF));
+world.RemoveShape(first);
+```
+
+## Bodies: motion, sleep, CCD and handles
+
+Calls made between steps apply immediately.
+
+```beef
+world.SetMotion(body.id, .Kinematic);   // .Static, .Kinematic or .Dynamic; clears velocity and forces
+world.SetKinematicTarget(body.id, .(2.0f, 1.0f), 0.0f);
+world.SetMotion(body.id, .Dynamic);
+
+world.SetMassProperties(body.id, 3.0f, .(0.0f, -0.1f), 0.5f); // mass, centre of mass, inertia
+world.SetLinearDamping(body.id, 0.1f);
+world.SetAngularDamping(body.id, 0.0f);  // the default is 0.5
+world.SetSpeedLimits(body.id, 50.0f, 20.0f);
+world.SetFreezeRotation(body.id, true);
+world.SetContinuous(body.id, true);      // also sweep against other dynamic bodies
+
+world.SetAllowSleep(body.id, false);
+world.SetAllowSleep(body.id, true);
+world.SleepBody(body.id);
+world.WakeBody(body.id);
+
+// Tokens are nonzero uint32 identities that are never reused.
+uint32 token = world.GetBodyToken(body.id);
+BodyId found;
+world.TryGetBodyId(token, out found);
+BodyStatus2D status;
+world.TryGetBodyStatus(found, out status);
+world.TryDestroyBody(found);             // false for a stale handle
+```
+
+The default world is a solid 16 x 12 m box; set `useWorldBounds = false` or call
+`SetWorldBounds` for larger levels. CCD never lets a dynamic body translate through static or
+kinematic colliders, with or without the flag. Rotation is not swept (full guarantee and limits
+at the top of `src/Queries/ContinuousCollision.bf`).
+
+## Queries
+
+Queries read the state between steps, from the thread that owns the world. List queries write
+the first `hits.Length` results, return the total, and return -1 for invalid input.
+
+```beef
+RayHit[16] hits = default;
+Span<RayHit> span = .(&hits[0], hits.Count);
+
+RayHit closest = .();
+if (world.Raycast(.(0.0f, 5.0f), .(0.0f, -1.0f), 20.0f, ref closest) == 1)
+	Console.WriteLine(scope $"hit body {closest.bodyToken} at {closest.distance} m");
+
+int along = world.RaycastAll(.(-10.0f, 1.0f), .(1.0f, 0.0f), 20.0f, span, mask: 0x0001);
+int cast = world.QueryShape(ColliderDesc.Circle(0.5f), .(0.0f, 5.0f), 0.0f, .(0.0f, -1.0f), 10.0f, span);
+int under = world.OverlapPoint(.(0.0f, 0.5f), span, sensors: true);
+int inside = world.OverlapAABB(.(.(-1.0f, -1.0f), .(1.0f, 1.0f)), span);
+
+Vector2D nearest;
+world.ClosestPoint(shapeA, .(3.0f, 3.0f), out nearest);
+ShapeDistance gap;
+world.Distance(shapeA, shapeB, out gap); // negative distance = penetration depth
+```
+
+## Contact data and pair events
+
+```beef
+world.SetShapeContactEvents(shape, true, forceThreshold: 10.0f);
+world.Step(1.0f / 60.0f);
+
+Contact2D[64] contacts = default;
+int contactCount = world.Contacts(.(&contacts[0], contacts.Count)); // points with impulses
+ContactForceEvent[16] forces = default;
+int forceCount = world.ContactForceEvents(.(&forces[0], forces.Count));
+PairEvent[64] pairs = default;
+int pairCount = world.PairEvents(.(&pairs[0], pairs.Count));       // started / stopped touching
+
+uint32 token = world.GetBodyToken(bodyA);
+bool touching = world.PairTouching(token, world.GetBodyToken(bodyB), sensor: false);
+
+// Between steps, without integrating: refresh query data, re-detect contacts, list peers.
+world.PrepareQueries();
+world.RefreshContacts();
+uint32[8] peers = default;
+int peerCount = world.ProbeBodyContacts(token, .(&peers[0], peers.Count));
+```
+
+`PairEvents` are replaced by the next `Step`; there are no stay events.
+
 ## Mass, density and gravity
 
 A body's mass can be authored explicitly or derived from its colliders.
@@ -294,7 +417,7 @@ Rigidbody ball = world.AddBody(.(2.0f, 4.0f), computeMassFromDensity: true);
 ShapeId shell = ball.AddCircleShape(0.5f, density: 2.5f);
 Console.WriteLine(ball.mass);                   // pi * 0.5^2 * 2.5
 
-world.SetShapeDensity(shell, 4.0f);              // queued; applied on the next step
+world.SetShapeDensity(shell, 4.0f);              // applies now; wakes the body if the value changes
 ball.mass = 3.0f;                                // explicit; leaves density mode
 ball.SetMassFromDensity();                       // re-derive from the shapes
 ```
@@ -469,7 +592,7 @@ examined, so wake bodies when the data it reads changes.
 
 `SetShapeEffector` turns a sensor circle, box, capsule or polygon into a region: wind (`Effector2D.Wind`), point attraction or repulsion with falloff (`Radial`), replacement gravity (`Gravity`) or water with buoyancy, drag, flow and an optional surface level (`Fluid`, density in kg/m²). `SetBodyEffectorMask` picks which effector `layers` act on a body.
 
-```cs
+```beef
 ShapeId water = pool.AddBoxShape(20.0f, 10.0f);
 world.SetShapeSensor(water, true);
 world.SetShapeEffector(water, .Fluid(2.0f, 4.0f, 1.0f));
@@ -512,7 +635,7 @@ Tall stacks need sub-steps; a 20-crate column does not stand with the defaults.
 `DebugLines(mode, span)` writes world-space `DebugLine2D { a, b }` segments for your own renderer and
 returns the total, which may exceed `span.Length`. It allocates nothing once warmed up.
 
-```bf
+```beef
 DebugLine2D[] lines = scope .[4096];
 int total = world.DebugLines(.Shapes | .Joints | .Contacts, lines);
 for (int i < Math.Min(total, lines.Count))
@@ -528,7 +651,7 @@ normals), `AABBs` (64), `Tree` (128), `Islands` (256, awake islands only). Conta
 Give the world a non-decreasing clock to time the 11 `Step()` stages; the unit is yours. Timings,
 counters and diagnostics are never hashed or snapshotted.
 
-```bf
+```beef
 world.profilerClock = => NowMicros; // function uint64()
 world.Step();
 uint64 solve = world.LastStepTimings[.VelocitySolve]; // also .Total
@@ -612,7 +735,7 @@ world.RestoreSnapshot();
 For host-owned buffers (and for loading into another world or process) use the byte-span state:
 
 ```beef
-uint8[] state = new uint8[world.StateSize]; // exact size right now; delete it when done
+uint8[] state = scope uint8[world.StateSize]; // exact size right now
 int written = world.SaveState(state);       // -1 if the span is too small
 world.RestoreState(.(state, 0, written));   // exact bytes only; false leaves the world unchanged
 ```
@@ -700,27 +823,29 @@ src/                 Core library (no external dependencies)
   DataTypes/         Vector2D, Rotation2D
   Globals/           PhysicsMath (deterministic trig), PhysicsSettings
   Joints/            Joint definitions, storage, solver and all joint types
+  Characters/        Kinematic character controller
+  Debug/             Debug lines, counters, memory stats, diagnostics
+  Effectors/         Wind, radial, gravity and fluid regions
+  Interpolation/     Fixed-step accumulator
+  Queries/           Ray, shape and contact queries, CCD, pair events
   Ropes/             Rope builder
   Serialization/     Snapshot format and state hasher
   Threading/         JobSystem
-Example/src/         raylib demo, visualizers and 21 headless test suites
+Example/src/         raylib demo, visualizers and headless test suites
+docs/                Determinism, API stability and Tallow provider mapping
 tools/amalgamate.py  Generates the single-file distribution
 Stampede2D.single.bf Whole library as one drop-in file (generated)
 ```
 
 ## Status and limitations
 
-- 2D only.
-- Continuous collision: fast dynamic bodies never translate through static or kinematic
-  colliders; `SetContinuous` extends this to dynamic-vs-dynamic pairs. Rotation is not swept
-  (full guarantee and limits at the top of `src/Queries/ContinuousCollision.bf`).
-- Between steps: `SetPose` teleports, `PrepareQueries` refreshes query data, `RefreshContacts`
-  re-detects contacts without simulating and `ProbeBodyContacts` lists a body's touching peers.
-- `PairEvents` reports started/stopped touching transitions (replaced by the next `Step`);
-  `PairTouching` asks about the carried state. There are no stay events.
+- 2D only, and pre-1.0: the API may change.
+- Continuous collision does not sweep rotation, and target-driven (step motion) bodies are not
+  swept as movers.
+- Rotation pivots on the body origin; `ApplyForceAtPoint` and `ApplyImpulseAtPoint` measure the
+  lever arm from it, not from a shifted center of mass.
 - The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
   `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.
-- The API is pre-1.0 and may change.
 
 ## License
 

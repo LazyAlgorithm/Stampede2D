@@ -21,6 +21,9 @@ class Program
 			if (args[argIndex] == "--test-showcase")
 				return ShowcaseTests.Run();
 
+			if (args[argIndex] == "--test-readme-snippets")
+				return ReadmeSnippets.Run();
+
 			if (args[argIndex] == "--test-collider-frame")
 				return ColliderFrameTests.Run();
 
@@ -444,7 +447,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 50;
+		const int32 suiteCount = 51;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -645,6 +648,10 @@ class Program
 
 		Console.WriteLine("=== test-all: showcase ===");
 		if (ShowcaseTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: readme-snippets ===");
+		if (ReadmeSnippets.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
