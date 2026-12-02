@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 16;
+	public const uint32 FormatVersion = 17;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -57,6 +57,10 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.gravityScales[i]);
 			writer.WriteFloat(storage.linearDampings[i]);
 			writer.WriteFloat(storage.angularDampings[i]);
+			writer.WriteFloat(storage.extras[i].additionalMass);
+			writer.WriteFloat(storage.extras[i].maxLinearSpeed);
+			writer.WriteFloat(storage.extras[i].maxAngularSpeed);
+			writer.WriteI32((int32)storage.extras[i].massOverrides);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -512,6 +516,8 @@ public static class PhysicsSnapshot
 			float gravityScale;
 			float linearDamping;
 			float angularDamping;
+			BodyExtras extra = .();
+			int extraOverrides;
 			Vector2D force;
 			float torque;
 			float sleepTimer;
@@ -565,6 +571,15 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out angularDamping))
 				return false;
+			if (!reader.ReadFloat(out extra.additionalMass))
+				return false;
+			if (!reader.ReadFloat(out extra.maxLinearSpeed))
+				return false;
+			if (!reader.ReadFloat(out extra.maxAngularSpeed))
+				return false;
+			if (!reader.ReadI32(out extraOverrides))
+				return false;
+			extra.massOverrides = (uint8)extraOverrides;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))
@@ -601,6 +616,7 @@ public static class PhysicsSnapshot
 			storage.gravityScales[i] = gravityScale;
 			storage.linearDampings[i] = linearDamping;
 			storage.angularDampings[i] = angularDamping;
+			storage.extras[i] = extra;
 			storage.forces[i] = force;
 			storage.torques[i] = torque;
 			storage.sleepTimers[i] = sleepTimer;

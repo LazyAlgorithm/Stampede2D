@@ -421,6 +421,10 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, storage.gravityScales[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.linearDampings[i]);
 			hash = PhysicsMath.Fnv1aHash(hash, storage.angularDampings[i]);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].additionalMass);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxLinearSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].maxAngularSpeed);
+			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.extras[i].massOverrides);
 
 			// Accumulators and rest timers are carried into the next tick, so they
 			// are rollback state just like transforms and velocities.

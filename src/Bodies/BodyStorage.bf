@@ -12,7 +12,20 @@ public enum BodyFlags : uint8
 	FreezeRotation = 2,
 	IsSleeping = 4,
 	// Past PhysicsWorld.maxCoordinate (or non-finite): frozen out of the solve.
-	OutOfWorld = 8
+	OutOfWorld = 8,
+	// Per-axis position locks: that velocity component is zeroed every tick.
+	LockX = 16,
+	LockY = 32
+}
+
+// Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
+// centersOfMass authoritative, bit 1 keeps inertias authoritative.
+public struct BodyExtras
+{
+	public float additionalMass;
+	public float maxLinearSpeed;
+	public float maxAngularSpeed;
+	public uint8 massOverrides;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -70,6 +83,7 @@ public class BodyStorage
 	public List<float> gravityScales = new .() ~ delete _;
 	public List<float> linearDampings = new .() ~ delete _;
 	public List<float> angularDampings = new .() ~ delete _;
+	public List<BodyExtras> extras = new .() ~ delete _;
 	public List<Vector2D> forces = new .() ~ delete _;
 	public List<float> torques = new .() ~ delete _;
 	public List<float> sleepTimers = new .() ~ delete _;
@@ -121,6 +135,7 @@ public class BodyStorage
 		gravityScales[index] = gravityScale;
 		linearDampings[index] = 0.0f;
 		angularDampings[index] = PhysicsSettings.DefaultAngularDamping;
+		extras[index] = .();
 		forces[index] = .Zero;
 		torques[index] = 0.0f;
 		sleepTimers[index] = 0.0f;
@@ -563,6 +578,108 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Explicit mass, centre of mass (body-local) and inertia (about the body
+	// origin). All three stay authoritative until SetMassFromDensity.
+	public void SetMassProperties(BodyId id, float mass, Vector2D centreOfMass, float inertia)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		masses[index] = mass;
+		massModes[index] = .Explicit;
+		centersOfMass[index] = centreOfMass;
+		inertias[index] = inertia;
+		extras[index].massOverrides = 3;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public void SetCentreOfMass(BodyId id, Vector2D centreOfMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		centersOfMass[index] = centreOfMass;
+		extras[index].massOverrides |= 1;
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	// Extra mass added on top of the shape/explicit mass (a point mass at the
+	// centre of mass); it never changes the base mass property.
+	public void SetAdditionalMass(BodyId id, float additionalMass)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		extras[index].additionalMass = Math.Max(0.0f, additionalMass);
+		RecalculateMassData(index);
+		ResetSleepTimer(index);
+	}
+
+	public void SetSpeedLimits(BodyId id, float maxLinearSpeed, float maxAngularSpeed)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		extras[index].maxLinearSpeed = Math.Max(0.0f, maxLinearSpeed);
+		extras[index].maxAngularSpeed = Math.Max(0.0f, maxAngularSpeed);
+		ResetSleepTimer(index);
+	}
+
+	public void SetPositionLocks(BodyId id, bool lockX, bool lockY)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+
+		BodyFlags value = (BodyFlags)((uint8)flags[index] & ~(uint8)(BodyFlags.LockX | BodyFlags.LockY));
+		if (lockX)
+			value = value | .LockX;
+		if (lockY)
+			value = value | .LockY;
+		flags[index] = value;
+		ResetSleepTimer(index);
+	}
+
+	public bool TryGetExtras(BodyId id, out BodyExtras value)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			value = .();
+			return false;
+		}
+		value = extras[index];
+		return true;
+	}
+
+	// Velocity of the body point at a world position (rotation pivots on the body origin).
+	public bool TryGetVelocityAtPoint(BodyId id, Vector2D worldPoint, out Vector2D velocity)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+		{
+			velocity = .Zero;
+			return false;
+		}
+		velocity = velocities[index] + Vector2D.Cross(angularVelocities[index], worldPoint - positions[index]);
+		return true;
+	}
+
+	// Caps a velocity pair; called from both integration passes (no allocation).
+	public static void ClampSpeeds(BodyExtras limits, ref Vector2D velocity, ref float angularVelocity)
+	{
+		if (limits.maxLinearSpeed > 0.0f && velocity.LengthSquared > limits.maxLinearSpeed * limits.maxLinearSpeed)
+			velocity = velocity * (limits.maxLinearSpeed / Math.Sqrt(velocity.LengthSquared));
+		if (limits.maxAngularSpeed > 0.0f)
+			angularVelocity = Math.Clamp(angularVelocity, -limits.maxAngularSpeed, limits.maxAngularSpeed);
+	}
+
 	// Switches the body to Density mode and recomputes its mass, centroid and
 	// inertia from the attached shapes' area * density.
 	public void SetMassFromDensity(BodyId id)
@@ -572,6 +689,7 @@ public class BodyStorage
 			return;
 
 		massModes[index] = .Density;
+		extras[index].massOverrides = 0;
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
 	}
@@ -1178,7 +1296,7 @@ public class BodyStorage
 
 	private void SetFlags(int index, bool isStatic, bool freezeRotation)
 	{
-		BodyFlags value = .None;
+		BodyFlags value = (BodyFlags)((uint8)flags[index] & (uint8)(BodyFlags.LockX | BodyFlags.LockY));
 		if (isStatic)
 			value = value | BodyFlags.IsStatic;
 		if (freezeRotation)
@@ -1228,8 +1346,21 @@ public class BodyStorage
 			centerOfMass = .(weightedX / mass, weightedY / mass);
 		}
 
-		inertias[index] = inertia;
-		centersOfMass[index] = centerOfMass;
+		BodyExtras extra = extras[index];
+		if (extra.additionalMass > 0.0f)
+		{
+			// Point mass at the centre of mass, folded into the inertia about the origin.
+			Vector2D pointAt = (extra.massOverrides & 1) != 0 ? centersOfMass[index] : centerOfMass;
+			inertia += extra.additionalMass * pointAt.LengthSquared;
+			mass += extra.additionalMass;
+		}
+
+		if ((extra.massOverrides & 2) == 0)
+			inertias[index] = inertia;
+		else
+			inertia = inertias[index];
+		if ((extra.massOverrides & 1) == 0)
+			centersOfMass[index] = centerOfMass;
 
 		if (isStatic || motions[index] == .Kinematic || mass <= 0.0f)
 		{
@@ -1276,6 +1407,7 @@ public class BodyStorage
 		gravityScales.Resize(count);
 		linearDampings.Resize(count);
 		angularDampings.Resize(count);
+		extras.Resize(count);
 		forces.Resize(count);
 		torques.Resize(count);
 		sleepTimers.Resize(count);
@@ -1328,6 +1460,7 @@ public class BodyStorage
 			gravityScales.Add(1.0f);
 			linearDampings.Add(0.0f);
 			angularDampings.Add(0.0f);
+			extras.Add(.());
 			forces.Add(.Zero);
 			torques.Add(0.0f);
 			sleepTimers.Add(0.0f);

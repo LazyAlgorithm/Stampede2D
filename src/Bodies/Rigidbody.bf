@@ -146,6 +146,73 @@ public struct Rigidbody
 		}
 	}
 
+	// Explicit mass, centre of mass and inertia; authoritative until SetMassFromDensity.
+	public void SetMassProperties(float mass, Vector2D centreOfMass, float inertia)
+	{
+		if (world != null)
+			world.SetMassProperties(id, mass, centreOfMass, inertia);
+	}
+
+	public void SetMass(float value)
+	{
+		mass = value;
+	}
+
+	public void SetCentreOfMass(Vector2D centreOfMass)
+	{
+		if (world != null)
+			world.SetCentreOfMass(id, centreOfMass);
+	}
+
+	public void SetAdditionalMass(float additionalMass)
+	{
+		if (world != null)
+			world.SetAdditionalMass(id, additionalMass);
+	}
+
+	public float GetInertia() => inertia;
+
+	public void SetGravityScale(float value)
+	{
+		gravityScale = value;
+	}
+
+	public void SetLinearDamping(float value)
+	{
+		linearDamping = value;
+	}
+
+	public void SetAngularDamping(float value)
+	{
+		angularDamping = value;
+	}
+
+	public void SetFreezeRotation(bool value)
+	{
+		freezeRotation = value;
+	}
+
+	public void SetPositionLocks(bool lockX, bool lockY)
+	{
+		if (world != null)
+			world.SetPositionLocks(id, lockX, lockY);
+	}
+
+	// 0 disables a cap (default).
+	public void SetSpeedLimits(float maxLinearSpeed, float maxAngularSpeed)
+	{
+		if (world != null)
+			world.SetSpeedLimits(id, maxLinearSpeed, maxAngularSpeed);
+	}
+
+	public Vector2D GetVelocityAtPoint(Vector2D worldPoint)
+	{
+		Vector2D result = .Zero;
+		if (world != null)
+			world.TryGetVelocityAtPoint(id, worldPoint, out result);
+		return result;
+	}
+
 	public float gravityScale
 	{
 		get

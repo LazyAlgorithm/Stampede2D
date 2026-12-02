@@ -1796,6 +1796,51 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetMass(id, mass));
 	}
 
+	// Explicit mass, centre of mass and inertia; stays authoritative until
+	// SetMassFromDensity.
+	public void SetMassProperties(BodyId id, float mass, Vector2D centreOfMass, float inertia)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetMassProperties(id, mass, centreOfMass, inertia));
+	}
+
+	public void SetCentreOfMass(BodyId id, Vector2D centreOfMass)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetCentreOfMass, id, 0.0f, 0.0f, centreOfMass));
+	}
+
+	public void SetAdditionalMass(BodyId id, float additionalMass)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetAdditionalMass, id, additionalMass));
+	}
+
+	// 0 disables a cap (default).
+	public void SetSpeedLimits(BodyId id, float maxLinearSpeed, float maxAngularSpeed)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetSpeedLimits, id, maxLinearSpeed, maxAngularSpeed));
+	}
+
+	public void SetPositionLocks(BodyId id, bool lockX, bool lockY)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.Simple(.SetPositionLocks, id, lockX ? 1.0f : 0.0f, lockY ? 1.0f : 0.0f));
+	}
+
+	public bool TryGetBodyExtras(BodyId id, out BodyExtras value)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetExtras(id, out value);
+	}
+
+	public bool TryGetVelocityAtPoint(BodyId id, Vector2D worldPoint, out Vector2D velocity)
+	{
+		using (syncMonitor.Enter())
+			return storage.TryGetVelocityAtPoint(id, worldPoint, out velocity);
+	}
+
 	// Switches the body to Density mode: total mass = sum(shape area * density).
 	public void SetMassFromDensity(BodyId id)
 	{
@@ -2567,6 +2612,12 @@ public class PhysicsWorld
 		velocity *= 1.0f / (1.0f + storage.linearDampings[index] * deltaTime);
 		angularVelocity *= 1.0f / (1.0f + storage.angularDampings[index] * deltaTime);
 
+		BodyStorage.ClampSpeeds(storage.extras[index], ref velocity, ref angularVelocity);
+		if (flags.HasFlag(.LockX))
+			velocity.x = 0.0f;
+		if (flags.HasFlag(.LockY))
+			velocity.y = 0.0f;
+
 		storage.velocities[index] = velocity;
 		storage.angularVelocities[index] = angularVelocity;
 
@@ -2585,7 +2636,18 @@ public class PhysicsWorld
 		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
-		storage.positions[index] += storage.velocities[index] * context.deltaTime;
+		// The solver may have pushed velocity past a cap or into a locked axis.
+		Vector2D stepVelocity = storage.velocities[index];
+		float stepAngular = storage.angularVelocities[index];
+		BodyStorage.ClampSpeeds(storage.extras[index], ref stepVelocity, ref stepAngular);
+		if (flags.HasFlag(.LockX))
+			stepVelocity.x = 0.0f;
+		if (flags.HasFlag(.LockY))
+			stepVelocity.y = 0.0f;
+		storage.velocities[index] = stepVelocity;
+		storage.angularVelocities[index] = stepAngular;
+
+		storage.positions[index] += stepVelocity * context.deltaTime;
 
 		// Written as !(<=) so NaN also trips the flag.
 		Vector2D p = storage.positions[index];
@@ -3038,6 +3100,16 @@ public class PhysicsWorld
 			storage.SetAngularVelocity(command.body, command.scalar);
 		case .SetMass:
 			storage.SetMass(command.body, command.scalar);
+		case .SetMassProperties:
+			storage.SetMassProperties(command.body, command.scalar, command.vector, command.scalar2);
+		case .SetCentreOfMass:
+			storage.SetCentreOfMass(command.body, command.vector);
+		case .SetAdditionalMass:
+			storage.SetAdditionalMass(command.body, command.scalar);
+		case .SetSpeedLimits:
+			storage.SetSpeedLimits(command.body, command.scalar, command.scalar2);
+		case .SetPositionLocks:
+			storage.SetPositionLocks(command.body, command.scalar != 0.0f, command.scalar2 != 0.0f);
 		case .SetMassFromDensity:
 			storage.SetMassFromDensity(command.body);
 		case .SetShapeDensity:

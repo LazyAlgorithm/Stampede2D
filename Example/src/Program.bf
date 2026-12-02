@@ -97,6 +97,9 @@ class Program
 			if (args[argIndex] == "--test-motion")
 				return MotionTests.Run();
 
+			if (args[argIndex] == "--test-mass-properties")
+				return MassPropertiesTests.Run();
+
 			if (args[argIndex] == "--test-polygon-large")
 				return PolygonLargeTests.Run();
 
@@ -387,6 +390,10 @@ class Program
 
 		Console.WriteLine("=== test-all: motion ===");
 		if (MotionTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: mass-properties ===");
+		if (MassPropertiesTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: material-controls ===");

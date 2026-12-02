@@ -64,7 +64,12 @@ public enum PhysicsCommandType : uint8
 	SetShapeDensity,
 	SetMotion,
 	SetKinematicTarget,
-	SetStepTarget
+	SetStepTarget,
+	SetMassProperties,
+	SetCentreOfMass,
+	SetAdditionalMass,
+	SetSpeedLimits,
+	SetPositionLocks
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -171,6 +176,30 @@ public struct PhysicsCommand
 		command.scalar = mass;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// vector = centre of mass, scalar = mass, scalar2 = inertia. A command with
+	// boolValue false carries only the centre of mass (SetCentreOfMass).
+	public static PhysicsCommand SetMassProperties(BodyId body, float mass, Vector2D centreOfMass, float inertia)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetMassProperties;
+		command.body = body;
+		command.scalar = mass;
+		command.vector = centreOfMass;
+		command.scalar2 = inertia;
+		return command;
+	}
+
+	public static PhysicsCommand Simple(PhysicsCommandType type, BodyId body, float scalar, float scalar2 = 0.0f, Vector2D vector = .Zero)
+	{
+		PhysicsCommand command = .();
+		command.type = type;
+		command.body = body;
+		command.scalar = scalar;
+		command.scalar2 = scalar2;
+		command.vector = vector;
 		return command;
 	}
 
