@@ -109,7 +109,9 @@ public enum BodyFlags : uint8
 	None = 0,
 	IsStatic = 1,
 	FreezeRotation = 2,
-	IsSleeping = 4
+	IsSleeping = 4,
+	// Past PhysicsWorld.maxCoordinate (or non-finite): frozen out of the solve.
+	OutOfWorld = 8
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -4330,7 +4332,8 @@ public class BroadphaseSAP
 	{
 		return index >= 0 && index < storage.generations.Count
 			&& storage.active[index]
-			&& storage.colliderTypes[index] != .None;
+			&& storage.colliderTypes[index] != .None
+			&& !storage.flags[index].HasFlag(.OutOfWorld);
 	}
 
 	private void EnsureCapacity(int slotCount)
@@ -7306,7 +7309,7 @@ public class ImpulseSolver
 		{
 			if (!storage.active[i])
 				continue;
-			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping))
+			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping) || storage.flags[i].HasFlag(.OutOfWorld))
 				continue;
 
 			Vector2D position = storage.positions[i];
@@ -16356,6 +16359,12 @@ public struct WheelJoint
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
 
+public enum WorldBoundsMode : uint8
+{
+	Clamp,
+	Unbounded
+}
+
 public class PhysicsWorld
 {
 	private volatile bool running = false;
@@ -16445,6 +16454,16 @@ public class PhysicsWorld
 	private Stopwatch stopwatch = new .() ~ delete _;
 	private double lastStepTime = 0.0;
 
+	// Clamp pulls every dynamic body inside worldBounds (SetWorldBounds selects it).
+	// Unbounded (the default) never clamps; a body whose position leaves
+	// +/-maxCoordinate on either axis (or goes non-finite) gets BodyFlags.OutOfWorld,
+	// zero velocity, and is dropped from the broadphase and integration.
+	// Precision: float has 24 mantissa bits, so spacing is ~0.004 m at 50 000 m and
+	// ~0.008 m at 100 000 m (vs 1e-6 m near the origin). That is above LinearSlop
+	// (0.005 m), so contact stacking gets noisy past ~30 000 m; keep gameplay near
+	// the origin (re-center the level) and treat maxCoordinate as a safety net.
+	public WorldBoundsMode worldBoundsMode = .Unbounded;
+	public float maxCoordinate = 100000.0f;
 	public AABB worldBounds = .(.(0.0f, 0.0f), .(16.0f, 12.0f));
 	public bool useWorldBounds = true;
 
@@ -16612,6 +16631,16 @@ public class PhysicsWorld
 		{
 			worldBounds = .(.(0.0f, 0.0f), .(widthMeters, heightMeters));
 			useWorldBounds = true;
+			worldBoundsMode = .Clamp;
+		}
+	}
+
+	public bool IsBodyOutOfWorld(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index;
+			return storage.TryGetIndex(id, out index) && storage.flags[index].HasFlag(.OutOfWorld);
 		}
 	}
 
@@ -18427,6 +18456,7 @@ public class PhysicsWorld
 		public ImpulseSolver solver;
 		public AABB worldBounds;
 		public bool useWorldBounds;
+		public float maxCoordinate;
 		public Vector2D gravity;
 		public float deltaTime;
 	}
@@ -18470,7 +18500,8 @@ public class PhysicsWorld
 			context.storage = storage;
 			context.solver = solver;
 			context.worldBounds = worldBounds;
-			context.useWorldBounds = useWorldBounds;
+			context.useWorldBounds = useWorldBounds && worldBoundsMode == .Clamp;
+			context.maxCoordinate = maxCoordinate;
 			context.gravity = worldGravity;
 			context.deltaTime = deltaTime;
 
@@ -18714,7 +18745,7 @@ public class PhysicsWorld
 			return;
 
 		BodyFlags flags = storage.flags[index];
-		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
 		storage.prevPositions[index] = storage.positions[index];
@@ -18760,10 +18791,21 @@ public class PhysicsWorld
 			return;
 
 		BodyFlags flags = storage.flags[index];
-		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping))
+		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
 		storage.positions[index] += storage.velocities[index] * context.deltaTime;
+
+		// Written as !(<=) so NaN also trips the flag.
+		Vector2D p = storage.positions[index];
+		if (!(Math.Abs(p.x) <= context.maxCoordinate && Math.Abs(p.y) <= context.maxCoordinate))
+		{
+			storage.flags[index] = storage.flags[index] | .OutOfWorld;
+			storage.positions[index] = .(Math.Clamp(p.x == p.x ? p.x : 0.0f, -context.maxCoordinate, context.maxCoordinate), Math.Clamp(p.y == p.y ? p.y : 0.0f, -context.maxCoordinate, context.maxCoordinate));
+			storage.velocities[index] = .Zero;
+			storage.angularVelocities[index] = 0.0f;
+			return;
+		}
 
 		if (!flags.HasFlag(.FreezeRotation))
 			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;

@@ -367,7 +367,7 @@ public class ImpulseSolver
 		{
 			if (!storage.active[i])
 				continue;
-			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping))
+			if (storage.flags[i].HasFlag(.IsStatic) || storage.flags[i].HasFlag(.IsSleeping) || storage.flags[i].HasFlag(.OutOfWorld))
 				continue;
 
 			Vector2D position = storage.positions[i];

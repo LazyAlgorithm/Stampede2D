@@ -10,7 +10,9 @@ public enum BodyFlags : uint8
 	None = 0,
 	IsStatic = 1,
 	FreezeRotation = 2,
-	IsSleeping = 4
+	IsSleeping = 4,
+	// Past PhysicsWorld.maxCoordinate (or non-finite): frozen out of the solve.
+	OutOfWorld = 8
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass

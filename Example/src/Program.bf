@@ -88,6 +88,9 @@ class Program
 				return DeterminismTests.GoldenHash(check, path);
 			}
 
+			if (args[argIndex] == "--test-world-extent")
+				return WorldExtentTests.Run();
+
 			if (args[argIndex] == "--test-density")
 				return DensityTests.Run();
 
@@ -268,7 +271,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 21;
+		const int32 suiteCount = 22;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -353,6 +356,10 @@ class Program
 
 		Console.WriteLine("=== test-all: world-settings ===");
 		if (WorldSettingsTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: world-extent ===");
+		if (WorldExtentTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

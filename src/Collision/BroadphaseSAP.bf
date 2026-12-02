@@ -216,7 +216,8 @@ public class BroadphaseSAP
 	{
 		return index >= 0 && index < storage.generations.Count
 			&& storage.active[index]
-			&& storage.colliderTypes[index] != .None;
+			&& storage.colliderTypes[index] != .None
+			&& !storage.flags[index].HasFlag(.OutOfWorld);
 	}
 
 	private void EnsureCapacity(int slotCount)
