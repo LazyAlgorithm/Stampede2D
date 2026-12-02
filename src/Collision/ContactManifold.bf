@@ -41,6 +41,12 @@ public struct ContactManifold
 	public int pointCount;
 	public ContactPoint[MaxPoints] points;
 
+	// Pair material of a solid manifold, filled before the solver (after the
+	// one-way test and the contact filter).
+	public float friction;
+	public float restitution;
+	public float tangentSpeed;
+
 	// Legacy single-point convenience: the deepest contact.
 	public Vector2D contactPoint => points[0].position;
 

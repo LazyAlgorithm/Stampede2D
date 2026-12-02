@@ -27,6 +27,7 @@ public struct ContactConstraint
 	public float startRotationB;
 	public float separation;         // Positive overlap depth at tick start
 	public float friction;
+	public float tangentSpeed;       // Conveyor speed added in the friction row
 	public float normalMass;
 	public float tangentMass;
 	public float normalImpulse;      // Total accumulated normal impulse
@@ -172,11 +173,6 @@ public class ImpulseSolver
 		Vector2D normal = manifold.normal;
 		Vector2D tangent = normal.Perp;
 
-		ShapeMeta metaA = storage.shapes.metas[manifold.shapeA];
-		ShapeMeta metaB = storage.shapes.metas[manifold.shapeB];
-		float friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
-		float restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
-
 		// Rolling resistance follows the dynamic body's angular drag, so setting
 		// that drag to zero leaves the body free to spin. It applies where a round
 		// body rolls on another shape; flat dynamic-dynamic contacts (the faces of
@@ -217,7 +213,8 @@ public class ImpulseSolver
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
 			constraint.separation = Math.Max(0.0f, point.penetration);
-			constraint.friction = friction;
+			constraint.friction = manifold.friction;
+			constraint.tangentSpeed = manifold.tangentSpeed;
 			constraint.rollingDrag = rollingDrag;
 			constraint.rollingImpulse = 0.0f;
 
@@ -249,7 +246,7 @@ public class ImpulseSolver
 			// resting threshold, and keep resting contacts dead still.
 			Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
 			float approachSpeed = Vector2D.Dot(relativeVelocity, normal);
-			constraint.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+			constraint.restitutionBias = approachSpeed < -RestThreshold ? -manifold.restitution * approachSpeed : 0.0f;
 
 			if (hasCached)
 			{
@@ -478,7 +475,7 @@ public class ImpulseSolver
 		// Coulomb friction, clamped by mu times the total accumulated normal
 		// impulse solved above.
 		relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
-		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent);
+		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent) + constraint.tangentSpeed;
 		float tangentDelta = -constraint.tangentMass * tangentVelocity;
 		float maxFriction = constraint.friction * newNormalImpulse;
 		float oldTangentImpulse = constraint.tangentImpulse;

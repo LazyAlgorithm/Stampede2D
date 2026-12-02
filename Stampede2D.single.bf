@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (61 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (62 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -4305,6 +4305,12 @@ public struct ShapeMeta
 	// Contact force events: opt-in, and the total force (N) that must be exceeded.
 	public bool reportContacts;
 	public float forceThreshold;
+
+	// One-way: solid face direction in the collider frame (zero = off) and the
+	// cosine of the accepted arc. Conveyor: surface speed along the tangent.
+	public Vector2D oneWayDirection;
+	public float oneWayCos;
+	public float surfaceSpeed;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -5032,6 +5038,9 @@ public class ShapeStorage
 		meta.isSensor = false;
 		meta.reportContacts = false;
 		meta.forceThreshold = 0.0f;
+		meta.oneWayDirection = .Zero;
+		meta.oneWayCos = 0.0f;
+		meta.surfaceSpeed = 0.0f;
 		meta.frictionCombine = .Average;
 		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
@@ -5115,6 +5124,9 @@ public class ShapeStorage
 		meta.isSensor = false;
 		meta.reportContacts = false;
 		meta.forceThreshold = 0.0f;
+		meta.oneWayDirection = .Zero;
+		meta.oneWayCos = 0.0f;
+		meta.surfaceSpeed = 0.0f;
 		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;
@@ -8619,6 +8631,12 @@ public struct ContactManifold
 	public int pointCount;
 	public ContactPoint[MaxPoints] points;
 
+	// Pair material of a solid manifold, filled before the solver (after the
+	// one-way test and the contact filter).
+	public float friction;
+	public float restitution;
+	public float tangentSpeed;
+
 	// Legacy single-point convenience: the deepest contact.
 	public Vector2D contactPoint => points[0].position;
 
@@ -8750,6 +8768,7 @@ public struct ContactConstraint
 	public float startRotationB;
 	public float separation;         // Positive overlap depth at tick start
 	public float friction;
+	public float tangentSpeed;       // Conveyor speed added in the friction row
 	public float normalMass;
 	public float tangentMass;
 	public float normalImpulse;      // Total accumulated normal impulse
@@ -8895,11 +8914,6 @@ public class ImpulseSolver
 		Vector2D normal = manifold.normal;
 		Vector2D tangent = normal.Perp;
 
-		ShapeMeta metaA = storage.shapes.metas[manifold.shapeA];
-		ShapeMeta metaB = storage.shapes.metas[manifold.shapeB];
-		float friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
-		float restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
-
 		// Rolling resistance follows the dynamic body's angular drag, so setting
 		// that drag to zero leaves the body free to spin. It applies where a round
 		// body rolls on another shape; flat dynamic-dynamic contacts (the faces of
@@ -8940,7 +8954,8 @@ public class ImpulseSolver
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
 			constraint.separation = Math.Max(0.0f, point.penetration);
-			constraint.friction = friction;
+			constraint.friction = manifold.friction;
+			constraint.tangentSpeed = manifold.tangentSpeed;
 			constraint.rollingDrag = rollingDrag;
 			constraint.rollingImpulse = 0.0f;
 
@@ -8972,7 +8987,7 @@ public class ImpulseSolver
 			// resting threshold, and keep resting contacts dead still.
 			Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
 			float approachSpeed = Vector2D.Dot(relativeVelocity, normal);
-			constraint.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+			constraint.restitutionBias = approachSpeed < -RestThreshold ? -manifold.restitution * approachSpeed : 0.0f;
 
 			if (hasCached)
 			{
@@ -9201,7 +9216,7 @@ public class ImpulseSolver
 		// Coulomb friction, clamped by mu times the total accumulated normal
 		// impulse solved above.
 		relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
-		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent);
+		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent) + constraint.tangentSpeed;
 		float tangentDelta = -constraint.tangentMass * tangentVelocity;
 		float maxFriction = constraint.friction * newNormalImpulse;
 		float oldTangentImpulse = constraint.tangentImpulse;
@@ -20932,6 +20947,9 @@ public class PhysicsWorld
 					continue;
 				}
 
+				if (!ModifyContact(ref manifold, deltaTime))
+					continue;
+
 				// Wake-on-touch: only an awake dynamic body that is genuinely
 				// moving at the contact wakes a sleeping one, so a settled pile
 				// does not wake itself ring by ring just because one body stirred.
@@ -21916,6 +21934,229 @@ extension PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Queries/ContactModification.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// One solid collider pair as shown to the contact filter. bodyA's token is the
+// lower one and normal points from bodyB toward bodyA. Only enabled, friction,
+// restitution and tangentSpeed may be changed; they last for this tick only.
+public struct ContactModification
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public Vector2D normal;
+	public Vector2D point;
+	public uint64 tick;
+
+	public bool enabled;
+	public float friction;
+	public float restitution;
+	// Conveyor speed of the pair (the sum of both colliders' surface speeds).
+	public float tangentSpeed;
+}
+
+// Pre-solve hook. DETERMINISM-SENSITIVE: it must be pure, deciding from its
+// argument and from captured data that every peer and every replay of that tick
+// holds identically (it is not snapshotted or hashed). It runs serially, may run
+// more than once per pair and tick (continuous sweep, RefreshContacts), and
+// must not call back into the world or allocate.
+public delegate void ContactFilterFunc(ref ContactModification modification);
+
+// Contact modification: one-way colliders, conveyor surfaces and the filter.
+// A rejected contact gets no impulse, contact event or Contacts entry; pair
+// events and the geometric queries still see the overlap. Pairs with no awake
+// body are not examined, so wake sleepers when the filter's captured data changes.
+extension PhysicsWorld
+{
+	// A new one-way contact may be this deep, plus one tick of approach.
+	private const float OneWaySlop = PhysicsSettings.LinearSlop * 4.0f;
+	// Separating faster than this (m/s) is not an approach.
+	private const float OneWaySeparatingSpeed = 0.01f;
+
+	private ContactFilterFunc contactFilter;
+
+	// The caller keeps ownership of the delegate; null removes it.
+	public void SetContactFilter(ContactFilterFunc filter)
+	{
+		using (syncMonitor.Enter())
+			contactFilter = filter;
+	}
+
+	// direction (collider frame) is the solid face: the other body collides only
+	// while the contact normal toward it is within arc radians of it. Contacts
+	// from any other side are ignored. A zero direction turns one-way off.
+	public bool SetShapeOneWay(ShapeId shapeId, Vector2D direction, float arc = PhysicsMath.Pi * 0.25f)
+	{
+		using (syncMonitor.Enter())
+		{
+			int metaIndex;
+			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(arc >= 0.0f && arc <= PhysicsMath.Pi)
+				|| !(direction.LengthSquared < float.MaxValue))
+				return false;
+			var meta = ref shapes.metas[metaIndex];
+			meta.oneWayDirection = direction == .Zero ? .Zero : direction.Normalized;
+			meta.oneWayCos = direction == .Zero ? 0.0f : PhysicsMath.Cos(arc);
+			WakeAround(meta.bodyIndex);
+			return true;
+		}
+	}
+
+	// Conveyor surface: positive speed runs clockwise around the collider (a top
+	// face carries toward +x). It acts only through friction.
+	public bool SetShapeSurfaceVelocity(ShapeId shapeId, float speed)
+	{
+		using (syncMonitor.Enter())
+		{
+			int metaIndex;
+			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(speed > float.MinValue && speed < float.MaxValue))
+				return false;
+			shapes.metas[metaIndex].surfaceSpeed = speed;
+			WakeAround(shapes.metas[metaIndex].bodyIndex);
+			return true;
+		}
+	}
+
+	// Whatever sleeps on a changed surface has to notice.
+	private void WakeAround(int bodyIndex)
+	{
+		AABB bounds = storage.ComputeAABB(bodyIndex).Expanded(PhysicsSettings.BroadphaseMargin);
+		for (int i = 0; i < storage.generations.Count; i++)
+		{
+			if (storage.active[i] && storage.IsSleeping(i) && storage.ComputeAABB(i).Overlaps(bounds))
+				storage.WakeBody(i);
+		}
+	}
+
+	// Fills the manifold's material values and applies one-way and the filter.
+	// False when the contact must be ignored. Serial only.
+	private bool ModifyContact(ref ContactManifold manifold, float deltaTime)
+	{
+		ShapeMeta metaA = shapes.metas[manifold.shapeA];
+		ShapeMeta metaB = shapes.metas[manifold.shapeB];
+		manifold.friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
+		manifold.restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
+		manifold.tangentSpeed = metaA.surfaceSpeed + metaB.surfaceSpeed;
+
+		int indexA;
+		int indexB;
+		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+			return true;
+		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+			return true;
+
+		if (!PassesOneWay(metaA, indexA, indexB, -manifold.normal, manifold, deltaTime)
+			|| !PassesOneWay(metaB, indexB, indexA, manifold.normal, manifold, deltaTime))
+			return false;
+
+		if (contactFilter == null)
+			return true;
+
+		ContactModification modification = MakeModification(indexA, manifold.shapeA, indexB, manifold.shapeB,
+			manifold.normal, manifold.points[0].position);
+		modification.friction = manifold.friction;
+		modification.restitution = manifold.restitution;
+		modification.tangentSpeed = manifold.tangentSpeed;
+		contactFilter(ref modification);
+		manifold.friction = Math.Max(modification.friction, 0.0f);
+		manifold.restitution = Math.Max(modification.restitution, 0.0f);
+		manifold.tangentSpeed = modification.tangentSpeed;
+		return modification.enabled;
+	}
+
+	private ContactModification MakeModification(int indexA, int shapeA, int indexB, int shapeB, Vector2D normal, Vector2D point)
+	{
+		bool swap = storage.tokens[indexA] > storage.tokens[indexB];
+		ContactModification modification = .();
+		modification.bodyA = storage.tokens[swap ? indexB : indexA];
+		modification.bodyB = storage.tokens[swap ? indexA : indexB];
+		modification.colliderA = (int32)shapes.metas[swap ? shapeB : shapeA].colliderIndex;
+		modification.colliderB = (int32)shapes.metas[swap ? shapeA : shapeB].colliderIndex;
+		modification.normal = swap ? -normal : normal;
+		modification.point = point;
+		modification.tick = tickCount;
+		modification.enabled = true;
+		return modification;
+	}
+
+	private bool WithinOneWayArc(ShapeMeta platform, float rotation, Vector2D towardOther, out Vector2D direction)
+	{
+		direction = platform.oneWayDirection.Rotate(platform.localRotation + rotation);
+		return Vector2D.Dot(towardOther, direction) >= platform.oneWayCos - 0.0001f;
+	}
+
+	// A contact solved last tick (it has warm-start data) only has to stay within
+	// the arc. A new one must also be an approach and still shallow, so a body
+	// already part way through does not get caught.
+	private bool PassesOneWay(ShapeMeta platform, int platformIndex, int otherIndex, Vector2D towardOther,
+		ContactManifold manifold, float deltaTime)
+	{
+		if (platform.oneWayDirection == .Zero)
+			return true;
+
+		Vector2D direction;
+		if (!WithinOneWayArc(platform, storage.rotations[platformIndex], towardOther, out direction))
+			return false;
+		if (manifoldCache.ContainsKey(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey)))
+			return true;
+
+		Vector2D point = manifold.points[0].position;
+		float closing = Vector2D.Dot(VelocityAt(platformIndex, point) - VelocityAt(otherIndex, point), direction);
+		return closing >= -OneWaySeparatingSpeed
+			&& manifold.MaxPenetration <= OneWaySlop + Math.Max(closing, 0.0f) * deltaTime;
+	}
+
+	// Whether the continuous sweep may cut travel at this impact. A one-way
+	// collider only stops motion against its direction that starts outside it;
+	// the filter is asked as for a discrete contact.
+	private bool SweepStops(int indexA, int shapeA, int partA, int indexB, int shapeB, int partB, float time)
+	{
+		ShapeMeta metaA = shapes.metas[shapeA];
+		ShapeMeta metaB = shapes.metas[shapeB];
+		bool oneWayA = metaA.oneWayDirection != .Zero;
+		bool oneWayB = metaB.oneWayDirection != .Zero;
+		if (!oneWayA && !oneWayB && contactFilter == null)
+			return true;
+
+		CcdBody a = ccdBodies[indexA];
+		CcdBody b = ccdBodies[indexB];
+		ConvexProxy proxyA = default;
+		ConvexProxy proxyB = default;
+		Vector2D frontA, frontB;
+		BuildShapeProxyAt(shapeA, partA, .Zero, a.startRotation, ref proxyA, out frontA);
+		BuildShapeProxyAt(shapeB, partB, b.start - a.start, b.startRotation, ref proxyB, out frontB);
+		Vector2D relative = a.move - b.move;
+		ProxyDistance hit = ConvexDistance.Compute(&proxyA, relative * time, &proxyB);
+
+		// shortcut: a body already resting on a one-way collider is left to the
+		// discrete phase, however hard it was just pushed.
+		if ((oneWayA || oneWayB) && ConvexDistance.Compute(&proxyA, .Zero, &proxyB).distance <= 0.0f)
+			return false;
+
+		Vector2D direction;
+		if (oneWayA && (!WithinOneWayArc(metaA, a.startRotation, -hit.normal, out direction) || Vector2D.Dot(relative, direction) <= 0.0f))
+			return false;
+		if (oneWayB && (!WithinOneWayArc(metaB, b.startRotation, hit.normal, out direction) || Vector2D.Dot(relative, direction) >= 0.0f))
+			return false;
+
+		if (contactFilter == null)
+			return true;
+
+		// Proxies are relative to A's start; B's motion up to the hit is added back.
+		ContactModification modification = MakeModification(indexA, shapeA, indexB, shapeB, hit.normal,
+			a.start + hit.pointB + b.move * time);
+		modification.friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
+		modification.restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
+		modification.tangentSpeed = metaA.surfaceSpeed + metaB.surfaceSpeed;
+		contactFilter(ref modification);
+		return modification.enabled;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Queries/ContactRefresh.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
@@ -21968,7 +22209,7 @@ extension PhysicsWorld
 
 			for (int slice = 0; slice < sliceCount; slice++)
 			{
-				for (let manifold in workerManifolds[slice])
+				for (var manifold in workerManifolds[slice])
 				{
 					if (manifold.pointCount <= 0)
 						continue;
@@ -21979,7 +22220,7 @@ extension PhysicsWorld
 						if (knownSensors.Add(key))
 							RecordSensorEvent(manifold);
 					}
-					else if (knownContacts.Add(key))
+					else if (ModifyContact(ref manifold, fixedDeltaTime) && knownContacts.Add(key))
 					{
 						eventBuffer.AddContact(manifold);
 						RecordContacts(manifold);
@@ -22272,7 +22513,8 @@ extension PhysicsWorld
 					for (int partB = 0; partB < PartCount(shapeB); partB++)
 					{
 						float time;
-						if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time))
+						if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time)
+							|| !SweepStops(indexA, shapeA, partA, indexB, shapeB, partB, time))
 							continue;
 
 						if (time < ccdBodies[indexA].toi)
@@ -23685,7 +23927,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 21;
+	public const uint32 FormatVersion = 22;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -23838,6 +24080,9 @@ public static class PhysicsSnapshot
 			writer.WriteI32((int32)meta.restitutionCombine);
 			writer.WriteBool(meta.reportContacts);
 			writer.WriteFloat(meta.forceThreshold);
+			writer.WriteVector(meta.oneWayDirection);
+			writer.WriteFloat(meta.oneWayCos);
+			writer.WriteFloat(meta.surfaceSpeed);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -24590,6 +24835,15 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out forceThreshold))
 				return false;
+			Vector2D oneWayDirection;
+			float oneWayCos;
+			float surfaceSpeed;
+			if (!reader.ReadVector(out oneWayDirection))
+				return false;
+			if (!reader.ReadFloat(out oneWayCos))
+				return false;
+			if (!reader.ReadFloat(out surfaceSpeed))
+				return false;
 
 			var meta = ref shapes.metas[i];
 			meta.frictionCombine = (CombineRule)frictionCombine;
@@ -24597,6 +24851,9 @@ public static class PhysicsSnapshot
 			meta.colliderIndex = colliderIndex;
 			meta.reportContacts = reportContacts;
 			meta.forceThreshold = forceThreshold;
+			meta.oneWayDirection = oneWayDirection;
+			meta.oneWayCos = oneWayCos;
+			meta.surfaceSpeed = surfaceSpeed;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);
@@ -26430,6 +26687,12 @@ public static class StateHasher
 			{
 				hash = PhysicsMath.Fnv1aHash(hash, meta.reportContacts ? (uint8)1 : (uint8)0);
 				hash = PhysicsMath.Fnv1aHash(hash, meta.forceThreshold);
+			}
+			if (meta.oneWayDirection != .Zero || meta.surfaceSpeed != 0.0f)
+			{
+				hash = HashVector(hash, meta.oneWayDirection);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.oneWayCos);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.surfaceSpeed);
 			}
 		}
 

@@ -383,6 +383,20 @@ ShapeId ghostShape = ghost.AddCircleShape(0.5f, filter: ghostLayer);
 Filters are passed to the `Add*Shape` methods; the single-shape `Set*Shape` helpers use the default
 filter.
 
+### One-way platforms, conveyors and the contact filter
+
+```beef
+world.SetShapeOneWay(platformShape, .(0.0f, 1.0f)); // solid from above, open from below
+world.SetShapeSurfaceVelocity(beltShape, 2.0f);     // top face carries toward +x
+
+ContactFilterFunc filter = new (modification) => { /* enabled, friction, restitution, tangentSpeed */ };
+world.SetContactFilter(filter);                     // the caller owns and deletes it
+```
+
+The filter is determinism-sensitive: it must be pure, using only its argument and data that every
+peer and replay holds identically for that tick. It is not snapshotted. Sleeping pairs are not
+examined, so wake bodies when the data it reads changes.
+
 ## Determinism, snapshots and rollback
 
 Physics is stepped with the delta you provide, so a tick is a pure function of the current state and
@@ -482,7 +496,6 @@ Stampede2D.single.bf Whole library as one drop-in file (generated)
   re-detects contacts without simulating and `ProbeBodyContacts` lists a body's touching peers.
 - `PairEvents` reports started/stopped touching transitions (replaced by the next `Step`);
   `PairTouching` asks about the carried state. There are no stay events.
-- Compound bodies currently collide through their first collider only (queries see all of them).
 - The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
   `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.
 - The API is pre-1.0 and may change.

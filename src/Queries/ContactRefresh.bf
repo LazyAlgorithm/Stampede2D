@@ -55,7 +55,7 @@ extension PhysicsWorld
 
 			for (int slice = 0; slice < sliceCount; slice++)
 			{
-				for (let manifold in workerManifolds[slice])
+				for (var manifold in workerManifolds[slice])
 				{
 					if (manifold.pointCount <= 0)
 						continue;
@@ -66,7 +66,7 @@ extension PhysicsWorld
 						if (knownSensors.Add(key))
 							RecordSensorEvent(manifold);
 					}
-					else if (knownContacts.Add(key))
+					else if (ModifyContact(ref manifold, fixedDeltaTime) && knownContacts.Add(key))
 					{
 						eventBuffer.AddContact(manifold);
 						RecordContacts(manifold);

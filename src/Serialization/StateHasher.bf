@@ -580,6 +580,12 @@ public static class StateHasher
 				hash = PhysicsMath.Fnv1aHash(hash, meta.reportContacts ? (uint8)1 : (uint8)0);
 				hash = PhysicsMath.Fnv1aHash(hash, meta.forceThreshold);
 			}
+			if (meta.oneWayDirection != .Zero || meta.surfaceSpeed != 0.0f)
+			{
+				hash = HashVector(hash, meta.oneWayDirection);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.oneWayCos);
+				hash = PhysicsMath.Fnv1aHash(hash, meta.surfaceSpeed);
+			}
 		}
 
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.firstShapeIndices.Count);

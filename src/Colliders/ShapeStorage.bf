@@ -38,6 +38,12 @@ public struct ShapeMeta
 	// Contact force events: opt-in, and the total force (N) that must be exceeded.
 	public bool reportContacts;
 	public float forceThreshold;
+
+	// One-way: solid face direction in the collider frame (zero = off) and the
+	// cosine of the accepted arc. Conveyor: surface speed along the tangent.
+	public Vector2D oneWayDirection;
+	public float oneWayCos;
+	public float surfaceSpeed;
 }
 
 // Structure of Arrays storage for every collider shape in the world. Each shape
@@ -765,6 +771,9 @@ public class ShapeStorage
 		meta.isSensor = false;
 		meta.reportContacts = false;
 		meta.forceThreshold = 0.0f;
+		meta.oneWayDirection = .Zero;
+		meta.oneWayCos = 0.0f;
+		meta.surfaceSpeed = 0.0f;
 		meta.frictionCombine = .Average;
 		meta.restitutionCombine = .Average;
 		meta.density = density > 0.0f ? density : 0.0f;
@@ -848,6 +857,9 @@ public class ShapeStorage
 		meta.isSensor = false;
 		meta.reportContacts = false;
 		meta.forceThreshold = 0.0f;
+		meta.oneWayDirection = .Zero;
+		meta.oneWayCos = 0.0f;
+		meta.surfaceSpeed = 0.0f;
 		meta.density = 1.0f;
 		meta.bodyIndex = -1;
 		meta.nextShapeIndex = -1;

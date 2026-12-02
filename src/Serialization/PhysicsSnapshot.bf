@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 21;
+	public const uint32 FormatVersion = 22;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -172,6 +172,9 @@ public static class PhysicsSnapshot
 			writer.WriteI32((int32)meta.restitutionCombine);
 			writer.WriteBool(meta.reportContacts);
 			writer.WriteFloat(meta.forceThreshold);
+			writer.WriteVector(meta.oneWayDirection);
+			writer.WriteFloat(meta.oneWayCos);
+			writer.WriteFloat(meta.surfaceSpeed);
 		}
 
 		writer.WriteI32List(shapes.firstShapeIndices);
@@ -924,6 +927,15 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadFloat(out forceThreshold))
 				return false;
+			Vector2D oneWayDirection;
+			float oneWayCos;
+			float surfaceSpeed;
+			if (!reader.ReadVector(out oneWayDirection))
+				return false;
+			if (!reader.ReadFloat(out oneWayCos))
+				return false;
+			if (!reader.ReadFloat(out surfaceSpeed))
+				return false;
 
 			var meta = ref shapes.metas[i];
 			meta.frictionCombine = (CombineRule)frictionCombine;
@@ -931,6 +943,9 @@ public static class PhysicsSnapshot
 			meta.colliderIndex = colliderIndex;
 			meta.reportContacts = reportContacts;
 			meta.forceThreshold = forceThreshold;
+			meta.oneWayDirection = oneWayDirection;
+			meta.oneWayCos = oneWayCos;
+			meta.surfaceSpeed = surfaceSpeed;
 			meta.localRotation = localRotation;
 			meta.type = (ColliderType)type;
 			meta.filter = .(categoryBits, maskBits, (int32)groupIndex);

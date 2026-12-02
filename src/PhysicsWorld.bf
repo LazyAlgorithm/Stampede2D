@@ -2695,6 +2695,9 @@ public class PhysicsWorld
 					continue;
 				}
 
+				if (!ModifyContact(ref manifold, deltaTime))
+					continue;
+
 				// Wake-on-touch: only an awake dynamic body that is genuinely
 				// moving at the contact wakes a sleeping one, so a settled pile
 				// does not wake itself ring by ring just because one body stirred.

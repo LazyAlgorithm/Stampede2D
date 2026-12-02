@@ -195,7 +195,8 @@ extension PhysicsWorld
 					for (int partB = 0; partB < PartCount(shapeB); partB++)
 					{
 						float time;
-						if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time))
+						if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time)
+							|| !SweepStops(indexA, shapeA, partA, indexB, shapeB, partB, time))
 							continue;
 
 						if (time < ccdBodies[indexA].toi)
