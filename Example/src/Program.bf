@@ -114,6 +114,9 @@ class Program
 			if (args[argIndex] == "--test-joint-contract")
 				return JointContractTests.Run();
 
+			if (args[argIndex] == "--test-joint-live")
+				return JointLiveTests.Run();
+
 			if (args[argIndex] == "--test-solver-quality")
 				return SolverQualityTests.Run();
 
@@ -320,7 +323,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 37;
+		const int32 suiteCount = 38;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -473,6 +476,10 @@ class Program
 
 		Console.WriteLine("=== test-all: joint-contract ===");
 		if (JointContractTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: joint-live ===");
+		if (JointLiveTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: solver-quality ===");

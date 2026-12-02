@@ -325,6 +325,12 @@ dynamic (the joint is retired if that stops being true). `ConfigureJoint(joint, 
 validates and then replaces a hinge or slider's limits and force-based motor, and
 `JointStatus(joint, out bits)` returns 1 (live), 0 (absent) or -1 (reserved, not yet applied).
 
+Live joints can be edited with `SetJointAnchors`, `SetJointAxis` (slider) and `SetJointFrames`
+(fixed). Edits, `SetPose` teleports and disabling a joint drop its cached impulses, so it restarts
+cold. `SetPose(body, position, rotation, carryConnected: true)` moves the jointed dynamic bodies with
+it. `JointReaction` reads the last solve's force and torque, and `JointBreakEvents(span)` returns the
+last step's breaks with joint and body tokens (set thresholds with `SetJointBreakThresholds`).
+
 ## Ropes
 
 `Rope.Build` creates a chain of capsule links pinned together with revolute joints. The first link is

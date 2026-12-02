@@ -137,8 +137,10 @@ extension PhysicsWorld
 				storage.WakeBody(other);
 		}
 
+		float turn = rotation - storage.rotations[index];
 		storage.SetPosition(id, position);
 		storage.SetRotation(id, rotation);
+		ReanchorJoints(index, turn);
 		// A standing target would drag the body straight back.
 		if (storage.hasTargets[index])
 		{

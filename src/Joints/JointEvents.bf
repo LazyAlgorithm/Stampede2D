@@ -12,6 +12,9 @@ public struct JointBreakEvent
 	public JointId joint;
 	public float reactionForce;
 	public float reactionTorque;
+	public uint32 jointToken;
+	public uint32 tokenA;
+	public uint32 tokenB; // 0 for a world anchor
 }
 
 // Reusable per-tick break-event buffer. Cleared at the start of every Step().

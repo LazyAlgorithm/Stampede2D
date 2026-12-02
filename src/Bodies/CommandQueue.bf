@@ -74,7 +74,10 @@ public enum PhysicsCommandType : uint8
 	SleepBody,
 	SetAllowSleep,
 	SetSleepThresholds,
-	SetPose
+	SetPose,
+	SetJointAnchors,
+	SetJointAxis,
+	SetJointFrames
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -834,6 +837,16 @@ public class CommandQueue
 		}
 
 		return due;
+	}
+
+	// Drops solver-generated break destroys (boolValue) still waiting in the queue.
+	public void RemoveJointBreaks()
+	{
+		for (int i = pending.Count - 1; i >= 0; i--)
+		{
+			if (pending[i].type == .DestroyJoint && pending[i].boolValue)
+				pending.RemoveAt(i);
+		}
 	}
 
 	public void Clear()

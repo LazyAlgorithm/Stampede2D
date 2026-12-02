@@ -1911,12 +1911,16 @@ public class PhysicsWorld
 	}
 
 	// Teleport: both parts of the pose at once, nothing swept or interpolated.
-	// Drops the body's cached contact impulses and wakes what was around it; joint
-	// anchors are body-local and need no update.
-	public void SetPose(BodyId id, Vector2D position, float rotation)
+	// Drops the body's cached contact and joint impulses and wakes what was around
+	// it. carryConnected moves the jointed dynamic bodies along (TeleportCarrying).
+	public void SetPose(BodyId id, Vector2D position, float rotation, bool carryConnected = false)
 	{
 		using (syncMonitor.Enter())
-			QueueLocal(PhysicsCommand.SetPose(id, position, rotation));
+		{
+			PhysicsCommand command = PhysicsCommand.SetPose(id, position, rotation);
+			command.boolValue = carryConnected;
+			QueueLocal(command);
+		}
 	}
 
 	public void SetVelocity(BodyId id, Vector2D velocity)
@@ -2369,6 +2373,7 @@ public class PhysicsWorld
 			eventBuffer.Clear();
 			jointEvents.Clear();
 			RebuildManifoldCache();
+			RequeueJointBreaks();
 			return true;
 		}
 	}
@@ -3273,9 +3278,16 @@ public class PhysicsWorld
 		totalJointBreakCount += jointEvents.breakEvents.Count;
 		for (int i = 0; i < jointEvents.breakEvents.Count; i++)
 		{
-			JointBreakEvent event = jointEvents.breakEvents[i];
-			PhysicsCommand command = PhysicsCommand.DestroyJoint(event.joint, tickCount + 1, commands.NextSequenceId());
-			commands.Enqueue(command);
+			ref JointBreakEvent event = ref jointEvents.breakEvents[i];
+			int index = (int)event.joint.index;
+			JointMeta meta = joints.metas[index];
+			event.jointToken = joints.tokens[index];
+			int bodyIndex;
+			if (storage.TryGetIndex(meta.bodyA, out bodyIndex))
+				event.tokenA = storage.tokens[bodyIndex];
+			if (storage.TryGetIndex(meta.bodyB, out bodyIndex))
+				event.tokenB = storage.tokens[bodyIndex];
+			QueueJointBreak(event.joint, tickCount + 1);
 		}
 	}
 
@@ -3440,7 +3452,10 @@ public class PhysicsWorld
 			storage.SetRotation(command.body, command.scalar);
 			queryTreeStale = true;
 		case .SetPose:
-			TeleportBody(command.body, command.vector, command.scalar);
+			if (command.boolValue)
+				TeleportCarrying(command.body, command.vector, command.scalar);
+			else
+				TeleportBody(command.body, command.vector, command.scalar);
 		case .SetVelocity:
 			storage.SetVelocity(command.body, command.vector);
 		case .SetAngularVelocity:
@@ -3539,9 +3554,10 @@ public class PhysicsWorld
 		case .DestroyJoint:
 			WakeJointBodies(command.joint);
 			joints.Destroy(command.joint);
+		case .SetJointAnchors, .SetJointAxis, .SetJointFrames:
+			ApplyJointEdit(command);
 		case .SetJointEnabled:
-			if (command.boolValue)
-				WakeJointBodies(command.joint);
+			WakeJointBodies(command.joint);
 			joints.SetEnabled(command.joint, command.boolValue);
 		case .SetJointBreakThresholds:
 			joints.SetBreakThresholds(command.joint, command.scalar, command.scalar2);

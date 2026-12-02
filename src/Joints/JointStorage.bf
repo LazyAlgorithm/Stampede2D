@@ -1683,6 +1683,71 @@ public class JointStorage
 		metas[index] = meta;
 	}
 
+	// Drops the cached warm-start impulses of a joint slot, whatever its type.
+	public void ClearImpulses(int index)
+	{
+		JointMeta meta = metas[index];
+		int pool = meta.poolIndex;
+		switch (meta.type)
+		{
+		case .Distance:
+			distanceJoints[pool].impulse = 0.0f;
+		case .Revolute:
+			var joint = ref revoluteJoints[pool];
+			joint.pointImpulse = .Zero;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		case .Prismatic:
+			var joint = ref prismaticJoints[pool];
+			joint.perpImpulse = 0.0f;
+			joint.angularImpulse = 0.0f;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		case .Wheel:
+			var joint = ref wheelJoints[pool];
+			joint.perpImpulse = 0.0f;
+			joint.springImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		case .Mouse:
+			mouseJoints[pool].pointImpulse = .Zero;
+		case .DampedRotarySpring, .RotaryLimit, .SimpleMotor:
+			var joint = ref auxJoints[pool];
+			joint.springImpulse = 0.0f;
+			joint.lowerImpulse = 0.0f;
+			joint.upperImpulse = 0.0f;
+			joint.motorImpulse = 0.0f;
+		case .Weld:
+			var joint = ref weldJoints[pool];
+			joint.pointImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+		case .Friction:
+			var joint = ref frictionJoints[pool];
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+		case .Motor:
+			var joint = ref motorJoints[pool];
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+		case .Pulley:
+			pulleyJoints[pool].impulse = 0.0f;
+		case .Gear:
+			gearJoints[pool].impulse = 0.0f;
+		case .Groove:
+			var joint = ref grooveJoints[pool];
+			joint.perpImpulse = 0.0f;
+			joint.axialImpulse = 0.0f;
+		case .Ratchet:
+			ratchetJoints[pool].impulse = 0.0f;
+		case .Generic:
+			var joint = ref genericJoints[pool];
+			joint.linearImpulse = .Zero;
+			joint.angularImpulse = 0.0f;
+		case .None:
+		}
+	}
+
 	// Retires joints of this body that require a dynamic endpoint and have none.
 	public void RetireWithoutDynamic(BodyId body)
 	{
@@ -1711,7 +1776,17 @@ public class JointStorage
 		if (enabled)
 			metas[index].flags = metas[index].flags | .Enabled;
 		else
+		{
+			// Warm-start policy: disabling forgets impulses and reaction, so a
+			// re-enabled joint always starts cold. Repeating a state changes nothing.
+			if (metas[index].flags.HasFlag(.Enabled))
+			{
+				ClearImpulses(index);
+				metas[index].reactionForce = 0.0f;
+				metas[index].reactionTorque = 0.0f;
+			}
 			metas[index].flags = (JointFlags)((uint16)metas[index].flags & ~(uint16)JointFlags.Enabled);
+		}
 		return true;
 	}
 
