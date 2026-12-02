@@ -49,6 +49,9 @@ class Program
 			if (args[argIndex] == "--test-jobsystem")
 				return JobSystemTests.Run();
 
+			if (args[argIndex] == "--test-debug-lines")
+				return DebugLineTests.Run();
+
 			if (args[argIndex] == "--test-hosting")
 				return HostingTests.Run();
 
@@ -344,7 +347,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 43;
+		const int32 suiteCount = 48;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -385,6 +388,10 @@ class Program
 
 		Console.WriteLine("=== test-all: compound ===");
 		if (CompoundTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: debug-lines ===");
+		if (DebugLineTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: hosting ===");

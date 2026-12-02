@@ -488,6 +488,22 @@ gravity: they are not snapshotted or hashed (`SaveState` does carry both), so ev
 must set the same values.
 Tall stacks need sub-steps; a 20-crate column does not stand with the defaults.
 
+## Debug lines
+
+`DebugLines(mode, span)` writes world-space `DebugLine2D { a, b }` segments for your own renderer and
+returns the total, which may exceed `span.Length`. It allocates nothing once warmed up.
+
+```bf
+DebugLine2D[] lines = scope .[4096];
+int total = world.DebugLines(.Shapes | .Joints | .Contacts, lines);
+for (int i < Math.Min(total, lines.Count))
+	DrawLine(lines[i].a, lines[i].b);
+```
+
+Mode bits: `Shapes` (1), `Axes` (2), `Joints` (8), `Solver` (16, crosses at solver points), `Contacts` (32,
+normals), `AABBs` (64), `Tree` (128), `Islands` (256, awake islands only). Contact bits show the last
+`Step()`, so they are stale between `RestoreSnapshot` and the next step.
+
 ## Determinism, snapshots and rollback
 
 Physics is stepped with the delta you provide, so a tick is a pure function of the current state and

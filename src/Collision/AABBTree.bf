@@ -27,6 +27,15 @@ public class AABBTree
 	public bool IsEmpty => root == -1;
 	public int Height => root == -1 ? 0 : heights[root];
 
+	// Node slots, free ones included; TryGetNodeBounds skips those.
+	public int NodeCapacity => nodeBounds.Count;
+
+	public bool TryGetNodeBounds(int node, out AABB bounds)
+	{
+		bounds = nodeBounds[node];
+		return heights[node] >= 0;
+	}
+
 	public int GetBufferCapacity()
 	{
 		return nodeBounds.Capacity + parents.Capacity + children1.Capacity + children2.Capacity
