@@ -22,6 +22,7 @@ public enum EffectorFalloff : uint8
 
 // A region effect carried by a sensor collider; build one with the factories and
 // attach it with PhysicsWorld.SetShapeEffector.
+[System.Reflect(.NonStaticFields)]
 public struct Effector2D
 {
 	public EffectorType type;

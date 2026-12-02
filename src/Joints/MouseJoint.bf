@@ -4,6 +4,7 @@ namespace Stampede2D.Joints;
 // towards a world-space target, each row limited by maxForce. The anchor is
 // converted at creation; the target is refreshed by SetTarget and may move
 // every tick. Accumulated impulses live here for warm starting and rollback.
+[System.Reflect(.NonStaticFields)]
 public struct MouseJoint
 {
 	public Vector2D localAnchorA;      // Body-local grabbed point

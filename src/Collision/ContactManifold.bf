@@ -162,6 +162,7 @@ public struct ContactManifold
 // snapshot only needs the impulse values and the identity of the point that
 // owned them. Entries are emitted in manifold order, so pairKey is non-decreasing
 // and snapshots stay deterministic.
+[System.Reflect(.NonStaticFields)]
 public struct WarmStartImpulse
 {
 	public uint64 pairKey;

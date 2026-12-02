@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (71 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (73 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -14,6 +14,7 @@ using Stampede2D.Collision;
 using System.Diagnostics;
 using Stampede2D.Serialization;
 using Stampede2D.Threading;
+using System.Reflection;
 
 // ---------------------------------------------------------------------------
 // src/Bodies/BodyId.bf
@@ -132,6 +133,7 @@ public enum BodyFlags : uint8
 
 // Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
 // centersOfMass authoritative, bit 1 keeps inertias authoritative.
+[System.Reflect(.NonStaticFields)]
 public struct BodyExtras
 {
 	public float additionalMass;
@@ -2556,6 +2558,48 @@ public class CommandQueue
 		}
 	}
 
+	// Drops everything except solver-generated joint breaks, which restore re-derives.
+	public void RemoveHostCommands()
+	{
+		for (int i = pending.Count - 1; i >= 0; i--)
+		{
+			if (pending[i].type != .DestroyJoint || !pending[i].boolValue)
+				pending.RemoveAt(i);
+		}
+	}
+
+	// Independent of arrival order. Break destroys skip sequenceId: its counter is
+	// not rewound by restore.
+	// shortcut: typed joint definitions and controls are not hashed, only the common
+	// fields; add them if peers can disagree on a joint-creation payload.
+	public uint64 ComputeHash()
+	{
+		uint64 sum = (uint64)pending.Count;
+		for (let command in pending)
+		{
+			uint64 hash = PhysicsMath.FnvOffsetBasis;
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)command.type);
+			hash = PhysicsMath.Fnv1aHash(hash, command.targetTick);
+			if (command.type != .DestroyJoint || !command.boolValue)
+				hash = PhysicsMath.Fnv1aHash(hash, command.sequenceId);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.body.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.body.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.shape.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.shape.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.joint.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.joint.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, command.vector.x);
+			hash = PhysicsMath.Fnv1aHash(hash, command.vector.y);
+			hash = PhysicsMath.Fnv1aHash(hash, command.point.x);
+			hash = PhysicsMath.Fnv1aHash(hash, command.point.y);
+			hash = PhysicsMath.Fnv1aHash(hash, command.scalar);
+			hash = PhysicsMath.Fnv1aHash(hash, command.scalar2);
+			hash = PhysicsMath.Fnv1aHash(hash, command.boolValue ? (uint8)1 : (uint8)0);
+			sum &+= hash;
+		}
+		return sum;
+	}
+
 	public void Clear()
 	{
 		pending.Clear();
@@ -4731,6 +4775,7 @@ namespace Stampede2D.Colliders;
 // Per-shape metadata shared by every typed pool. Shapes of one body form an
 // intrusive singly linked list (firstShapeIndices[bodyIndex] -> nextShapeIndex)
 // so a body with several collider pieces costs no per-body allocation.
+[System.Reflect(.NonStaticFields)]
 public struct ShapeMeta
 {
 	public ColliderType type;
@@ -9230,6 +9275,7 @@ public struct ContactManifold
 // snapshot only needs the impulse values and the identity of the point that
 // owned them. Entries are emitted in manifold order, so pairKey is non-decreasing
 // and snapshots stay deterministic.
+[System.Reflect(.NonStaticFields)]
 public struct WarmStartImpulse
 {
 	public uint64 pairKey;
@@ -10149,6 +10195,7 @@ public struct PairEvent
 
 // A touching collider pair carried between ticks, side A on the lower body slot.
 // Ordered by identity; tokens follow from it and are not hashed.
+[System.Reflect(.NonStaticFields)]
 public struct PairState
 {
 	public uint32 slotA;
@@ -10425,6 +10472,7 @@ public enum EffectorFalloff : uint8
 
 // A region effect carried by a sensor collider; build one with the factories and
 // attach it with PhysicsWorld.SetShapeEffector.
+[System.Reflect(.NonStaticFields)]
 public struct Effector2D
 {
 	public EffectorType type;
@@ -11228,6 +11276,7 @@ namespace Stampede2D.Joints;
 // the accumulated spring/limit/motor impulses live here so warm starting,
 // snapshots and the state hash carry them naturally. None of these joints has a
 // linear anchor row.
+[System.Reflect(.NonStaticFields)]
 public struct AuxJoint
 {
 	public float referenceAngle;       // Relative angle captured at creation
@@ -11332,6 +11381,7 @@ public struct AuxJointDef
 // pose at the requested rate without ever exceeding its force budget. This
 // joint always connects two bodies; it has no anchors. The accumulated impulses
 // live here for warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct MotorJoint
 {
 	public Vector2D linearOffset;      // Target B origin in body A local space
@@ -11398,6 +11448,7 @@ namespace Stampede2D.Joints;
 // holds the fixed world point instead. Impulse is the accumulated warm-start
 // impulse of the joint's single row and lives here (not in the manifold cache),
 // so snapshots and the state hash carry it naturally.
+[System.Reflect(.NonStaticFields)]
 public struct DistanceJoint
 {
 	public Vector2D localAnchorA;
@@ -11431,6 +11482,7 @@ namespace Stampede2D.Joints;
 // so it resists sliding and spin without fixing the relative pose. The
 // accumulated impulses live here for warm starting, snapshots and the state
 // hash.
+[System.Reflect(.NonStaticFields)]
 public struct FrictionJoint
 {
 	public Vector2D localAnchorA;
@@ -11463,6 +11515,7 @@ namespace Stampede2D.Joints;
 // handles so a snapshot can serialize them directly. Destroying a referenced
 // joint destroys this gear (see JointStorage.Destroy), so the handles never
 // outlive the joint they name.
+[System.Reflect(.NonStaticFields)]
 public struct GearJoint
 {
 	public JointId jointA;             // Referenced Revolute or Prismatic joint
@@ -11495,6 +11548,7 @@ public enum JointDofMode : uint8
 
 // One configurable degree of freedom. Linear axes use Newtons and metres per
 // second; the angular axis uses Newton-metres and radians per second.
+[System.Reflect(.NonStaticFields)]
 public struct GenericAxis
 {
 	public JointDofMode mode;
@@ -11555,6 +11609,7 @@ public struct GenericAxis
 // hinge, and one with only linear Y and the angular axis locked behaves like a
 // slider. The accumulators are stored here for warm starting, snapshots and the
 // state hash.
+[System.Reflect(.NonStaticFields)]
 public struct GenericJoint
 {
 	public Vector2D localAnchorA;
@@ -11586,6 +11641,7 @@ namespace Stampede2D.Joints;
 // active-set axial row stops the anchor at either endpoint. The anchor may slide
 // freely between the endpoints but can never leave the segment. The accumulators
 // live here for warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct GrooveJoint
 {
 	public Vector2D localAnchorA;      // Groove start (body A local)
@@ -16607,6 +16663,7 @@ namespace Stampede2D.Joints;
 // per-type pool (poolIndex), exactly like ShapeStorage. The two intrusive links
 // place the joint in its bodyA and bodyB lists; BodyStorage.firstJointIndices
 // stores the heads, so a joint between two bodies is reachable from either one.
+[System.Reflect(.NonStaticFields)]
 public struct JointMeta
 {
 	public JointType type;
@@ -19603,6 +19660,7 @@ namespace Stampede2D.Joints;
 // towards a world-space target, each row limited by maxForce. The anchor is
 // converted at creation; the target is refreshed by SetTarget and may move
 // every tick. Accumulated impulses live here for warm starting and rollback.
+[System.Reflect(.NonStaticFields)]
 public struct MouseJoint
 {
 	public Vector2D localAnchorA;      // Body-local grabbed point
@@ -19628,6 +19686,7 @@ namespace Stampede2D.Joints;
 // along the axis. localAxisA is stored normalized in body A's local space so a
 // rotating body A drags its slider axis with it. The accumulators live here for
 // warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct PrismaticJoint
 {
 	public Vector2D localAnchorA;
@@ -19930,6 +19989,7 @@ namespace Stampede2D.Joints;
 // groundAnchorA/B are world points (they never move); localAnchorA/B are body
 // local. lengthA/lengthB are the current rope lengths, refreshed every assembly
 // so queries, snapshots and the state hash see the solved state.
+[System.Reflect(.NonStaticFields)]
 public struct PulleyJoint
 {
 	public Vector2D groundAnchorA;
@@ -19958,6 +20018,7 @@ namespace Stampede2D.Joints;
 // non-negative impulse blocks the relative angle from falling below the latched
 // tooth. `toothAngle` is solver state: it is advanced forward as the ratchet
 // climbs and serialized so snapshots and the state hash agree bit for bit.
+[System.Reflect(.NonStaticFields)]
 public struct RatchetJoint
 {
 	public float referenceAngle;       // Captured relative angle at creation
@@ -19981,6 +20042,7 @@ namespace Stampede2D.Joints;
 // angle, and the optional motor row drives the relative angular velocity. The
 // accumulators are stored here (not in the solver) so snapshots, the state hash
 // and warm starting all carry them naturally.
+[System.Reflect(.NonStaticFields)]
 public struct RevoluteJoint
 {
 	public Vector2D localAnchorA;
@@ -20025,6 +20087,7 @@ namespace Stampede2D.Joints;
 // Box2D soft row form (gamma/bias), which lets the weld deflect under load and
 // recover. The accumulated impulses live here for warm starting, snapshots and
 // the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct WeldJoint
 {
 	public Vector2D localAnchorA;
@@ -20056,6 +20119,7 @@ namespace Stampede2D.Joints;
 // displacement of the anchor points projected onto that axis (rest = 0), exactly
 // like Box2D's b2WheelJoint. The accumulators live here for warm starting,
 // snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct WheelJoint
 {
 	public Vector2D localAnchorA;      // Chassis-local anchor
@@ -28496,46 +28560,52 @@ extension PhysicsWorld
 			if (ReadLittle(data, 12, 8) != Checksum(body))
 				return false;
 
-			int snapshotLength = body.Length - StateTrailerSize;
-			PhysicsSnapshot.Reader reader = .(body.Slice(snapshotLength));
-			Vector2D gravityValue = default;
-			float deltaTime = default;
-			AABB bounds = default;
-			bool useBounds = default;
-			uint8 boundsMode = default;
-			float limit = default;
-			SolverSettings settings = .();
-			uint32 lastToken = default;
-			if (!reader.ReadVector(out gravityValue) || !reader.ReadFloat(out deltaTime)
-				|| !reader.ReadAABB(out bounds) || !reader.ReadBool(out useBounds)
-				|| !reader.ReadU8(out boundsMode) || !reader.ReadFloat(out limit)
-				|| !reader.ReadI32(out settings.velocityIterations) || !reader.ReadI32(out settings.positionIterations)
-				|| !reader.ReadI32(out settings.subSteps) || !reader.ReadFloat(out settings.contactHertz)
-				|| !reader.ReadFloat(out settings.contactDampingRatio) || !reader.ReadFloat(out settings.maxCorrection)
-				|| !reader.ReadFloat(out settings.restitutionThreshold) || !reader.ReadFloat(out settings.jointRecovery)
-				|| !reader.ReadFloat(out settings.linearSleepThreshold) || !reader.ReadFloat(out settings.angularSleepThreshold)
-				|| !reader.ReadFloat(out settings.speculativeDistance) || !reader.ReadBool(out settings.internalEdgeRemoval)
-				|| !reader.ReadU32(out lastToken))
-				return false;
-			if (!settings.IsValid || !(deltaTime > 0.0f) || boundsMode > (uint8)WorldBoundsMode.Unbounded)
-				return false;
-
-			// Checks its own magic and version before touching the world.
-			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, body.Slice(0, snapshotLength)))
-				return false;
-
-			worldGravity = gravityValue;
-			stepDeltaTime = deltaTime;
-			worldBounds = bounds;
-			useWorldBounds = useBounds;
-			worldBoundsMode = (WorldBoundsMode)boundsMode;
-			maxCoordinate = limit;
-			solverTunables = settings;
-			TokenSource.AdvanceTo(lastToken);
-			FinishRestore(restoredTick);
-			return true;
+			return RestoreBody(body);
 		}
+	}
+
+	// Snapshot plus settings trailer, as BuildState wrote it. Caller holds syncMonitor.
+	private bool RestoreBody(Span<uint8> body)
+	{
+		int snapshotLength = body.Length - StateTrailerSize;
+		PhysicsSnapshot.Reader reader = .(body.Slice(snapshotLength));
+		Vector2D gravityValue = default;
+		float deltaTime = default;
+		AABB bounds = default;
+		bool useBounds = default;
+		uint8 boundsMode = default;
+		float limit = default;
+		SolverSettings settings = .();
+		uint32 lastToken = default;
+		if (!reader.ReadVector(out gravityValue) || !reader.ReadFloat(out deltaTime)
+			|| !reader.ReadAABB(out bounds) || !reader.ReadBool(out useBounds)
+			|| !reader.ReadU8(out boundsMode) || !reader.ReadFloat(out limit)
+			|| !reader.ReadI32(out settings.velocityIterations) || !reader.ReadI32(out settings.positionIterations)
+			|| !reader.ReadI32(out settings.subSteps) || !reader.ReadFloat(out settings.contactHertz)
+			|| !reader.ReadFloat(out settings.contactDampingRatio) || !reader.ReadFloat(out settings.maxCorrection)
+			|| !reader.ReadFloat(out settings.restitutionThreshold) || !reader.ReadFloat(out settings.jointRecovery)
+			|| !reader.ReadFloat(out settings.linearSleepThreshold) || !reader.ReadFloat(out settings.angularSleepThreshold)
+			|| !reader.ReadFloat(out settings.speculativeDistance) || !reader.ReadBool(out settings.internalEdgeRemoval)
+			|| !reader.ReadU32(out lastToken))
+			return false;
+		if (!settings.IsValid || !(deltaTime > 0.0f) || boundsMode > (uint8)WorldBoundsMode.Unbounded)
+			return false;
+
+		// Checks its own magic and version before touching the world.
+		uint64 restoredTick;
+		if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, body.Slice(0, snapshotLength)))
+			return false;
+
+		worldGravity = gravityValue;
+		stepDeltaTime = deltaTime;
+		worldBounds = bounds;
+		useWorldBounds = useBounds;
+		worldBoundsMode = (WorldBoundsMode)boundsMode;
+		maxCoordinate = limit;
+		solverTunables = settings;
+		TokenSource.AdvanceTo(lastToken);
+		FinishRestore(restoredTick);
+		return true;
 	}
 
 	private void BuildState()
@@ -28584,6 +28654,799 @@ extension PhysicsWorld
 		for (uint8 value in data)
 			hash = (hash ^ value) &* 0x100000001B3UL;
 		return hash;
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Serialization/SnapshotRing.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// The last `capacity` states, for rollback. Only the newest is held in full; each
+// older one keeps just the blocks that differ from the next newer one, so bodies,
+// shapes and joints that did not change (sleeping islands, static geometry) cost
+// no memory.
+// shortcut: Save still serializes and compares the whole world (O(world) time);
+// track dirty slots if save time, not memory, becomes the budget problem.
+public class SnapshotRing
+{
+	private const int BlockSize = 64;
+
+	private class Entry
+	{
+		public uint64 tick;
+		public int length;
+		public List<int32> blocks = new .() ~ delete _;
+		public List<uint8> bytes = new .() ~ delete _;
+	}
+
+	private Entry[] entries ~ DeleteContainerAndItems!(_);
+	private List<uint8> newest = new .() ~ delete _;
+	private int head;
+	private int count;
+
+	public this(int capacity)
+	{
+		entries = new Entry[Math.Max(capacity, 1)];
+		for (int i < entries.Count)
+			entries[i] = new Entry();
+	}
+
+	public int Capacity => entries.Count;
+	public int Count => count;
+	public uint64 NewestTick => count > 0 ? entries[head].tick : 0;
+	public uint64 OldestTick => count > 0 ? entries[Index(count - 1)].tick : 0;
+
+	// Payload bytes held now: one full state plus the older deltas.
+	public int StoredBytes
+	{
+		get
+		{
+			if (count == 0)
+				return 0;
+			int total = newest.Count;
+			for (int age = 1; age < count; age++)
+			{
+				Entry entry = entries[Index(age)];
+				total += entry.bytes.Count + entry.blocks.Count * sizeof(int32);
+			}
+			return total;
+		}
+	}
+
+	// Call once per tick, between steps. Saving a tick that is already held (or
+	// older) replaces it and everything newer.
+	public void Save(PhysicsWorld world)
+	{
+		using (world.[Friend]syncMonitor.Enter())
+		{
+			world.[Friend]BuildState();
+			List<uint8> state = world.[Friend]stateBuffer;
+			uint64 tick = world.[Friend]tickCount;
+
+			while (count > 0 && entries[head].tick >= tick)
+				DropNewest();
+			if (count > 0)
+				MakeDelta(entries[head], newest, state);
+
+			head = (head + 1) % entries.Count;
+			count = Math.Min(count + 1, entries.Count);
+			Entry entry = entries[head];
+			entry.tick = tick;
+			entry.blocks.Clear();
+			entry.bytes.Clear();
+			newest.Clear();
+			newest.AddRange(state);
+		}
+	}
+
+	// Rewinds the world to `tick` and forgets newer entries. False (nothing
+	// changed) if the tick is not held. Pending commands are left alone: follow
+	// with CommandLog.Replay.
+	public bool Restore(PhysicsWorld world, uint64 tick)
+	{
+		using (world.[Friend]syncMonitor.Enter())
+		{
+			int age = Find(tick);
+			if (age < 0)
+				return false;
+			for (int i < age)
+				DropNewest();
+			return world.[Friend]RestoreBody(newest);
+		}
+	}
+
+	// The full state held for `tick`: what SaveState wrote then, without its header.
+	public bool CopyState(uint64 tick, List<uint8> output)
+	{
+		int age = Find(tick);
+		if (age < 0)
+			return false;
+		output.Clear();
+		output.AddRange(newest);
+		for (int i = 1; i <= age; i++)
+			Apply(entries[Index(i)], output);
+		return true;
+	}
+
+	private int Index(int age) => (head - age + entries.Count) % entries.Count;
+
+	private int Find(uint64 tick)
+	{
+		for (int age < count)
+			if (entries[Index(age)].tick == tick)
+				return age;
+		return -1;
+	}
+
+	private void DropNewest()
+	{
+		head = Index(1);
+		count--;
+		if (count > 0)
+			Apply(entries[head], newest);
+	}
+
+	private static void MakeDelta(Entry entry, List<uint8> older, List<uint8> newer)
+	{
+		entry.length = older.Count;
+		entry.blocks.Clear();
+		entry.bytes.Clear();
+		for (int start = 0; start < older.Count; start += BlockSize)
+		{
+			int size = Math.Min(BlockSize, older.Count - start);
+			if (start + size <= newer.Count && Internal.MemCmp(older.Ptr + start, newer.Ptr + start, size) == 0)
+				continue;
+			entry.blocks.Add((int32)(start / BlockSize));
+			entry.bytes.AddRange(Span<uint8>(older.Ptr + start, size));
+		}
+	}
+
+	private static void Apply(Entry entry, List<uint8> state)
+	{
+		state.Resize(entry.length);
+		int read = 0;
+		for (int32 block in entry.blocks)
+		{
+			int start = (int)block * BlockSize;
+			int size = Math.Min(BlockSize, entry.length - start);
+			Internal.MemCpy(state.Ptr + start, entry.bytes.Ptr + read, size);
+			read += size;
+		}
+	}
+}
+
+// Records host commands so a rollback can apply them again. Only commands are
+// recorded: bodies and shapes added or removed directly are the host's to redo.
+public class CommandLog
+{
+	private List<PhysicsCommand> commands = new .() ~ delete _;
+
+	public int Count => commands.Count;
+
+	// QueueCommand, remembering the command with the tick it will really run on.
+	public void Queue(PhysicsWorld world, PhysicsCommand command)
+	{
+		var recorded = command;
+		recorded.targetTick = Math.Max(command.targetTick, world.TickCount);
+		commands.Add(recorded);
+		world.QueueCommand(recorded);
+	}
+
+	// Replaces the world's pending host commands with every recorded command due
+	// at `fromTick` or later, in the order recorded.
+	public void Replay(PhysicsWorld world, uint64 fromTick)
+	{
+		using (world.[Friend]syncMonitor.Enter())
+		{
+			world.[Friend]commands.RemoveHostCommands();
+			for (let command in commands)
+				if (command.targetTick >= fromTick)
+					world.QueueCommand(command);
+		}
+	}
+
+	// Forgets commands no rollback can reach any more (pass the ring's OldestTick).
+	public void DiscardBefore(uint64 tick)
+	{
+		int write = 0;
+		for (let command in commands)
+			if (command.targetTick >= tick)
+				commands[write++] = command;
+		commands.Resize(write);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Serialization/StateDiff.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// One hash per part of the state, to narrow down a desync before DiffState.
+public struct SubsystemHashes
+{
+	public uint64 bodies;
+	public uint64 shapes;
+	public uint64 joints;
+	// Touching pairs and warm-start impulses.
+	public uint64 pairs;
+	// Pending commands; not part of ComputeStateHash.
+	public uint64 queue;
+}
+
+public enum StateDiffKind
+{
+	Same,
+	// Either input is not a loadable state.
+	Invalid,
+	Tick,
+	// index = body slot.
+	Body,
+	// index = shape slot, or the element of the pool named by field.
+	Shape,
+	// index = joint slot.
+	Joint,
+	Contact,
+	Pair,
+	Settings
+}
+
+extension PhysicsWorld
+{
+	public SubsystemHashes ComputeSubsystemHashes()
+	{
+		using (syncMonitor.Enter())
+		{
+			SubsystemHashes hashes;
+			hashes.bodies = StateHasher.ComputeBodies(storage, tickCount);
+			hashes.shapes = StateHasher.ComputeShapes(shapes);
+			hashes.joints = StateHasher.ComputeJoints(joints);
+			hashes.pairs = StateHasher.ComputePairs(warmStartImpulses, pairStates);
+			hashes.queue = commands.ComputeHash();
+			return hashes;
+		}
+	}
+
+	// First difference between two SaveState outputs, bit for bit. `field` is
+	// replaced with its name; index is -1 where there is no slot. Identity tokens
+	// are ignored (the hash ignores them too). Diagnostics only: builds two worlds.
+	public static StateDiffKind DiffState(Span<uint8> first, Span<uint8> second, String field, out int index)
+	{
+		field.Clear();
+		index = -1;
+		PhysicsWorld a = scope .(0);
+		PhysicsWorld b = scope .(0);
+		if (!a.RestoreState(first) || !b.RestoreState(second))
+			return .Invalid;
+
+		if (a.tickCount != b.tickCount)
+		{
+			field.Set("tickCount");
+			return .Tick;
+		}
+
+		if (a.storage.positions.Count != b.storage.positions.Count)
+		{
+			field.Set("positions.Count");
+			return .Body;
+		}
+		for (int i < a.storage.positions.Count)
+		{
+			index = i;
+			if (Differs(&a.storage.positions[i], &b.storage.positions[i], "positions", field))
+				return .Body;
+			if (Differs(&a.storage.rotations[i], &b.storage.rotations[i], "rotations", field))
+				return .Body;
+			if (Differs(&a.storage.velocities[i], &b.storage.velocities[i], "velocities", field))
+				return .Body;
+			if (Differs(&a.storage.angularVelocities[i], &b.storage.angularVelocities[i], "angularVelocities", field))
+				return .Body;
+			if (Differs(&a.storage.prevPositions[i], &b.storage.prevPositions[i], "prevPositions", field))
+				return .Body;
+			if (Differs(&a.storage.prevRotations[i], &b.storage.prevRotations[i], "prevRotations", field))
+				return .Body;
+			if (Differs(&a.storage.active[i], &b.storage.active[i], "active", field))
+				return .Body;
+			if (Differs(&a.storage.generations[i], &b.storage.generations[i], "generations", field))
+				return .Body;
+			if (Differs(&a.storage.flags[i], &b.storage.flags[i], "flags", field))
+				return .Body;
+			if (Differs(&a.storage.massModes[i], &b.storage.massModes[i], "massModes", field))
+				return .Body;
+			if (Differs(&a.storage.motions[i], &b.storage.motions[i], "motions", field))
+				return .Body;
+			if (Differs(&a.storage.hasTargets[i], &b.storage.hasTargets[i], "hasTargets", field))
+				return .Body;
+			if (Differs(&a.storage.targetPositions[i], &b.storage.targetPositions[i], "targetPositions", field))
+				return .Body;
+			if (Differs(&a.storage.targetRotations[i], &b.storage.targetRotations[i], "targetRotations", field))
+				return .Body;
+			if (Differs(&a.storage.colliderTypes[i], &b.storage.colliderTypes[i], "colliderTypes", field))
+				return .Body;
+			if (Differs(&a.storage.masses[i], &b.storage.masses[i], "masses", field))
+				return .Body;
+			if (Differs(&a.storage.invMasses[i], &b.storage.invMasses[i], "invMasses", field))
+				return .Body;
+			if (Differs(&a.storage.inertias[i], &b.storage.inertias[i], "inertias", field))
+				return .Body;
+			if (Differs(&a.storage.invInertias[i], &b.storage.invInertias[i], "invInertias", field))
+				return .Body;
+			if (Differs(&a.storage.centersOfMass[i], &b.storage.centersOfMass[i], "centersOfMass", field))
+				return .Body;
+			if (Differs(&a.storage.gravityScales[i], &b.storage.gravityScales[i], "gravityScales", field))
+				return .Body;
+			if (Differs(&a.storage.linearDampings[i], &b.storage.linearDampings[i], "linearDampings", field))
+				return .Body;
+			if (Differs(&a.storage.angularDampings[i], &b.storage.angularDampings[i], "angularDampings", field))
+				return .Body;
+			if (Differs(&a.storage.extras[i], &b.storage.extras[i], "extras", field))
+				return .Body;
+			if (Differs(&a.storage.forces[i], &b.storage.forces[i], "forces", field))
+				return .Body;
+			if (Differs(&a.storage.torques[i], &b.storage.torques[i], "torques", field))
+				return .Body;
+			if (Differs(&a.storage.sleepTimers[i], &b.storage.sleepTimers[i], "sleepTimers", field))
+				return .Body;
+			if (Differs(&a.storage.bodyAABBs[i], &b.storage.bodyAABBs[i], "bodyAABBs", field))
+				return .Body;
+			if (Differs(&a.storage.frontBuffer[i], &b.storage.frontBuffer[i], "frontBuffer", field))
+				return .Body;
+			if (Differs(&a.storage.backBuffer[i], &b.storage.backBuffer[i], "backBuffer", field))
+				return .Body;
+			if (Differs(&a.storage.teleported[i], &b.storage.teleported[i], "teleported", field))
+				return .Body;
+		}
+		if (ListDiffers(a.storage.freeSlots, b.storage.freeSlots, "freeSlots", field, out index))
+			return .Body;
+		if (ListDiffers(a.storage.firstJointIndices, b.storage.firstJointIndices, "firstJointIndices", field, out index))
+			return .Body;
+		if (ListDiffers(a.shapes.metas, b.shapes.metas, "metas", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.circles, b.shapes.circles, "circles", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.boxes, b.shapes.boxes, "boxes", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.capsules, b.shapes.capsules, "capsules", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.polygons, b.shapes.polygons, "polygons", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.segments, b.shapes.segments, "segments", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.chains, b.shapes.chains, "chains", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.chainVertices, b.shapes.chainVertices, "chainVertices", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.firstShapeIndices, b.shapes.firstShapeIndices, "firstShapeIndices", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.nextColliderIndices, b.shapes.nextColliderIndices, "nextColliderIndices", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeMetas, b.shapes.freeMetas, "freeMetas", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeCircles, b.shapes.freeCircles, "freeCircles", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeBoxes, b.shapes.freeBoxes, "freeBoxes", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeCapsules, b.shapes.freeCapsules, "freeCapsules", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freePolygons, b.shapes.freePolygons, "freePolygons", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeSegments, b.shapes.freeSegments, "freeSegments", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeChains, b.shapes.freeChains, "freeChains", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeChainStarts, b.shapes.freeChainStarts, "freeChainStarts", field, out index))
+			return .Shape;
+		if (ListDiffers(a.shapes.freeChainCounts, b.shapes.freeChainCounts, "freeChainCounts", field, out index))
+			return .Shape;
+		if (ListDiffers(a.joints.metas, b.joints.metas, "metas", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.distanceJoints, b.joints.distanceJoints, "distanceJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Distance:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.revoluteJoints, b.joints.revoluteJoints, "revoluteJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Revolute:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.prismaticJoints, b.joints.prismaticJoints, "prismaticJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Prismatic:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.wheelJoints, b.joints.wheelJoints, "wheelJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Wheel:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.mouseJoints, b.joints.mouseJoints, "mouseJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Mouse:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.auxJoints, b.joints.auxJoints, "auxJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .DampedRotarySpring, .RotaryLimit, .SimpleMotor:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.weldJoints, b.joints.weldJoints, "weldJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Weld:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.frictionJoints, b.joints.frictionJoints, "frictionJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Friction:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.motorJoints, b.joints.motorJoints, "motorJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Motor:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.pulleyJoints, b.joints.pulleyJoints, "pulleyJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Pulley:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.gearJoints, b.joints.gearJoints, "gearJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Gear:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.grooveJoints, b.joints.grooveJoints, "grooveJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Groove:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.ratchetJoints, b.joints.ratchetJoints, "ratchetJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Ratchet:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.genericJoints, b.joints.genericJoints, "genericJoints", field, out index))
+		{
+			// Report the joint slot that owns the pool element.
+			for (int slot < a.joints.metas.Count)
+			{
+				var meta = ref a.joints.metas[slot];
+				if (meta.active && meta.poolIndex == index)
+				{
+					switch (meta.type)
+					{
+					case .Generic:
+						index = slot;
+						return .Joint;
+					default:
+					}
+				}
+			}
+			return .Joint;
+		}
+		if (ListDiffers(a.joints.freeMetas, b.joints.freeMetas, "freeMetas", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeDistanceJoints, b.joints.freeDistanceJoints, "freeDistanceJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeRevoluteJoints, b.joints.freeRevoluteJoints, "freeRevoluteJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freePrismaticJoints, b.joints.freePrismaticJoints, "freePrismaticJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeWheelJoints, b.joints.freeWheelJoints, "freeWheelJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeMouseJoints, b.joints.freeMouseJoints, "freeMouseJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeAuxJoints, b.joints.freeAuxJoints, "freeAuxJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeWeldJoints, b.joints.freeWeldJoints, "freeWeldJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeFrictionJoints, b.joints.freeFrictionJoints, "freeFrictionJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeMotorJoints, b.joints.freeMotorJoints, "freeMotorJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freePulleyJoints, b.joints.freePulleyJoints, "freePulleyJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeGearJoints, b.joints.freeGearJoints, "freeGearJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeGrooveJoints, b.joints.freeGrooveJoints, "freeGrooveJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeRatchetJoints, b.joints.freeRatchetJoints, "freeRatchetJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.joints.freeGenericJoints, b.joints.freeGenericJoints, "freeGenericJoints", field, out index))
+			return .Joint;
+		if (ListDiffers(a.warmStartImpulses, b.warmStartImpulses, "warmStartImpulses", field, out index))
+			return .Contact;
+		if (a.pairStates.Count != b.pairStates.Count)
+		{
+			field.Set("pairStates.Count");
+			index = -1;
+			return .Pair;
+		}
+		for (int i < a.pairStates.Count)
+		{
+			PairState left = a.pairStates[i];
+			PairState right = b.pairStates[i];
+			right.tokenA = left.tokenA;
+			right.tokenB = left.tokenB;
+			index = i;
+			if (Differs(&left, &right, "pairStates", field))
+				return .Pair;
+		}
+
+		index = -1;
+		if (Differs(&a.worldGravity, &b.worldGravity, "worldGravity", field))
+			return .Settings;
+		if (Differs(&a.stepDeltaTime, &b.stepDeltaTime, "stepDeltaTime", field))
+			return .Settings;
+		if (Differs(&a.worldBounds, &b.worldBounds, "worldBounds", field))
+			return .Settings;
+		if (Differs(&a.useWorldBounds, &b.useWorldBounds, "useWorldBounds", field))
+			return .Settings;
+		if (Differs(&a.worldBoundsMode, &b.worldBoundsMode, "worldBoundsMode", field))
+			return .Settings;
+		if (Differs(&a.maxCoordinate, &b.maxCoordinate, "maxCoordinate", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.velocityIterations, &b.solverTunables.velocityIterations, "velocityIterations", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.positionIterations, &b.solverTunables.positionIterations, "positionIterations", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.subSteps, &b.solverTunables.subSteps, "subSteps", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.contactHertz, &b.solverTunables.contactHertz, "contactHertz", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.contactDampingRatio, &b.solverTunables.contactDampingRatio, "contactDampingRatio", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.maxCorrection, &b.solverTunables.maxCorrection, "maxCorrection", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.restitutionThreshold, &b.solverTunables.restitutionThreshold, "restitutionThreshold", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.jointRecovery, &b.solverTunables.jointRecovery, "jointRecovery", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.linearSleepThreshold, &b.solverTunables.linearSleepThreshold, "linearSleepThreshold", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.angularSleepThreshold, &b.solverTunables.angularSleepThreshold, "angularSleepThreshold", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.speculativeDistance, &b.solverTunables.speculativeDistance, "speculativeDistance", field))
+			return .Settings;
+		if (Differs(&a.solverTunables.internalEdgeRemoval, &b.solverTunables.internalEdgeRemoval, "internalEdgeRemoval", field))
+			return .Settings;
+		return .Same;
+	}
+
+	private static bool ListDiffers<T>(List<T> a, List<T> b, StringView name, String field, out int index)
+	{
+		for (index = 0; index < Math.Min(a.Count, b.Count); index++)
+			if (Differs(a.Ptr + index, b.Ptr + index, name, field))
+				return true;
+		if (a.Count == b.Count)
+		{
+			index = -1;
+			return false;
+		}
+		field.Set(name);
+		field.Append(".Count");
+		return true;
+	}
+
+	private static bool Differs<T>(T* a, T* b, StringView name, String field)
+	{
+		field.Set(name);
+		if (MemberDiffers(typeof(T), (uint8*)a, (uint8*)b, field))
+			return true;
+		field.Clear();
+		return false;
+	}
+
+	// Walks [Reflect] structs member by member (so padding is never
+	// compared and the member can be named); anything else is compared as bytes.
+	private static bool MemberDiffers(Type type, uint8* a, uint8* b, String path)
+	{
+		if (type.IsStruct && !type.IsPrimitive && !type.IsEnum)
+		{
+			if (let instance = type as TypeInstance)
+			{
+				bool reflected = false;
+				for (let member in instance.GetFields())
+				{
+					if (member.IsStatic || member.IsConst)
+						continue;
+					reflected = true;
+					int length = path.Length;
+					path.Append('.');
+					path.Append(member.Name);
+					if (MemberDiffers(member.FieldType, a + member.MemberOffset, b + member.MemberOffset, path))
+						return true;
+					path.RemoveToEnd(length);
+				}
+				if (reflected)
+					return false;
+			}
+		}
+		return Internal.MemCmp(a, b, type.Size) != 0;
 	}
 }
 
@@ -29065,6 +29928,22 @@ public static class StateHasher
 			hash = PhysicsMath.Fnv1aHash(hash, storage.firstJointIndices[i]);
 		}
 
+		return hash;
+	}
+
+	public static uint64 ComputeJoints(JointStorage joints)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashJoints(ref hash, joints);
+		return hash;
+	}
+
+	// Touching pairs and the warm-start impulses carried with them.
+	public static uint64 ComputePairs(List<WarmStartImpulse> warmStart, List<PairState> pairs)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashWarmStart(ref hash, warmStart);
+		HashPairs(ref hash, pairs);
 		return hash;
 	}
 

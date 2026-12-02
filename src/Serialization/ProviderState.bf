@@ -92,46 +92,52 @@ extension PhysicsWorld
 			if (ReadLittle(data, 12, 8) != Checksum(body))
 				return false;
 
-			int snapshotLength = body.Length - StateTrailerSize;
-			PhysicsSnapshot.Reader reader = .(body.Slice(snapshotLength));
-			Vector2D gravityValue = default;
-			float deltaTime = default;
-			AABB bounds = default;
-			bool useBounds = default;
-			uint8 boundsMode = default;
-			float limit = default;
-			SolverSettings settings = .();
-			uint32 lastToken = default;
-			if (!reader.ReadVector(out gravityValue) || !reader.ReadFloat(out deltaTime)
-				|| !reader.ReadAABB(out bounds) || !reader.ReadBool(out useBounds)
-				|| !reader.ReadU8(out boundsMode) || !reader.ReadFloat(out limit)
-				|| !reader.ReadI32(out settings.velocityIterations) || !reader.ReadI32(out settings.positionIterations)
-				|| !reader.ReadI32(out settings.subSteps) || !reader.ReadFloat(out settings.contactHertz)
-				|| !reader.ReadFloat(out settings.contactDampingRatio) || !reader.ReadFloat(out settings.maxCorrection)
-				|| !reader.ReadFloat(out settings.restitutionThreshold) || !reader.ReadFloat(out settings.jointRecovery)
-				|| !reader.ReadFloat(out settings.linearSleepThreshold) || !reader.ReadFloat(out settings.angularSleepThreshold)
-				|| !reader.ReadFloat(out settings.speculativeDistance) || !reader.ReadBool(out settings.internalEdgeRemoval)
-				|| !reader.ReadU32(out lastToken))
-				return false;
-			if (!settings.IsValid || !(deltaTime > 0.0f) || boundsMode > (uint8)WorldBoundsMode.Unbounded)
-				return false;
-
-			// Checks its own magic and version before touching the world.
-			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, body.Slice(0, snapshotLength)))
-				return false;
-
-			worldGravity = gravityValue;
-			stepDeltaTime = deltaTime;
-			worldBounds = bounds;
-			useWorldBounds = useBounds;
-			worldBoundsMode = (WorldBoundsMode)boundsMode;
-			maxCoordinate = limit;
-			solverTunables = settings;
-			TokenSource.AdvanceTo(lastToken);
-			FinishRestore(restoredTick);
-			return true;
+			return RestoreBody(body);
 		}
+	}
+
+	// Snapshot plus settings trailer, as BuildState wrote it. Caller holds syncMonitor.
+	private bool RestoreBody(Span<uint8> body)
+	{
+		int snapshotLength = body.Length - StateTrailerSize;
+		PhysicsSnapshot.Reader reader = .(body.Slice(snapshotLength));
+		Vector2D gravityValue = default;
+		float deltaTime = default;
+		AABB bounds = default;
+		bool useBounds = default;
+		uint8 boundsMode = default;
+		float limit = default;
+		SolverSettings settings = .();
+		uint32 lastToken = default;
+		if (!reader.ReadVector(out gravityValue) || !reader.ReadFloat(out deltaTime)
+			|| !reader.ReadAABB(out bounds) || !reader.ReadBool(out useBounds)
+			|| !reader.ReadU8(out boundsMode) || !reader.ReadFloat(out limit)
+			|| !reader.ReadI32(out settings.velocityIterations) || !reader.ReadI32(out settings.positionIterations)
+			|| !reader.ReadI32(out settings.subSteps) || !reader.ReadFloat(out settings.contactHertz)
+			|| !reader.ReadFloat(out settings.contactDampingRatio) || !reader.ReadFloat(out settings.maxCorrection)
+			|| !reader.ReadFloat(out settings.restitutionThreshold) || !reader.ReadFloat(out settings.jointRecovery)
+			|| !reader.ReadFloat(out settings.linearSleepThreshold) || !reader.ReadFloat(out settings.angularSleepThreshold)
+			|| !reader.ReadFloat(out settings.speculativeDistance) || !reader.ReadBool(out settings.internalEdgeRemoval)
+			|| !reader.ReadU32(out lastToken))
+			return false;
+		if (!settings.IsValid || !(deltaTime > 0.0f) || boundsMode > (uint8)WorldBoundsMode.Unbounded)
+			return false;
+
+		// Checks its own magic and version before touching the world.
+		uint64 restoredTick;
+		if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, body.Slice(0, snapshotLength)))
+			return false;
+
+		worldGravity = gravityValue;
+		stepDeltaTime = deltaTime;
+		worldBounds = bounds;
+		useWorldBounds = useBounds;
+		worldBoundsMode = (WorldBoundsMode)boundsMode;
+		maxCoordinate = limit;
+		solverTunables = settings;
+		TokenSource.AdvanceTo(lastToken);
+		FinishRestore(restoredTick);
+		return true;
 	}
 
 	private void BuildState()

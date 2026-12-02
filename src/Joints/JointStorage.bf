@@ -9,6 +9,7 @@ namespace Stampede2D.Joints;
 // per-type pool (poolIndex), exactly like ShapeStorage. The two intrusive links
 // place the joint in its bodyA and bodyB lists; BodyStorage.firstJointIndices
 // stores the heads, so a joint between two bodies is reachable from either one.
+[System.Reflect(.NonStaticFields)]
 public struct JointMeta
 {
 	public JointType type;

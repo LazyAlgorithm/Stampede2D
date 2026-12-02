@@ -8,6 +8,7 @@ namespace Stampede2D.Colliders;
 // Per-shape metadata shared by every typed pool. Shapes of one body form an
 // intrusive singly linked list (firstShapeIndices[bodyIndex] -> nextShapeIndex)
 // so a body with several collider pieces costs no per-body allocation.
+[System.Reflect(.NonStaticFields)]
 public struct ShapeMeta
 {
 	public ColliderType type;

@@ -507,6 +507,25 @@ delegate and queued, not yet applied commands are not included. Tokens are never
 spawned after a restore get new ones (ids repeat). The checksum catches truncation and corruption,
 not a deliberately crafted payload: do not load state from untrusted peers.
 
+For rollback keep a `SnapshotRing` and record input in a `CommandLog`:
+
+```beef
+ring.Save(world);                       // every tick, before Step()
+log.Queue(world, command);              // instead of world.QueueCommand
+// late input for tick N:
+if (ring.Restore(world, n))
+{
+	log.Replay(world, n);               // then Step() back up to the present
+}
+log.DiscardBefore(ring.OldestTick);
+```
+
+The ring holds the newest state in full and, for older ticks, only what changed, so sleeping bodies
+cost no memory (`Save` itself still visits the whole world). `Replay` re-applies commands only; bodies
+or shapes created or destroyed directly must be redone by the host. To chase a desync, compare
+`ComputeSubsystemHashes()` (bodies, shapes, joints, pairs, queue) between peers, then pass two
+`SaveState` outputs to `PhysicsWorld.DiffState` for the first differing body, shape or joint field.
+
 Every mutation that needs to be replayed should go through the command queue with an explicit
 target tick and sequence id:
 

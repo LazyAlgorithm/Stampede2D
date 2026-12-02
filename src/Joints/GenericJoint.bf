@@ -15,6 +15,7 @@ public enum JointDofMode : uint8
 
 // One configurable degree of freedom. Linear axes use Newtons and metres per
 // second; the angular axis uses Newton-metres and radians per second.
+[System.Reflect(.NonStaticFields)]
 public struct GenericAxis
 {
 	public JointDofMode mode;
@@ -75,6 +76,7 @@ public struct GenericAxis
 // hinge, and one with only linear Y and the angular axis locked behaves like a
 // slider. The accumulators are stored here for warm starting, snapshots and the
 // state hash.
+[System.Reflect(.NonStaticFields)]
 public struct GenericJoint
 {
 	public Vector2D localAnchorA;

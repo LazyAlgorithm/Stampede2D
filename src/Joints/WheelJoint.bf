@@ -7,6 +7,7 @@ namespace Stampede2D.Joints;
 // displacement of the anchor points projected onto that axis (rest = 0), exactly
 // like Box2D's b2WheelJoint. The accumulators live here for warm starting,
 // snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct WheelJoint
 {
 	public Vector2D localAnchorA;      // Chassis-local anchor

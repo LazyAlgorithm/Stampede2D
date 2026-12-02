@@ -81,6 +81,7 @@ public struct PairEvent
 
 // A touching collider pair carried between ticks, side A on the lower body slot.
 // Ordered by identity; tokens follow from it and are not hashed.
+[System.Reflect(.NonStaticFields)]
 public struct PairState
 {
 	public uint32 slotA;

@@ -6,6 +6,7 @@ namespace Stampede2D.Joints;
 // non-negative impulse blocks the relative angle from falling below the latched
 // tooth. `toothAngle` is solver state: it is advanced forward as the ratchet
 // climbs and serialized so snapshots and the state hash agree bit for bit.
+[System.Reflect(.NonStaticFields)]
 public struct RatchetJoint
 {
 	public float referenceAngle;       // Captured relative angle at creation

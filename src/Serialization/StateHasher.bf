@@ -483,6 +483,22 @@ public static class StateHasher
 		return hash;
 	}
 
+	public static uint64 ComputeJoints(JointStorage joints)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashJoints(ref hash, joints);
+		return hash;
+	}
+
+	// Touching pairs and the warm-start impulses carried with them.
+	public static uint64 ComputePairs(List<WarmStartImpulse> warmStart, List<PairState> pairs)
+	{
+		uint64 hash = PhysicsMath.FnvOffsetBasis;
+		HashWarmStart(ref hash, warmStart);
+		HashPairs(ref hash, pairs);
+		return hash;
+	}
+
 	public static uint64 ComputeShapes(ShapeStorage shapes)
 	{
 		uint64 hash = PhysicsMath.FnvOffsetBasis;

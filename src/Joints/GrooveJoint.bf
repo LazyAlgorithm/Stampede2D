@@ -6,6 +6,7 @@ namespace Stampede2D.Joints;
 // active-set axial row stops the anchor at either endpoint. The anchor may slide
 // freely between the endpoints but can never leave the segment. The accumulators
 // live here for warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct GrooveJoint
 {
 	public Vector2D localAnchorA;      // Groove start (body A local)

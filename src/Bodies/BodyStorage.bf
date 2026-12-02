@@ -22,6 +22,7 @@ public enum BodyFlags : uint8
 
 // Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
 // centersOfMass authoritative, bit 1 keeps inertias authoritative.
+[System.Reflect(.NonStaticFields)]
 public struct BodyExtras
 {
 	public float additionalMass;

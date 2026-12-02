@@ -7,6 +7,7 @@ namespace Stampede2D.Joints;
 // so it resists sliding and spin without fixing the relative pose. The
 // accumulated impulses live here for warm starting, snapshots and the state
 // hash.
+[System.Reflect(.NonStaticFields)]
 public struct FrictionJoint
 {
 	public Vector2D localAnchorA;

@@ -5,6 +5,7 @@ namespace Stampede2D.Joints;
 // angle, and the optional motor row drives the relative angular velocity. The
 // accumulators are stored here (not in the solver) so snapshots, the state hash
 // and warm starting all carry them naturally.
+[System.Reflect(.NonStaticFields)]
 public struct RevoluteJoint
 {
 	public Vector2D localAnchorA;

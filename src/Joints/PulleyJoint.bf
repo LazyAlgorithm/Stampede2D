@@ -8,6 +8,7 @@ namespace Stampede2D.Joints;
 // groundAnchorA/B are world points (they never move); localAnchorA/B are body
 // local. lengthA/lengthB are the current rope lengths, refreshed every assembly
 // so queries, snapshots and the state hash see the solved state.
+[System.Reflect(.NonStaticFields)]
 public struct PulleyJoint
 {
 	public Vector2D groundAnchorA;

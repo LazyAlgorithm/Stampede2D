@@ -10,6 +10,7 @@ namespace Stampede2D.Joints;
 // handles so a snapshot can serialize them directly. Destroying a referenced
 // joint destroys this gear (see JointStorage.Destroy), so the handles never
 // outlive the joint they name.
+[System.Reflect(.NonStaticFields)]
 public struct GearJoint
 {
 	public JointId jointA;             // Referenced Revolute or Prismatic joint

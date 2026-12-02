@@ -8,6 +8,7 @@ namespace Stampede2D.Joints;
 // Box2D soft row form (gamma/bias), which lets the weld deflect under load and
 // recover. The accumulated impulses live here for warm starting, snapshots and
 // the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct WeldJoint
 {
 	public Vector2D localAnchorA;

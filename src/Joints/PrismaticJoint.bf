@@ -6,6 +6,7 @@ namespace Stampede2D.Joints;
 // along the axis. localAxisA is stored normalized in body A's local space so a
 // rotating body A drags its slider axis with it. The accumulators live here for
 // warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct PrismaticJoint
 {
 	public Vector2D localAnchorA;

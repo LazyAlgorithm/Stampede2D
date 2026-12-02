@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using Stampede2D.Colliders;
+using Stampede2D.Globals;
 using Stampede2D.Joints;
 
 namespace Stampede2D.Bodies;
@@ -857,6 +858,48 @@ public class CommandQueue
 			if (pending[i].type == .DestroyJoint && pending[i].boolValue)
 				pending.RemoveAt(i);
 		}
+	}
+
+	// Drops everything except solver-generated joint breaks, which restore re-derives.
+	public void RemoveHostCommands()
+	{
+		for (int i = pending.Count - 1; i >= 0; i--)
+		{
+			if (pending[i].type != .DestroyJoint || !pending[i].boolValue)
+				pending.RemoveAt(i);
+		}
+	}
+
+	// Independent of arrival order. Break destroys skip sequenceId: its counter is
+	// not rewound by restore.
+	// shortcut: typed joint definitions and controls are not hashed, only the common
+	// fields; add them if peers can disagree on a joint-creation payload.
+	public uint64 ComputeHash()
+	{
+		uint64 sum = (uint64)pending.Count;
+		for (let command in pending)
+		{
+			uint64 hash = PhysicsMath.FnvOffsetBasis;
+			hash = PhysicsMath.Fnv1aHash(hash, (uint8)command.type);
+			hash = PhysicsMath.Fnv1aHash(hash, command.targetTick);
+			if (command.type != .DestroyJoint || !command.boolValue)
+				hash = PhysicsMath.Fnv1aHash(hash, command.sequenceId);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.body.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.body.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.shape.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.shape.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.joint.index);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)command.joint.generation);
+			hash = PhysicsMath.Fnv1aHash(hash, command.vector.x);
+			hash = PhysicsMath.Fnv1aHash(hash, command.vector.y);
+			hash = PhysicsMath.Fnv1aHash(hash, command.point.x);
+			hash = PhysicsMath.Fnv1aHash(hash, command.point.y);
+			hash = PhysicsMath.Fnv1aHash(hash, command.scalar);
+			hash = PhysicsMath.Fnv1aHash(hash, command.scalar2);
+			hash = PhysicsMath.Fnv1aHash(hash, command.boolValue ? (uint8)1 : (uint8)0);
+			sum &+= hash;
+		}
+		return sum;
 	}
 
 	public void Clear()

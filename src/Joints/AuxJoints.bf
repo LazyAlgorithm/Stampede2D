@@ -9,6 +9,7 @@ namespace Stampede2D.Joints;
 // the accumulated spring/limit/motor impulses live here so warm starting,
 // snapshots and the state hash carry them naturally. None of these joints has a
 // linear anchor row.
+[System.Reflect(.NonStaticFields)]
 public struct AuxJoint
 {
 	public float referenceAngle;       // Relative angle captured at creation
@@ -113,6 +114,7 @@ public struct AuxJointDef
 // pose at the requested rate without ever exceeding its force budget. This
 // joint always connects two bodies; it has no anchors. The accumulated impulses
 // live here for warm starting, snapshots and the state hash.
+[System.Reflect(.NonStaticFields)]
 public struct MotorJoint
 {
 	public Vector2D linearOffset;      // Target B origin in body A local space

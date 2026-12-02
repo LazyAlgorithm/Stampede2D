@@ -5,6 +5,7 @@ namespace Stampede2D.Joints;
 // holds the fixed world point instead. Impulse is the accumulated warm-start
 // impulse of the joint's single row and lives here (not in the manifold cache),
 // so snapshots and the state hash carry it naturally.
+[System.Reflect(.NonStaticFields)]
 public struct DistanceJoint
 {
 	public Vector2D localAnchorA;
