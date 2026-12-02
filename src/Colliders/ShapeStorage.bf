@@ -61,6 +61,8 @@ public class ShapeStorage
 	public List<Vector2D> chainVertices = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
+	// World-scoped never-reused collider token per meta slot (valid while active).
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<int> freeCircles = new .() ~ delete _;
 	public List<int> freeBoxes = new .() ~ delete _;
 	public List<int> freeCapsules = new .() ~ delete _;
@@ -738,6 +740,9 @@ public class ShapeStorage
 
 		while (metas.Count <= metaIndex)
 			metas.Add(ShapeMeta());
+		while (tokens.Count < metas.Count)
+			tokens.Add(0);
+		tokens[metaIndex] = TokenSource.Next();
 
 		var meta = ref metas[metaIndex];
 		meta.type = type;

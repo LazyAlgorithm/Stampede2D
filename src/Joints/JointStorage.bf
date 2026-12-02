@@ -55,6 +55,8 @@ public class JointStorage
 	public List<GenericJoint> genericJoints = new .() ~ delete _;
 
 	public List<int> freeMetas = new .() ~ delete _;
+	// World-scoped never-reused joint token per slot, assigned at ReserveSlot.
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<int> freeDistanceJoints = new .() ~ delete _;
 	public List<int> freeRevoluteJoints = new .() ~ delete _;
 	public List<int> freePrismaticJoints = new .() ~ delete _;
@@ -126,6 +128,9 @@ public class JointStorage
 			JointMeta fresh = default;
 			metas.Add(fresh);
 		}
+		while (tokens.Count < metas.Count)
+			tokens.Add(0);
+		tokens[index] = TokenSource.Next();
 
 		JointMeta meta = default;
 		meta.bodyA = BodyId.Invalid;

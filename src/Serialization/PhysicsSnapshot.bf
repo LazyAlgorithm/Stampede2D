@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 18;
+	public const uint32 FormatVersion = 19;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
 	{
@@ -471,6 +471,14 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(warmStart[i].normalImpulse);
 			writer.WriteFloat(warmStart[i].tangentImpulse);
 		}
+
+		// Identity tokens ride along so handles keep their tokens across restore.
+		for (uint32 token in storage.tokens)
+			writer.WriteU32(token);
+		for (uint32 token in shapes.tokens)
+			writer.WriteU32(token);
+		for (uint32 token in joints.tokens)
+			writer.WriteU32(token);
 	}
 
 	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
@@ -1821,6 +1829,19 @@ public static class PhysicsSnapshot
 				return false;
 			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
 		}
+
+		storage.tokens.Resize(slotCount);
+		shapes.tokens.Resize(shapes.metas.Count);
+		joints.tokens.Resize(joints.metas.Count);
+		for (int i = 0; i < storage.tokens.Count; i++)
+			if (!reader.ReadU32(out storage.tokens[i]))
+				return false;
+		for (int i = 0; i < shapes.tokens.Count; i++)
+			if (!reader.ReadU32(out shapes.tokens[i]))
+				return false;
+		for (int i = 0; i < joints.tokens.Count; i++)
+			if (!reader.ReadU32(out joints.tokens[i]))
+				return false;
 
 		if (reader.failed || reader.position != buffer.Count)
 			return false;

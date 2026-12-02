@@ -363,6 +363,149 @@ public class PhysicsWorld
 			DestroyBody(body.id);
 	}
 
+	// Provider-facing identity. Tokens are nonzero, never reused, unique across
+	// worlds in this process, and persist through slot reuse and snapshot restore.
+	// shortcut: token -> id lookup is a linear slot scan; add a map if it gets hot.
+	public uint32 GetBodyToken(BodyId id)
+	{
+		using (syncMonitor.Enter())
+			return storage.IsValid(id) ? storage.tokens[(int)id.index] : 0;
+	}
+
+	public bool TryGetBodyId(uint32 token, out BodyId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < storage.tokens.Count; i++)
+			{
+				if (storage.active[i] && storage.tokens[i] == token)
+				{
+					id = .((uint32)i, storage.generations[i]);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public uint32 GetColliderToken(ShapeId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			int index = (int)id.index;
+			if (!id.IsValid || index >= shapes.metas.Count || !shapes.metas[index].active || shapes.metas[index].generation != id.generation)
+				return 0;
+			return shapes.tokens[index];
+		}
+	}
+
+	public bool TryGetColliderId(uint32 token, out ShapeId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < shapes.tokens.Count; i++)
+			{
+				if (shapes.metas[i].active && shapes.tokens[i] == token)
+				{
+					id = .((uint32)i, shapes.metas[i].generation);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public uint32 GetJointToken(JointId id)
+	{
+		using (syncMonitor.Enter())
+			return joints.IsValid(id) ? joints.tokens[(int)id.index] : 0;
+	}
+
+	public bool TryGetJointId(uint32 token, out JointId id)
+	{
+		id = .Invalid;
+		if (token == 0)
+			return false;
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < joints.tokens.Count; i++)
+			{
+				if (joints.metas[i].active && joints.tokens[i] == token)
+				{
+					id = .((uint32)i, joints.metas[i].generation);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// Queues the destroy (applied next step) and reports whether the handle was live.
+	public bool TryDestroyBody(BodyId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.DestroyBody(id));
+			return true;
+		}
+	}
+
+	public bool TryDestroyJoint(JointId id)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!joints.IsValid(id))
+				return false;
+			QueueLocal(PhysicsCommand.DestroyJoint(id));
+			return true;
+		}
+	}
+
+	public bool TryGetBodyStatus(BodyId id, out BodyStatus2D status)
+	{
+		status = 0;
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			int i = (int)id.index;
+			BodyFlags f = storage.flags[i];
+			if (f.HasFlag(.IsSleeping))
+				status |= .Sleeping;
+			if (f.HasFlag(.Continuous))
+				status |= .Continuous;
+			if (f.HasFlag(.OutOfWorld))
+				status |= .OutOfWorld;
+			switch (storage.motions[i])
+			{
+			case .Dynamic: status |= .Dynamic;
+			case .Kinematic: status |= .Kinematic;
+			default: status |= .Static;
+			}
+			return true;
+		}
+	}
+
+	public bool SetBodyContinuous(BodyId id, bool continuous)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (!storage.IsValid(id))
+				return false;
+			int i = (int)id.index;
+			storage.flags[i] = continuous ? (storage.flags[i] | .Continuous) : (BodyFlags)((uint8)storage.flags[i] & ~(uint8)BodyFlags.Continuous);
+			return true;
+		}
+	}
+
 	public bool IsBodyValid(BodyId id)
 	{
 		using (syncMonitor.Enter())

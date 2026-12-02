@@ -1,5 +1,15 @@
 namespace Stampede2D.Bodies;
 
+public enum BodyStatus2D : uint32
+{
+	Sleeping = 1,
+	Continuous = 2,
+	Dynamic = 4,
+	Kinematic = 8,
+	Static = 16,
+	OutOfWorld = 32
+}
+
 // Lightweight handle into the SoA body storage. The generation invalidates
 // handles to slots that have since been destroyed and reused.
 public struct BodyId

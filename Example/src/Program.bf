@@ -100,6 +100,9 @@ class Program
 			if (args[argIndex] == "--test-sleep-policy")
 				return SleepPolicyTests.Run();
 
+			if (args[argIndex] == "--test-body-status")
+				return BodyStatusTests.Run();
+
 			if (args[argIndex] == "--test-mass-properties")
 				return MassPropertiesTests.Run();
 
@@ -401,6 +404,10 @@ class Program
 
 		Console.WriteLine("=== test-all: sleep-policy ===");
 		if (SleepPolicyTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: body-status ===");
+		if (BodyStatusTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: material-controls ===");

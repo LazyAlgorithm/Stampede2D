@@ -15,7 +15,9 @@ public enum BodyFlags : uint8
 	OutOfWorld = 8,
 	// Per-axis position locks: that velocity component is zeroed every tick.
 	LockX = 16,
-	LockY = 32
+	LockY = 32,
+	// Flagged for continuous collision (status bit only until CCD lands).
+	Continuous = 64
 }
 
 // Per-body mass overrides and speed caps (0 = off). massOverrides bit 0 keeps
@@ -101,6 +103,8 @@ public class BodyStorage
 	public List<float> targetRotations = new .() ~ delete _;
 	public List<ColliderType> colliderTypes = new .() ~ delete _;
 	public List<uint32> generations = new .() ~ delete _;
+	// World-scoped never-reused token per slot (valid while active).
+	public List<uint32> tokens = new .() ~ delete _;
 	public List<bool> active = new .() ~ delete _;
 
 	// Head of the per-body intrusive joint list maintained by JointStorage
@@ -1466,6 +1470,7 @@ public class BodyStorage
 		targetRotations.Resize(count);
 		colliderTypes.Resize(count);
 		generations.Resize(count);
+		tokens.Resize(count);
 		active.Resize(count);
 		firstJointIndices.Resize(count);
 		frontBuffer.Resize(count);
@@ -1485,6 +1490,7 @@ public class BodyStorage
 		generations[index]++;
 		if (generations[index] == 0)
 			generations[index] = 1;
+		tokens[index] = TokenSource.Next();
 		return index;
 	}
 
@@ -1519,6 +1525,7 @@ public class BodyStorage
 			targetRotations.Add(0.0f);
 			colliderTypes.Add(.None);
 			generations.Add(0);
+			tokens.Add(0);
 			active.Add(false);
 			firstJointIndices.Add(-1);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
