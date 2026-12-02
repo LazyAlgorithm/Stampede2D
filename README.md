@@ -410,6 +410,21 @@ The filter is determinism-sensitive: it must be pure, using only its argument an
 peer and replay holds identically for that tick. It is not snapshotted. Sleeping pairs are not
 examined, so wake bodies when the data it reads changes.
 
+### Character controller
+
+`CharacterController2D` is a kinematic move-and-slide capsule built on the public queries: slope limit, steps, ground snap, one-way platforms, riding kinematic platforms and pushing dynamic bodies. It is a plain struct holding all its state, so copy it next to the world snapshot for rollback.
+
+```beef
+CharacterController2D character = .();
+character.position = .(0.0f, 1.0f);
+// Each tick, after world.Step:
+velocity.y = (character.grounded && velocity.y <= 0.0f) ? 0.0f : velocity.y;
+velocity.y -= 9.81f * dt;
+character.Move(world, velocity, dt);
+```
+
+Limits: +y is up; `stepHeight` must stay below `radius`; a capsule wedged between two steep faces is not reported grounded; one-sided segments and chains still push out a capsule that touches them from behind.
+
 ### Solver tunables
 
 ```beef

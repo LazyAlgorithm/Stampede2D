@@ -72,6 +72,24 @@ extension PhysicsWorld
 		}
 	}
 
+	// World-space solid direction and cosine of the accepted arc. False when the
+	// shape is stale or not one-way.
+	public bool TryGetShapeOneWay(ShapeId shapeId, out Vector2D direction, out float arcCos)
+	{
+		direction = .Zero;
+		arcCos = 0.0f;
+		using (syncMonitor.Enter())
+		{
+			int metaIndex;
+			if (!shapes.TryGetMeta(shapeId, out metaIndex) || shapes.metas[metaIndex].oneWayDirection == .Zero)
+				return false;
+			var meta = ref shapes.metas[metaIndex];
+			direction = meta.oneWayDirection.Rotate(meta.localRotation + storage.rotations[meta.bodyIndex]);
+			arcCos = meta.oneWayCos;
+			return true;
+		}
+	}
+
 	// Conveyor surface: positive speed runs clockwise around the collider (a top
 	// face carries toward +x). It acts only through friction.
 	public bool SetShapeSurfaceVelocity(ShapeId shapeId, float speed)
