@@ -1838,6 +1838,7 @@ public class PhysicsWorld
 			total += jointSolver.GetBufferCapacity();
 			total += jointEvents.GetBufferCapacity();
 			total += coloringItems.Capacity;
+			total += staticNeighbors.Capacity;
 			total += sliceStarts.Capacity;
 			total += colorBlockStarts.Capacity;
 			for (int i = 0; i < workerManifolds.Count; i++)
@@ -2436,6 +2437,12 @@ public class PhysicsWorld
 		public float maxCoordinate;
 		public Vector2D gravity;
 		public float deltaTime;
+		public int subStep;
+		public int subSteps;
+		public int velocityIterations;
+		public float restitutionThreshold;
+		public float linearSleepThreshold;
+		public float angularSleepThreshold;
 	}
 
 	private struct NarrowphaseContext
@@ -2444,6 +2451,8 @@ public class PhysicsWorld
 		public List<uint64> pairs;
 		public List<List<ContactManifold>> slices;
 		public List<int> sliceStarts;
+		public PhysicsWorld world;
+		public float speculativeDistance;
 	}
 
 	// Advances the simulation by one fixed step:
@@ -2482,7 +2491,18 @@ public class PhysicsWorld
 			context.useWorldBounds = useWorldBounds && worldBoundsMode == .Clamp;
 			context.maxCoordinate = maxCoordinate;
 			context.gravity = worldGravity;
-			context.deltaTime = deltaTime;
+			SolverSettings settings = solverTunables;
+			int subSteps = settings.subSteps;
+			float h = deltaTime / subSteps;
+			context.deltaTime = h;
+			context.subSteps = subSteps;
+			context.velocityIterations = settings.velocityIterations;
+			context.restitutionThreshold = settings.restitutionThreshold;
+			context.linearSleepThreshold = settings.linearSleepThreshold;
+			context.angularSleepThreshold = settings.angularSleepThreshold;
+			jointSolver.jointRecovery = settings.jointRecovery;
+			jointSolver.maxCorrection = settings.maxCorrection;
+			solver.Configure(settings, h);
 
 			// 1. Velocity integration on 1:1 body slots. Positions move after the
 			// solver, so contacts are detected on start-of-tick transforms.
@@ -2496,11 +2516,13 @@ public class PhysicsWorld
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
-			int sliceCount = RunNarrowphase();
+			int sliceCount = RunNarrowphase(settings.speculativeDistance);
 
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
 			// partners before the solver runs.
+			if (settings.internalEdgeRemoval)
+				CollectStaticNeighbors();
 			MergeSolidManifolds(sliceCount, deltaTime);
 			UpdatePairStates(sliceCount);
 			WakeJointPartners();
@@ -2508,7 +2530,7 @@ public class PhysicsWorld
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
 			// by pair key, then all active joints by type/index) and run greedy
 			// coloring over both.
-			jointSolver.Assemble(storage, joints, deltaTime);
+			jointSolver.Assemble(storage, joints, h);
 			BuildColoringItems();
 			constraintGraph.AssignColors(storage, coloringItems);
 
@@ -2529,37 +2551,45 @@ public class PhysicsWorld
 					if (item.kind == .Contact)
 						solver.AddManifold(storage, stepManifolds[item.payload], item.payload, manifoldCache);
 					else
-						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload));
+						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload), item.payload, subSteps > 1);
 				}
 				colorBlockStarts.Add(solver.BlockCount);
 			}
 
-			// 7. Serial warm start, then the per-color parallel velocity iterations.
-			// A color batch never contains two manifolds that share a mutable body,
-			// so every dispatch writes disjoint body state.
-			solver.WarmStart(storage);
-			for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+			// 7-9, once per substep: warm start, velocity iterations, position
+			// integration, position corrections. A color batch never contains two
+			// manifolds that share a mutable body, so every dispatch writes disjoint
+			// body state.
+			for (int subStep = 0; subStep < subSteps; subStep++)
 			{
-				for (int color = 0; color < colorCount; color++)
+				context.subStep = subStep;
+				if (subStep > 0)
 				{
-					int start = colorBlockStarts[color];
-					int rangeCount = colorBlockStarts[color + 1] - start;
-					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolveVelocityBlockBody, &context);
+					// Joint impulses carry over through the joint pools. Only the
+					// last substep's break events survive.
+					jointEvents.Clear();
+					jointSolver.Publish(storage, joints, h, jointEvents);
+					jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+					jointSolver.Assemble(storage, joints, h);
+					solver.PrepareSubstep(storage);
 				}
-			}
 
-			// 8. Integrate positions (parallel), including world-bounds clamping.
-			CaptureContinuousStart(count);
-			jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+				solver.WarmStart(storage);
+				SolveColors(&context, colorCount, settings.velocityIterations, => SolveVelocityBlockBody);
 
-			// 9. Per-color parallel NGS position corrections.
-			for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
-			{
-				for (int color = 0; color < colorCount; color++)
+				// 8. Integrate positions (parallel), including world-bounds clamping.
+				if (subStep == 0)
+					CaptureContinuousStart(count);
+				jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+
+				// 9. Per-color parallel NGS position corrections.
+				SolveColors(&context, colorCount, settings.positionIterations, => SolvePositionBlockBody);
+
+				if (solver.soft)
 				{
-					int start = colorBlockStarts[color];
-					int rangeCount = colorBlockStarts[color + 1] - start;
-					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolvePositionBlockBody, &context);
+					solver.relaxing = true;
+					SolveColors(&context, colorCount, settings.positionIterations, => SolveVelocityBlockBody);
+					solver.relaxing = false;
 				}
 			}
 
@@ -2575,13 +2605,14 @@ public class PhysicsWorld
 			// Joint impulses, reaction forces and break events (deterministically
 			// queued for tickCount + 1 so this tick's hash is unaffected).
 			jointEvents.Clear();
-			jointSolver.Publish(storage, joints, deltaTime, jointEvents);
+			jointSolver.Publish(storage, joints, h, jointEvents);
 			EnqueueJointBreaks();
 
 			// Auto-sleep uses the post-solver velocity, so a body resting on a
 			// contact still counts down instead of being kept awake by gravity.
 			// The parallel pass only accumulates rest timers; the serial island
 			// pass is what actually sleeps a connected pile atomically.
+			context.deltaTime = deltaTime;
 			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
 			SleepIslands();
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
@@ -2592,8 +2623,21 @@ public class PhysicsWorld
 		}
 	}
 
+	private void SolveColors(StepContext* context, int colorCount, int iterations, function void(void*, int32) body)
+	{
+		for (int iteration = 0; iteration < iterations; iteration++)
+		{
+			for (int color = 0; color < colorCount; color++)
+			{
+				int start = colorBlockStarts[color];
+				int rangeCount = colorBlockStarts[color + 1] - start;
+				jobs.DispatchRange((int32)start, (int32)rangeCount, body, context);
+			}
+		}
+	}
+
 	// Narrowphase of the current candidate pairs into workerManifolds; returns the slice count.
-	private int RunNarrowphase()
+	private int RunNarrowphase(float speculativeDistance = 0.0f)
 	{
 		int pairCount = ActivePairs.Count;
 		int sliceCount = ComputeSliceCount(pairCount);
@@ -2604,6 +2648,8 @@ public class PhysicsWorld
 		context.pairs = ActivePairs;
 		context.slices = workerManifolds;
 		context.sliceStarts = sliceStarts;
+		context.world = this;
+		context.speculativeDistance = speculativeDistance;
 		jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &context);
 		return sliceCount;
 	}
@@ -2661,7 +2707,10 @@ public class PhysicsWorld
 			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
 			if (NeverCollide(storage, indexA, indexB))
 				continue;
+			int first = manifolds.Count;
 			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
+			if (context.speculativeDistance > 0.0f)
+				context.world.AddSpeculative(indexA, indexB, context.speculativeDistance, manifolds, first);
 		}
 	}
 
@@ -2695,6 +2744,17 @@ public class PhysicsWorld
 					continue;
 				}
 
+				if (solverTunables.internalEdgeRemoval)
+				{
+					bool kept = RemoveInternalEdge(ref manifold);
+					if (!kept)
+						manifold.pointCount = 0;
+					// Pair states read the worker lists.
+					manifolds[manifoldIndex] = manifold;
+					if (!kept)
+						continue;
+				}
+
 				if (!ModifyContact(ref manifold, deltaTime))
 					continue;
 
@@ -2705,7 +2765,8 @@ public class PhysicsWorld
 				int indexB;
 				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
 				bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
-				if (validA && validB)
+				bool speculative = manifold.IsSpeculative;
+				if (validA && validB && !speculative)
 				{
 					bool sleepingA = storage.IsSleeping(indexA);
 					bool sleepingB = storage.IsSleeping(indexB);
@@ -2713,12 +2774,13 @@ public class PhysicsWorld
 					{
 						int awakeIndex = sleepingA ? indexB : indexA;
 						int sleepingIndex = sleepingA ? indexA : indexB;
-						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime))
+						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime / solverTunables.subSteps))
 							storage.WakeBody(sleepingIndex);
 					}
 				}
 
-				eventBuffer.AddContact(manifold);
+				if (!speculative)
+					eventBuffer.AddContact(manifold);
 				stepManifolds.Add(manifold);
 			}
 		}
@@ -2747,7 +2809,7 @@ public class PhysicsWorld
 		Vector2D r = contactPoint - storage.positions[awakeIndex];
 		Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
 
-		float threshold = PhysicsSettings.LinearSleepTolerance;
+		float threshold = solverTunables.linearSleepThreshold;
 		return contactVelocity.LengthSquared > threshold * threshold;
 	}
 
@@ -2762,8 +2824,11 @@ public class PhysicsWorld
 		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
-		storage.prevPositions[index] = storage.positions[index];
-		storage.prevRotations[index] = storage.rotations[index];
+		if (context.subStep == 0)
+		{
+			storage.prevPositions[index] = storage.positions[index];
+			storage.prevRotations[index] = storage.rotations[index];
+		}
 
 		// Kinematic: no dynamics. Step motion (dynamic with a target): no gravity or
 		// forces either. A target sets the velocity that lands exactly on it.
@@ -2772,8 +2837,9 @@ public class PhysicsWorld
 		{
 			if (driven)
 			{
-				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * (1.0f / context.deltaTime);
-				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * (1.0f / context.deltaTime);
+				float inverseRemaining = 1.0f / (context.deltaTime * (context.subSteps - context.subStep));
+				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * inverseRemaining;
+				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * inverseRemaining;
 				storage.forces[index] = .Zero;
 				storage.torques[index] = 0.0f;
 			}
@@ -2803,8 +2869,12 @@ public class PhysicsWorld
 		storage.velocities[index] = velocity;
 		storage.angularVelocities[index] = angularVelocity;
 
-		storage.forces[index] = .Zero;
-		storage.torques[index] = 0.0f;
+		// Forces act on every substep of the tick.
+		if (context.subStep == context.subSteps - 1)
+		{
+			storage.forces[index] = .Zero;
+			storage.torques[index] = 0.0f;
+		}
 	}
 
 	private static void IntegratePositionBody(void* rawContext, int32 index)
@@ -2848,7 +2918,7 @@ public class PhysicsWorld
 		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{
 			// Land exactly on the target; velocity stays so contacts see the motion.
-			if (storage.hasTargets[index])
+			if (storage.hasTargets[index] && context.subStep == context.subSteps - 1)
 			{
 				storage.positions[index] = storage.targetPositions[index];
 				storage.rotations[index] = storage.targetRotations[index];
@@ -2859,7 +2929,7 @@ public class PhysicsWorld
 		// Each body clamps itself, so the world-bounds pass needs no barrier of its
 		// own and stays deterministic per slot.
 		if (context.useWorldBounds)
-			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds);
+			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds, context.velocityIterations, context.restitutionThreshold);
 	}
 
 	private static void UpdateAABBBody(void* rawContext, int32 index)
@@ -2874,7 +2944,7 @@ public class PhysicsWorld
 	private static void UpdateSleepBody(void* rawContext, int32 index)
 	{
 		StepContext* context = (StepContext*)rawContext;
-		context.storage.UpdateSleepTimer(index, context.deltaTime);
+		context.storage.UpdateSleepTimer(index, context.deltaTime, context.linearSleepThreshold, context.angularSleepThreshold);
 	}
 
 	// One island per connected component of awake dynamic bodies linked by solid
@@ -3265,6 +3335,8 @@ public class PhysicsWorld
 		for (int i = 0; i < stepManifolds.Count; i++)
 		{
 			var manifold = ref stepManifolds[i];
+			if (manifold.IsUntouched)
+				continue;
 			SetCacheEntry(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), manifold);
 
 			for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)

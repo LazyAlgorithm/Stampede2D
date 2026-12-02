@@ -4,6 +4,7 @@ using Stampede2D.Bodies;
 using Stampede2D.Colliders;
 using Stampede2D.Globals;
 using Stampede2D.Joints;
+using Stampede2D;
 
 namespace Stampede2D.Collision;
 
@@ -35,7 +36,7 @@ public struct ContactConstraint
 	public float rollingImpulse;     // Total accumulated rolling-resistance impulse this tick
 	public float rollingDrag;        // Pair angular drag that drives rolling resistance (0 disables)
 	public float rollingRadius;      // Effective lever arm of the rolling torque
-	public float restitutionBias;    // Target separation velocity from restitution
+	public float restitutionBias;    // Target separation velocity from restitution (negative: allowed approach)
 }
 
 // Which row array a block addresses. Contact blocks index ContactConstraint
@@ -57,6 +58,7 @@ public struct ConstraintBlock
 	public int start;
 	public int count;
 	public ConstraintBlockKind kind;
+	public int joint;                // Joint index of a joint block
 }
 
 // Shared row representation for joint constraints: a 2D linear Jacobian plus an
@@ -107,14 +109,25 @@ public struct ConstraintRow
 // owned by the solver and reused, so a steady-state Step() does not allocate.
 public class ImpulseSolver
 {
-	const float RestThreshold = 0.25f;
 	const float Epsilon = 0.00001f;
 
 	// NGS position recovery: each iteration removes a fraction of the remaining
 	// penetration beyond LinearSlop, capped so a deep overlap cannot shoot bodies
 	// apart in a single pass.
 	const float PositionRecovery = 0.2f;
-	const float MaxPositionCorrection = 0.2f;
+
+	// Tunables, set by Configure before each tick.
+	private float maxCorrection = 0.2f;
+	private float restitutionThreshold = 0.25f;
+	private float stepTime;
+	private bool speculative;
+	// Soft contact coefficients (Box2D soft step); soft == false means rigid.
+	public bool soft { get; private set; }
+	private float biasRate;
+	private float massScale;
+	private float impulseScale;
+	// Set during the relaxation passes that follow a soft solve.
+	public bool relaxing;
 
 	// Warm-start point matching tolerance (squared meters). Feature ids identify
 	// the same contact across ticks; this is only the fallback when they change.
@@ -135,6 +148,57 @@ public class ImpulseSolver
 	public int ConstraintCount => constraints.Count;
 	public int BlockCount => blocks.Count;
 	public int warmStartedCount = 0;
+
+	public void Configure(SolverSettings settings, float deltaTime)
+	{
+		maxCorrection = settings.maxCorrection;
+		restitutionThreshold = settings.restitutionThreshold;
+		stepTime = deltaTime;
+		speculative = settings.speculativeDistance > 0.0f;
+		relaxing = false;
+		soft = settings.contactHertz > 0.0f && deltaTime > 0.0f;
+		if (soft)
+		{
+			float omega = PhysicsMath.TwoPi * Math.Min(settings.contactHertz, 0.25f / deltaTime);
+			float a1 = 2.0f * settings.contactDampingRatio + deltaTime * omega;
+			float a2 = deltaTime * omega * a1;
+			impulseScale = 1.0f / (1.0f + a2);
+			massScale = a2 * impulseScale;
+			biasRate = omega / a1;
+		}
+	}
+
+	// Before every substep after the first: constraints keep their anchors and
+	// impulses, gaps shrink and joint rows were reassembled.
+	public void PrepareSubstep(BodyStorage storage)
+	{
+		for (int i = 0; i < constraints.Count; i++)
+		{
+			var constraint = ref constraints[i];
+			constraint.rollingImpulse = 0.0f;
+			if (constraint.separation < 0.0f && constraint.restitutionBias <= 0.0f)
+				constraint.restitutionBias = Math.Min(0.0f, CurrentSeparation(storage, constraint) - PhysicsSettings.LinearSlop * 0.5f) / stepTime;
+		}
+
+		for (int i = 0; i < blocks.Count; i++)
+		{
+			var block = ref blocks[i];
+			if (block.kind != .Joint)
+				continue;
+			block.start = jointSolver.GetRowStart(block.joint);
+			block.count = jointSolver.GetRowCount(block.joint);
+		}
+	}
+
+	// Overlap depth (negative: gap) at the current transforms.
+	private static float CurrentSeparation(BodyStorage storage, ContactConstraint constraint)
+	{
+		Vector2D anchorA = constraint.anchorA.Rotate(storage.rotations[constraint.indexA] - constraint.startRotationA);
+		Vector2D anchorB = constraint.anchorB.Rotate(storage.rotations[constraint.indexB] - constraint.startRotationB);
+		Vector2D displacement = (storage.positions[constraint.indexA] - constraint.startPositionA) - (storage.positions[constraint.indexB] - constraint.startPositionB)
+			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
+		return constraint.separation - Vector2D.Dot(displacement, constraint.normal);
+	}
 
 	public void Begin()
 	{
@@ -212,7 +276,7 @@ public class ImpulseSolver
 			constraint.startPositionB = positionB;
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
-			constraint.separation = Math.Max(0.0f, point.penetration);
+			constraint.separation = speculative ? point.penetration : Math.Max(0.0f, point.penetration);
 			constraint.friction = manifold.friction;
 			constraint.tangentSpeed = manifold.tangentSpeed;
 			constraint.rollingDrag = rollingDrag;
@@ -246,7 +310,11 @@ public class ImpulseSolver
 			// resting threshold, and keep resting contacts dead still.
 			Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
 			float approachSpeed = Vector2D.Dot(relativeVelocity, normal);
-			constraint.restitutionBias = approachSpeed < -RestThreshold ? -manifold.restitution * approachSpeed : 0.0f;
+			constraint.restitutionBias = approachSpeed < -restitutionThreshold ? -manifold.restitution * approachSpeed : 0.0f;
+			// A gap may close this step, plus half a slop so the next tick sees every
+			// corner of a flat landing as touching; unless the bounce is already due.
+			if (constraint.separation < 0.0f && !(constraint.restitutionBias > 0.0f && -approachSpeed * stepTime > -constraint.separation))
+				constraint.restitutionBias = (constraint.separation - PhysicsSettings.LinearSlop * 0.5f) / stepTime;
 
 			if (hasCached)
 			{
@@ -275,15 +343,17 @@ public class ImpulseSolver
 	// Appends one joint block covering [rowStart, rowStart + rowCount) in the
 	// JointSolver's rows. Joint rows are assembled before the color-major block
 	// build, so this only records the range in solve order.
-	public void AddJointBlock(int rowStart, int rowCount)
+	// keepEmpty: substeps may give a joint rows later in the tick.
+	public void AddJointBlock(int rowStart, int rowCount, int joint = -1, bool keepEmpty = false)
 	{
-		if (rowCount <= 0)
+		if (rowCount <= 0 && !keepEmpty)
 			return;
 
 		ConstraintBlock block = .();
 		block.start = rowStart;
 		block.count = rowCount;
 		block.kind = .Joint;
+		block.joint = joint;
 		blocks.Add(block);
 	}
 
@@ -346,7 +416,8 @@ public class ImpulseSolver
 		ConstraintBlock block = blocks[blockIndex];
 		if (block.kind == .Joint)
 		{
-			if (jointSolver != null)
+			// Relaxation is for contacts only.
+			if (jointSolver != null && !relaxing)
 				jointSolver.SolveVelocityRows(storage, block.start, block.count);
 			return;
 		}
@@ -406,12 +477,16 @@ public class ImpulseSolver
 			return;
 		}
 
+		// Soft contacts resolve overlap through their velocity bias.
+		if (soft)
+			return;
+
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
 			SolvePosition(storage, ref constraints[i]);
 	}
 
-	private static void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
+	private void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -442,7 +517,7 @@ public class ImpulseSolver
 		if (normalK <= Epsilon)
 			return;
 
-		float correction = Math.Min(PositionRecovery * penetration, MaxPositionCorrection) / normalK;
+		float correction = Math.Min(PositionRecovery * penetration, maxCorrection) / normalK;
 
 		// Static bodies carry invMass == invInertia == 0 and therefore receive no
 		// correction; skipping the store also keeps a static body shared by several
@@ -457,7 +532,7 @@ public class ImpulseSolver
 			storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
 	}
 
-	private static void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
+	private void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -468,6 +543,12 @@ public class ImpulseSolver
 		float normalVelocity = Vector2D.Dot(relativeVelocity, constraint.normal);
 		float normalDelta = constraint.normalMass * (constraint.restitutionBias - normalVelocity);
 		float oldNormalImpulse = constraint.normalImpulse;
+		if (soft && !relaxing && constraint.separation >= 0.0f && constraint.restitutionBias <= 0.0f)
+		{
+			float overlap = Math.Max(0.0f, CurrentSeparation(storage, constraint) - PhysicsSettings.LinearSlop);
+			float push = Math.Min(biasRate * overlap, maxCorrection / stepTime);
+			normalDelta = constraint.normalMass * massScale * (push - normalVelocity) - impulseScale * oldNormalImpulse;
+		}
 		float newNormalImpulse = Math.Max(oldNormalImpulse + normalDelta, 0.0f);
 		constraint.normalImpulse = newNormalImpulse;
 		ApplyImpulse(storage, constraint, constraint.normal * (newNormalImpulse - oldNormalImpulse));
@@ -565,7 +646,8 @@ public class ImpulseSolver
 		return constraints.Capacity + blocks.Capacity;
 	}
 
-	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds)
+	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds,
+		int iterations = PhysicsSettings.VelocityIterations, float restitutionThreshold = 0.25f)
 	{
 		int index;
 		if (!storage.TryGetIndex(bodyId, out index))
@@ -604,16 +686,16 @@ public class ImpulseSolver
 		float touchSlop = PhysicsSettings.LinearSlop;
 
 		if (aabb.min.x <= bounds.min.x + touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(-1.0f, 0.0f), .(1.0f, 0.0f), 0, bounds.min.x, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(-1.0f, 0.0f), .(1.0f, 0.0f), 0, bounds.min.x, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.max.x >= bounds.max.x - touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(1.0f, 0.0f), .(-1.0f, 0.0f), 0, bounds.max.x, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(1.0f, 0.0f), .(-1.0f, 0.0f), 0, bounds.max.x, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.min.y <= bounds.min.y + touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, -1.0f), .(0.0f, 1.0f), 1, bounds.min.y, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, -1.0f), .(0.0f, 1.0f), 1, bounds.min.y, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.max.y >= bounds.max.y - touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, 1.0f), .(0.0f, -1.0f), 1, bounds.max.y, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, 1.0f), .(0.0f, -1.0f), 1, bounds.max.y, supportSpan, contactSpan, contactCount, restitutionThreshold);
 
 		if (contactCount > 0)
-			SolveBoundaryContacts(storage, index, contactSpan, contactCount);
+			SolveBoundaryContacts(storage, index, contactSpan, contactCount, iterations);
 	}
 
 	// One world-bound contact: a support point projected onto the edge the body
@@ -629,7 +711,7 @@ public class ImpulseSolver
 		public float restitutionBias;
 	}
 
-	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count)
+	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count, float restitutionThreshold)
 	{
 		int written = count;
 		int supportCount = CollisionDetector.CollectSupportPoints(storage, index, outward, support);
@@ -667,13 +749,13 @@ public class ImpulseSolver
 			contact.normal = inward;
 			contact.normalMass = 1.0f / normalK;
 			contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
-			contact.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+			contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
 			contacts[written++] = contact;
 		}
 		return written;
 	}
 
-	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count)
+	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count, int iterations)
 	{
 		Vector2D position = storage.positions[index];
 		Vector2D velocity = storage.velocities[index];
@@ -682,7 +764,7 @@ public class ImpulseSolver
 		float invInertia = storage.invInertias[index];
 		float friction = storage.GetFriction(index);
 
-		for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+		for (int iteration = 0; iteration < iterations; iteration++)
 		{
 			for (int i = 0; i < count; i++)
 			{

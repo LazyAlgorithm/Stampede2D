@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (62 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (64 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -8,6 +8,7 @@ using Stampede2D.Colliders;
 using Stampede2D.Globals;
 using Stampede2D.Joints;
 using Stampede2D.Bodies;
+using Stampede2D;
 using System.Threading;
 using Stampede2D.Collision;
 using System.Diagnostics;
@@ -1105,7 +1106,8 @@ public class BodyStorage
 	// sleeping early and being re-woken by its still-awake neighbours.
 	// Evaluated after the solver so the final velocity of the tick decides, not
 	// the pre-collision integrated velocity.
-	public void UpdateSleepTimer(int index, float deltaTime)
+	public void UpdateSleepTimer(int index, float deltaTime,
+		float defaultLinear = PhysicsSettings.LinearSleepTolerance, float defaultAngular = PhysicsSettings.AngularSleepTolerance)
 	{
 		if (index < 0 || index >= generations.Count || !active[index])
 			return;
@@ -1113,8 +1115,8 @@ public class BodyStorage
 			return;
 
 		BodyExtras extra = extras[index];
-		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : PhysicsSettings.LinearSleepTolerance;
-		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : PhysicsSettings.AngularSleepTolerance;
+		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : defaultLinear;
+		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : defaultAngular;
 		bool isResting = velocities[index].LengthSquared <= linearTolerance * linearTolerance
 			&& Math.Abs(angularVelocities[index]) <= angularTolerance;
 
@@ -6641,6 +6643,24 @@ public static class CollisionDetector
 		return (1UL << 63) | (low << 42) | (high << 21) | (uint64)(segmentIndex + 1);
 	}
 
+	// Keys a manifold built outside the detector (normal from shapeB toward shapeA).
+	public static void StampPair(BodyStorage storage, BodyId bodyA, BodyId bodyB, int shapeA, int shapeB, ref ContactManifold manifold)
+	{
+		Part partA = .();
+		partA.body = storage.shapes.metas[shapeA].bodyIndex;
+		partA.shape = shapeA;
+		Part partB = .();
+		partB.body = storage.shapes.metas[shapeB].bodyIndex;
+		partB.shape = shapeB;
+		CanonicalPair pair = Canonicalize(storage, bodyA, bodyB, partA, partB);
+		manifold.bodyA = bodyA;
+		manifold.bodyB = bodyB;
+		// FinalizeManifold swaps a swapped pair back to the caller's order.
+		if (pair.swapped)
+			manifold.SwapBodies();
+		FinalizeManifold(storage, pair, ref manifold, -1);
+	}
+
 	// Builds a world-space segment for one chain edge with its adjacent chain
 	// vertices as ghost neighbours (wrapping for loop chains, absent at the open
 	// ends).
@@ -8640,6 +8660,36 @@ public struct ContactManifold
 	// Legacy single-point convenience: the deepest contact.
 	public Vector2D contactPoint => points[0].position;
 
+	// Every point is still a gap wider than the slop (only with speculative contacts on).
+	public bool IsSpeculative
+	{
+		get
+		{
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].penetration >= -PhysicsSettings.LinearSlop)
+					return false;
+			}
+			return pointCount > 0;
+		}
+	}
+
+	// Speculative and never pushed: invisible to post-solve reports and the cache.
+	public bool IsUntouched
+	{
+		get
+		{
+			if (!IsSpeculative)
+				return false;
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].normalImpulse > 0.0f)
+					return false;
+			}
+			return true;
+		}
+	}
+
 	public float MaxPenetration
 	{
 		get
@@ -8776,7 +8826,7 @@ public struct ContactConstraint
 	public float rollingImpulse;     // Total accumulated rolling-resistance impulse this tick
 	public float rollingDrag;        // Pair angular drag that drives rolling resistance (0 disables)
 	public float rollingRadius;      // Effective lever arm of the rolling torque
-	public float restitutionBias;    // Target separation velocity from restitution
+	public float restitutionBias;    // Target separation velocity from restitution (negative: allowed approach)
 }
 
 // Which row array a block addresses. Contact blocks index ContactConstraint
@@ -8798,6 +8848,7 @@ public struct ConstraintBlock
 	public int start;
 	public int count;
 	public ConstraintBlockKind kind;
+	public int joint;                // Joint index of a joint block
 }
 
 // Shared row representation for joint constraints: a 2D linear Jacobian plus an
@@ -8848,14 +8899,25 @@ public struct ConstraintRow
 // owned by the solver and reused, so a steady-state Step() does not allocate.
 public class ImpulseSolver
 {
-	const float RestThreshold = 0.25f;
 	const float Epsilon = 0.00001f;
 
 	// NGS position recovery: each iteration removes a fraction of the remaining
 	// penetration beyond LinearSlop, capped so a deep overlap cannot shoot bodies
 	// apart in a single pass.
 	const float PositionRecovery = 0.2f;
-	const float MaxPositionCorrection = 0.2f;
+
+	// Tunables, set by Configure before each tick.
+	private float maxCorrection = 0.2f;
+	private float restitutionThreshold = 0.25f;
+	private float stepTime;
+	private bool speculative;
+	// Soft contact coefficients (Box2D soft step); soft == false means rigid.
+	public bool soft { get; private set; }
+	private float biasRate;
+	private float massScale;
+	private float impulseScale;
+	// Set during the relaxation passes that follow a soft solve.
+	public bool relaxing;
 
 	// Warm-start point matching tolerance (squared meters). Feature ids identify
 	// the same contact across ticks; this is only the fallback when they change.
@@ -8876,6 +8938,57 @@ public class ImpulseSolver
 	public int ConstraintCount => constraints.Count;
 	public int BlockCount => blocks.Count;
 	public int warmStartedCount = 0;
+
+	public void Configure(SolverSettings settings, float deltaTime)
+	{
+		maxCorrection = settings.maxCorrection;
+		restitutionThreshold = settings.restitutionThreshold;
+		stepTime = deltaTime;
+		speculative = settings.speculativeDistance > 0.0f;
+		relaxing = false;
+		soft = settings.contactHertz > 0.0f && deltaTime > 0.0f;
+		if (soft)
+		{
+			float omega = PhysicsMath.TwoPi * Math.Min(settings.contactHertz, 0.25f / deltaTime);
+			float a1 = 2.0f * settings.contactDampingRatio + deltaTime * omega;
+			float a2 = deltaTime * omega * a1;
+			impulseScale = 1.0f / (1.0f + a2);
+			massScale = a2 * impulseScale;
+			biasRate = omega / a1;
+		}
+	}
+
+	// Before every substep after the first: constraints keep their anchors and
+	// impulses, gaps shrink and joint rows were reassembled.
+	public void PrepareSubstep(BodyStorage storage)
+	{
+		for (int i = 0; i < constraints.Count; i++)
+		{
+			var constraint = ref constraints[i];
+			constraint.rollingImpulse = 0.0f;
+			if (constraint.separation < 0.0f && constraint.restitutionBias <= 0.0f)
+				constraint.restitutionBias = Math.Min(0.0f, CurrentSeparation(storage, constraint) - PhysicsSettings.LinearSlop * 0.5f) / stepTime;
+		}
+
+		for (int i = 0; i < blocks.Count; i++)
+		{
+			var block = ref blocks[i];
+			if (block.kind != .Joint)
+				continue;
+			block.start = jointSolver.GetRowStart(block.joint);
+			block.count = jointSolver.GetRowCount(block.joint);
+		}
+	}
+
+	// Overlap depth (negative: gap) at the current transforms.
+	private static float CurrentSeparation(BodyStorage storage, ContactConstraint constraint)
+	{
+		Vector2D anchorA = constraint.anchorA.Rotate(storage.rotations[constraint.indexA] - constraint.startRotationA);
+		Vector2D anchorB = constraint.anchorB.Rotate(storage.rotations[constraint.indexB] - constraint.startRotationB);
+		Vector2D displacement = (storage.positions[constraint.indexA] - constraint.startPositionA) - (storage.positions[constraint.indexB] - constraint.startPositionB)
+			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
+		return constraint.separation - Vector2D.Dot(displacement, constraint.normal);
+	}
 
 	public void Begin()
 	{
@@ -8953,7 +9066,7 @@ public class ImpulseSolver
 			constraint.startPositionB = positionB;
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
-			constraint.separation = Math.Max(0.0f, point.penetration);
+			constraint.separation = speculative ? point.penetration : Math.Max(0.0f, point.penetration);
 			constraint.friction = manifold.friction;
 			constraint.tangentSpeed = manifold.tangentSpeed;
 			constraint.rollingDrag = rollingDrag;
@@ -8987,7 +9100,11 @@ public class ImpulseSolver
 			// resting threshold, and keep resting contacts dead still.
 			Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
 			float approachSpeed = Vector2D.Dot(relativeVelocity, normal);
-			constraint.restitutionBias = approachSpeed < -RestThreshold ? -manifold.restitution * approachSpeed : 0.0f;
+			constraint.restitutionBias = approachSpeed < -restitutionThreshold ? -manifold.restitution * approachSpeed : 0.0f;
+			// A gap may close this step, plus half a slop so the next tick sees every
+			// corner of a flat landing as touching; unless the bounce is already due.
+			if (constraint.separation < 0.0f && !(constraint.restitutionBias > 0.0f && -approachSpeed * stepTime > -constraint.separation))
+				constraint.restitutionBias = (constraint.separation - PhysicsSettings.LinearSlop * 0.5f) / stepTime;
 
 			if (hasCached)
 			{
@@ -9016,15 +9133,17 @@ public class ImpulseSolver
 	// Appends one joint block covering [rowStart, rowStart + rowCount) in the
 	// JointSolver's rows. Joint rows are assembled before the color-major block
 	// build, so this only records the range in solve order.
-	public void AddJointBlock(int rowStart, int rowCount)
+	// keepEmpty: substeps may give a joint rows later in the tick.
+	public void AddJointBlock(int rowStart, int rowCount, int joint = -1, bool keepEmpty = false)
 	{
-		if (rowCount <= 0)
+		if (rowCount <= 0 && !keepEmpty)
 			return;
 
 		ConstraintBlock block = .();
 		block.start = rowStart;
 		block.count = rowCount;
 		block.kind = .Joint;
+		block.joint = joint;
 		blocks.Add(block);
 	}
 
@@ -9087,7 +9206,8 @@ public class ImpulseSolver
 		ConstraintBlock block = blocks[blockIndex];
 		if (block.kind == .Joint)
 		{
-			if (jointSolver != null)
+			// Relaxation is for contacts only.
+			if (jointSolver != null && !relaxing)
 				jointSolver.SolveVelocityRows(storage, block.start, block.count);
 			return;
 		}
@@ -9147,12 +9267,16 @@ public class ImpulseSolver
 			return;
 		}
 
+		// Soft contacts resolve overlap through their velocity bias.
+		if (soft)
+			return;
+
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
 			SolvePosition(storage, ref constraints[i]);
 	}
 
-	private static void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
+	private void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -9183,7 +9307,7 @@ public class ImpulseSolver
 		if (normalK <= Epsilon)
 			return;
 
-		float correction = Math.Min(PositionRecovery * penetration, MaxPositionCorrection) / normalK;
+		float correction = Math.Min(PositionRecovery * penetration, maxCorrection) / normalK;
 
 		// Static bodies carry invMass == invInertia == 0 and therefore receive no
 		// correction; skipping the store also keeps a static body shared by several
@@ -9198,7 +9322,7 @@ public class ImpulseSolver
 			storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
 	}
 
-	private static void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
+	private void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -9209,6 +9333,12 @@ public class ImpulseSolver
 		float normalVelocity = Vector2D.Dot(relativeVelocity, constraint.normal);
 		float normalDelta = constraint.normalMass * (constraint.restitutionBias - normalVelocity);
 		float oldNormalImpulse = constraint.normalImpulse;
+		if (soft && !relaxing && constraint.separation >= 0.0f && constraint.restitutionBias <= 0.0f)
+		{
+			float overlap = Math.Max(0.0f, CurrentSeparation(storage, constraint) - PhysicsSettings.LinearSlop);
+			float push = Math.Min(biasRate * overlap, maxCorrection / stepTime);
+			normalDelta = constraint.normalMass * massScale * (push - normalVelocity) - impulseScale * oldNormalImpulse;
+		}
 		float newNormalImpulse = Math.Max(oldNormalImpulse + normalDelta, 0.0f);
 		constraint.normalImpulse = newNormalImpulse;
 		ApplyImpulse(storage, constraint, constraint.normal * (newNormalImpulse - oldNormalImpulse));
@@ -9306,7 +9436,8 @@ public class ImpulseSolver
 		return constraints.Capacity + blocks.Capacity;
 	}
 
-	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds)
+	public static void ResolveWorldBounds(BodyStorage storage, BodyId bodyId, AABB bounds,
+		int iterations = PhysicsSettings.VelocityIterations, float restitutionThreshold = 0.25f)
 	{
 		int index;
 		if (!storage.TryGetIndex(bodyId, out index))
@@ -9345,16 +9476,16 @@ public class ImpulseSolver
 		float touchSlop = PhysicsSettings.LinearSlop;
 
 		if (aabb.min.x <= bounds.min.x + touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(-1.0f, 0.0f), .(1.0f, 0.0f), 0, bounds.min.x, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(-1.0f, 0.0f), .(1.0f, 0.0f), 0, bounds.min.x, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.max.x >= bounds.max.x - touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(1.0f, 0.0f), .(-1.0f, 0.0f), 0, bounds.max.x, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(1.0f, 0.0f), .(-1.0f, 0.0f), 0, bounds.max.x, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.min.y <= bounds.min.y + touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, -1.0f), .(0.0f, 1.0f), 1, bounds.min.y, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, -1.0f), .(0.0f, 1.0f), 1, bounds.min.y, supportSpan, contactSpan, contactCount, restitutionThreshold);
 		if (aabb.max.y >= bounds.max.y - touchSlop)
-			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, 1.0f), .(0.0f, -1.0f), 1, bounds.max.y, supportSpan, contactSpan, contactCount);
+			contactCount = CollectBoundaryContacts(storage, index, .(0.0f, 1.0f), .(0.0f, -1.0f), 1, bounds.max.y, supportSpan, contactSpan, contactCount, restitutionThreshold);
 
 		if (contactCount > 0)
-			SolveBoundaryContacts(storage, index, contactSpan, contactCount);
+			SolveBoundaryContacts(storage, index, contactSpan, contactCount, iterations);
 	}
 
 	// One world-bound contact: a support point projected onto the edge the body
@@ -9370,7 +9501,7 @@ public class ImpulseSolver
 		public float restitutionBias;
 	}
 
-	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count)
+	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count, float restitutionThreshold)
 	{
 		int written = count;
 		int supportCount = CollisionDetector.CollectSupportPoints(storage, index, outward, support);
@@ -9408,13 +9539,13 @@ public class ImpulseSolver
 			contact.normal = inward;
 			contact.normalMass = 1.0f / normalK;
 			contact.tangentMass = tangentK > Epsilon ? 1.0f / tangentK : 0.0f;
-			contact.restitutionBias = approachSpeed < -RestThreshold ? -restitution * approachSpeed : 0.0f;
+			contact.restitutionBias = approachSpeed < -restitutionThreshold ? -restitution * approachSpeed : 0.0f;
 			contacts[written++] = contact;
 		}
 		return written;
 	}
 
-	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count)
+	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count, int iterations)
 	{
 		Vector2D position = storage.positions[index];
 		Vector2D velocity = storage.velocities[index];
@@ -9423,7 +9554,7 @@ public class ImpulseSolver
 		float invInertia = storage.invInertias[index];
 		float friction = storage.GetFriction(index);
 
-		for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+		for (int iteration = 0; iteration < iterations; iteration++)
 		{
 			for (int i = 0; i < count; i++)
 			{
@@ -11653,8 +11784,8 @@ public class JointSolver
 
 	// NGS joint recovery. Matches the contact position solver's fraction/cap so
 	// anchors converge at the same rate as contact penetration.
-	const float JointPositionRecovery = 0.2f;
-	const float MaxJointPositionCorrection = 0.2f;
+	public float jointRecovery = 0.2f;
+	public float maxCorrection = 0.2f;
 
 	// Row roles carried by JointRowInfo.mode for the non-distance types.
 	const uint8 RolePointX = 0;
@@ -13023,7 +13154,7 @@ public class JointSolver
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			if (k11 > Epsilon)
 			{
-				float bias = Math.Clamp(joint.correctionFactor * error.x, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+				float bias = Math.Clamp(joint.correctionFactor * error.x, -maxCorrection, maxCorrection) * inverseDt;
 
 				ConstraintRow row = ConstraintRow.New();
 				row.indexA = indexA;
@@ -13045,7 +13176,7 @@ public class JointSolver
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
 			if (k22 > Epsilon)
 			{
-				float bias = Math.Clamp(joint.correctionFactor * error.y, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+				float bias = Math.Clamp(joint.correctionFactor * error.y, -maxCorrection, maxCorrection) * inverseDt;
 
 				ConstraintRow row = ConstraintRow.New();
 				row.indexA = indexA;
@@ -13944,7 +14075,7 @@ public class JointSolver
 			if (inverseK <= Epsilon)
 				continue;
 
-			float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+			float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 			if (invMassA != 0.0f)
 				storage.positions[indexA] = positionA + axis * (correction * invMassA);
@@ -14012,7 +14143,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -14063,7 +14194,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 		for (int i = 0; i < terms.count; i++)
 		{
@@ -14113,7 +14244,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (frame.invMassA != 0.0f)
@@ -14160,7 +14291,7 @@ public class JointSolver
 		if (axialInverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float axialCorrection = limited / axialInverseK;
 
 		if (frame.invMassA != 0.0f)
@@ -14207,7 +14338,7 @@ public class JointSolver
 		if (corrected <= 0.0f)
 			return;
 
-		float limited = Math.Min(corrected * JointPositionRecovery, MaxJointPositionCorrection);
+		float limited = Math.Min(corrected * jointRecovery, maxCorrection);
 		float angularMass = storage.invInertias[indexA] + (hasBodyB ? storage.invInertias[indexB] : 0.0f);
 		if (angularMass <= Epsilon)
 			return;
@@ -14259,10 +14390,10 @@ public class JointSolver
 
 				if (Math.Abs(det) > Epsilon)
 				{
-					Vector2D desired = .(errorX * JointPositionRecovery, errorY * JointPositionRecovery);
+					Vector2D desired = .(errorX * jointRecovery, errorY * jointRecovery);
 					float desiredLength = desired.Length;
-					if (desiredLength > MaxJointPositionCorrection)
-						desired *= MaxJointPositionCorrection / desiredLength;
+					if (desiredLength > maxCorrection)
+						desired *= maxCorrection / desiredLength;
 
 					float impulseX = -(k22 * desired.x - k12 * desired.y) / det;
 					float impulseY = -(-k12 * desired.x + k11 * desired.y) / det;
@@ -14366,7 +14497,7 @@ public class JointSolver
 		if (inverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float correction = limited / inverseK;
 
 		if (frame.invMassA != 0.0f)
@@ -14418,8 +14549,8 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float positionDelta = -corrected * JointPositionRecovery;
-		positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float positionDelta = -corrected * jointRecovery;
+		positionDelta = Math.Clamp(positionDelta, -maxCorrection, maxCorrection);
 
 		if (hasBodyB)
 		{
@@ -14493,7 +14624,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (invMassA != 0.0f)
@@ -14520,15 +14651,15 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle > angularSlop)
-			positionDelta = -(angle - angularSlop) * JointPositionRecovery;
+			positionDelta = -(angle - angularSlop) * jointRecovery;
 		else if (angle < -angularSlop)
-			positionDelta = -(angle + angularSlop) * JointPositionRecovery;
+			positionDelta = -(angle + angularSlop) * jointRecovery;
 		else
 			positionDelta = 0.0f;
 
 		if (positionDelta != 0.0f)
 		{
-			positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+			positionDelta = Math.Clamp(positionDelta, -maxCorrection, maxCorrection);
 			if (hasBodyB)
 			{
 				float angularMass = invInertiaA + invInertiaB;
@@ -14583,7 +14714,7 @@ public class JointSolver
 		if (axialInverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float axialCorrection = limited / axialInverseK;
 
 		if (invMassA != 0.0f)
@@ -14653,7 +14784,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (invMassA != 0.0f)
@@ -14699,7 +14830,7 @@ public class JointSolver
 				if (inverseK > Epsilon)
 				{
 					float corrected = axialError > 0.0f ? axialError - slop : axialError + slop;
-					float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+					float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 					float correction = limited / inverseK;
 
 					if (invMassA != 0.0f)
@@ -14763,9 +14894,9 @@ public class JointSolver
 		if (length > slop)
 		{
 			float corrected = length - slop;
-			if (corrected > MaxJointPositionCorrection)
-				corrected = MaxJointPositionCorrection;
-			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+			if (corrected > maxCorrection)
+				corrected = maxCorrection;
+			Vector2D correction = error * (corrected * jointRecovery / length);
 
 			Vector2D rA = worldA - positionA;
 			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
@@ -14806,16 +14937,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle > angularSlop)
-			positionDelta = -((angle - angularSlop) * JointPositionRecovery);
+			positionDelta = -((angle - angularSlop) * jointRecovery);
 		else if (angle < -angularSlop)
-			positionDelta = -((angle + angularSlop) * JointPositionRecovery);
+			positionDelta = -((angle + angularSlop) * jointRecovery);
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{
@@ -14877,9 +15008,9 @@ public class JointSolver
 		if (length > slop)
 		{
 			float corrected = length - slop;
-			if (corrected > MaxJointPositionCorrection)
-				corrected = MaxJointPositionCorrection;
-			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+			if (corrected > maxCorrection)
+				corrected = maxCorrection;
+			Vector2D correction = error * (corrected * jointRecovery / length);
 
 			Vector2D rA = worldA - positionA;
 			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
@@ -14922,16 +15053,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle < joint.lowerAngle - angularSlop)
-			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * jointRecovery;
 		else if (angle > joint.upperAngle + angularSlop)
-			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * jointRecovery;
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{
@@ -14975,16 +15106,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle < joint.lowerAngle - angularSlop)
-			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * jointRecovery;
 		else if (angle > joint.upperAngle + angularSlop)
-			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * jointRecovery;
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{
@@ -20090,6 +20221,7 @@ public class PhysicsWorld
 			total += jointSolver.GetBufferCapacity();
 			total += jointEvents.GetBufferCapacity();
 			total += coloringItems.Capacity;
+			total += staticNeighbors.Capacity;
 			total += sliceStarts.Capacity;
 			total += colorBlockStarts.Capacity;
 			for (int i = 0; i < workerManifolds.Count; i++)
@@ -20688,6 +20820,12 @@ public class PhysicsWorld
 		public float maxCoordinate;
 		public Vector2D gravity;
 		public float deltaTime;
+		public int subStep;
+		public int subSteps;
+		public int velocityIterations;
+		public float restitutionThreshold;
+		public float linearSleepThreshold;
+		public float angularSleepThreshold;
 	}
 
 	private struct NarrowphaseContext
@@ -20696,6 +20834,8 @@ public class PhysicsWorld
 		public List<uint64> pairs;
 		public List<List<ContactManifold>> slices;
 		public List<int> sliceStarts;
+		public PhysicsWorld world;
+		public float speculativeDistance;
 	}
 
 	// Advances the simulation by one fixed step:
@@ -20734,7 +20874,18 @@ public class PhysicsWorld
 			context.useWorldBounds = useWorldBounds && worldBoundsMode == .Clamp;
 			context.maxCoordinate = maxCoordinate;
 			context.gravity = worldGravity;
-			context.deltaTime = deltaTime;
+			SolverSettings settings = solverTunables;
+			int subSteps = settings.subSteps;
+			float h = deltaTime / subSteps;
+			context.deltaTime = h;
+			context.subSteps = subSteps;
+			context.velocityIterations = settings.velocityIterations;
+			context.restitutionThreshold = settings.restitutionThreshold;
+			context.linearSleepThreshold = settings.linearSleepThreshold;
+			context.angularSleepThreshold = settings.angularSleepThreshold;
+			jointSolver.jointRecovery = settings.jointRecovery;
+			jointSolver.maxCorrection = settings.maxCorrection;
+			solver.Configure(settings, h);
 
 			// 1. Velocity integration on 1:1 body slots. Positions move after the
 			// solver, so contacts are detected on start-of-tick transforms.
@@ -20748,11 +20899,13 @@ public class PhysicsWorld
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
-			int sliceCount = RunNarrowphase();
+			int sliceCount = RunNarrowphase(settings.speculativeDistance);
 
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
 			// partners before the solver runs.
+			if (settings.internalEdgeRemoval)
+				CollectStaticNeighbors();
 			MergeSolidManifolds(sliceCount, deltaTime);
 			UpdatePairStates(sliceCount);
 			WakeJointPartners();
@@ -20760,7 +20913,7 @@ public class PhysicsWorld
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
 			// by pair key, then all active joints by type/index) and run greedy
 			// coloring over both.
-			jointSolver.Assemble(storage, joints, deltaTime);
+			jointSolver.Assemble(storage, joints, h);
 			BuildColoringItems();
 			constraintGraph.AssignColors(storage, coloringItems);
 
@@ -20781,37 +20934,45 @@ public class PhysicsWorld
 					if (item.kind == .Contact)
 						solver.AddManifold(storage, stepManifolds[item.payload], item.payload, manifoldCache);
 					else
-						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload));
+						solver.AddJointBlock(jointSolver.GetRowStart(item.payload), jointSolver.GetRowCount(item.payload), item.payload, subSteps > 1);
 				}
 				colorBlockStarts.Add(solver.BlockCount);
 			}
 
-			// 7. Serial warm start, then the per-color parallel velocity iterations.
-			// A color batch never contains two manifolds that share a mutable body,
-			// so every dispatch writes disjoint body state.
-			solver.WarmStart(storage);
-			for (int iteration = 0; iteration < PhysicsSettings.VelocityIterations; iteration++)
+			// 7-9, once per substep: warm start, velocity iterations, position
+			// integration, position corrections. A color batch never contains two
+			// manifolds that share a mutable body, so every dispatch writes disjoint
+			// body state.
+			for (int subStep = 0; subStep < subSteps; subStep++)
 			{
-				for (int color = 0; color < colorCount; color++)
+				context.subStep = subStep;
+				if (subStep > 0)
 				{
-					int start = colorBlockStarts[color];
-					int rangeCount = colorBlockStarts[color + 1] - start;
-					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolveVelocityBlockBody, &context);
+					// Joint impulses carry over through the joint pools. Only the
+					// last substep's break events survive.
+					jointEvents.Clear();
+					jointSolver.Publish(storage, joints, h, jointEvents);
+					jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+					jointSolver.Assemble(storage, joints, h);
+					solver.PrepareSubstep(storage);
 				}
-			}
 
-			// 8. Integrate positions (parallel), including world-bounds clamping.
-			CaptureContinuousStart(count);
-			jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+				solver.WarmStart(storage);
+				SolveColors(&context, colorCount, settings.velocityIterations, => SolveVelocityBlockBody);
 
-			// 9. Per-color parallel NGS position corrections.
-			for (int iteration = 0; iteration < PhysicsSettings.PositionIterations; iteration++)
-			{
-				for (int color = 0; color < colorCount; color++)
+				// 8. Integrate positions (parallel), including world-bounds clamping.
+				if (subStep == 0)
+					CaptureContinuousStart(count);
+				jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+
+				// 9. Per-color parallel NGS position corrections.
+				SolveColors(&context, colorCount, settings.positionIterations, => SolvePositionBlockBody);
+
+				if (solver.soft)
 				{
-					int start = colorBlockStarts[color];
-					int rangeCount = colorBlockStarts[color + 1] - start;
-					jobs.DispatchRange((int32)start, (int32)rangeCount, => SolvePositionBlockBody, &context);
+					solver.relaxing = true;
+					SolveColors(&context, colorCount, settings.positionIterations, => SolveVelocityBlockBody);
+					solver.relaxing = false;
 				}
 			}
 
@@ -20827,13 +20988,14 @@ public class PhysicsWorld
 			// Joint impulses, reaction forces and break events (deterministically
 			// queued for tickCount + 1 so this tick's hash is unaffected).
 			jointEvents.Clear();
-			jointSolver.Publish(storage, joints, deltaTime, jointEvents);
+			jointSolver.Publish(storage, joints, h, jointEvents);
 			EnqueueJointBreaks();
 
 			// Auto-sleep uses the post-solver velocity, so a body resting on a
 			// contact still counts down instead of being kept awake by gravity.
 			// The parallel pass only accumulates rest timers; the serial island
 			// pass is what actually sleeps a connected pile atomically.
+			context.deltaTime = deltaTime;
 			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
 			SleepIslands();
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
@@ -20844,8 +21006,21 @@ public class PhysicsWorld
 		}
 	}
 
+	private void SolveColors(StepContext* context, int colorCount, int iterations, function void(void*, int32) body)
+	{
+		for (int iteration = 0; iteration < iterations; iteration++)
+		{
+			for (int color = 0; color < colorCount; color++)
+			{
+				int start = colorBlockStarts[color];
+				int rangeCount = colorBlockStarts[color + 1] - start;
+				jobs.DispatchRange((int32)start, (int32)rangeCount, body, context);
+			}
+		}
+	}
+
 	// Narrowphase of the current candidate pairs into workerManifolds; returns the slice count.
-	private int RunNarrowphase()
+	private int RunNarrowphase(float speculativeDistance = 0.0f)
 	{
 		int pairCount = ActivePairs.Count;
 		int sliceCount = ComputeSliceCount(pairCount);
@@ -20856,6 +21031,8 @@ public class PhysicsWorld
 		context.pairs = ActivePairs;
 		context.slices = workerManifolds;
 		context.sliceStarts = sliceStarts;
+		context.world = this;
+		context.speculativeDistance = speculativeDistance;
 		jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &context);
 		return sliceCount;
 	}
@@ -20913,7 +21090,10 @@ public class PhysicsWorld
 			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
 			if (NeverCollide(storage, indexA, indexB))
 				continue;
+			int first = manifolds.Count;
 			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
+			if (context.speculativeDistance > 0.0f)
+				context.world.AddSpeculative(indexA, indexB, context.speculativeDistance, manifolds, first);
 		}
 	}
 
@@ -20947,6 +21127,17 @@ public class PhysicsWorld
 					continue;
 				}
 
+				if (solverTunables.internalEdgeRemoval)
+				{
+					bool kept = RemoveInternalEdge(ref manifold);
+					if (!kept)
+						manifold.pointCount = 0;
+					// Pair states read the worker lists.
+					manifolds[manifoldIndex] = manifold;
+					if (!kept)
+						continue;
+				}
+
 				if (!ModifyContact(ref manifold, deltaTime))
 					continue;
 
@@ -20957,7 +21148,8 @@ public class PhysicsWorld
 				int indexB;
 				bool validA = storage.TryGetIndex(manifold.bodyA, out indexA);
 				bool validB = storage.TryGetIndex(manifold.bodyB, out indexB);
-				if (validA && validB)
+				bool speculative = manifold.IsSpeculative;
+				if (validA && validB && !speculative)
 				{
 					bool sleepingA = storage.IsSleeping(indexA);
 					bool sleepingB = storage.IsSleeping(indexB);
@@ -20965,12 +21157,13 @@ public class PhysicsWorld
 					{
 						int awakeIndex = sleepingA ? indexB : indexA;
 						int sleepingIndex = sleepingA ? indexA : indexB;
-						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime))
+						if (WouldMoveNeighbor(storage, awakeIndex, manifold, deltaTime / solverTunables.subSteps))
 							storage.WakeBody(sleepingIndex);
 					}
 				}
 
-				eventBuffer.AddContact(manifold);
+				if (!speculative)
+					eventBuffer.AddContact(manifold);
 				stepManifolds.Add(manifold);
 			}
 		}
@@ -20999,7 +21192,7 @@ public class PhysicsWorld
 		Vector2D r = contactPoint - storage.positions[awakeIndex];
 		Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
 
-		float threshold = PhysicsSettings.LinearSleepTolerance;
+		float threshold = solverTunables.linearSleepThreshold;
 		return contactVelocity.LengthSquared > threshold * threshold;
 	}
 
@@ -21014,8 +21207,11 @@ public class PhysicsWorld
 		if (flags.HasFlag(.IsStatic) || flags.HasFlag(.IsSleeping) || flags.HasFlag(.OutOfWorld))
 			return;
 
-		storage.prevPositions[index] = storage.positions[index];
-		storage.prevRotations[index] = storage.rotations[index];
+		if (context.subStep == 0)
+		{
+			storage.prevPositions[index] = storage.positions[index];
+			storage.prevRotations[index] = storage.rotations[index];
+		}
 
 		// Kinematic: no dynamics. Step motion (dynamic with a target): no gravity or
 		// forces either. A target sets the velocity that lands exactly on it.
@@ -21024,8 +21220,9 @@ public class PhysicsWorld
 		{
 			if (driven)
 			{
-				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * (1.0f / context.deltaTime);
-				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * (1.0f / context.deltaTime);
+				float inverseRemaining = 1.0f / (context.deltaTime * (context.subSteps - context.subStep));
+				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * inverseRemaining;
+				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * inverseRemaining;
 				storage.forces[index] = .Zero;
 				storage.torques[index] = 0.0f;
 			}
@@ -21055,8 +21252,12 @@ public class PhysicsWorld
 		storage.velocities[index] = velocity;
 		storage.angularVelocities[index] = angularVelocity;
 
-		storage.forces[index] = .Zero;
-		storage.torques[index] = 0.0f;
+		// Forces act on every substep of the tick.
+		if (context.subStep == context.subSteps - 1)
+		{
+			storage.forces[index] = .Zero;
+			storage.torques[index] = 0.0f;
+		}
 	}
 
 	private static void IntegratePositionBody(void* rawContext, int32 index)
@@ -21100,7 +21301,7 @@ public class PhysicsWorld
 		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{
 			// Land exactly on the target; velocity stays so contacts see the motion.
-			if (storage.hasTargets[index])
+			if (storage.hasTargets[index] && context.subStep == context.subSteps - 1)
 			{
 				storage.positions[index] = storage.targetPositions[index];
 				storage.rotations[index] = storage.targetRotations[index];
@@ -21111,7 +21312,7 @@ public class PhysicsWorld
 		// Each body clamps itself, so the world-bounds pass needs no barrier of its
 		// own and stays deterministic per slot.
 		if (context.useWorldBounds)
-			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds);
+			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds, context.velocityIterations, context.restitutionThreshold);
 	}
 
 	private static void UpdateAABBBody(void* rawContext, int32 index)
@@ -21126,7 +21327,7 @@ public class PhysicsWorld
 	private static void UpdateSleepBody(void* rawContext, int32 index)
 	{
 		StepContext* context = (StepContext*)rawContext;
-		context.storage.UpdateSleepTimer(index, context.deltaTime);
+		context.storage.UpdateSleepTimer(index, context.deltaTime, context.linearSleepThreshold, context.angularSleepThreshold);
 	}
 
 	// One island per connected component of awake dynamic bodies linked by solid
@@ -21517,6 +21718,8 @@ public class PhysicsWorld
 		for (int i = 0; i < stepManifolds.Count; i++)
 		{
 			var manifold = ref stepManifolds[i];
+			if (manifold.IsUntouched)
+				continue;
 			SetCacheEntry(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), manifold);
 
 			for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
@@ -21847,8 +22050,9 @@ extension PhysicsWorld
 			ContactPoint point = manifold.points[i];
 			contact.point = point.position;
 			// The tangent flips with the normal, so the scalars survive a swap.
-			contact.normalImpulse = point.normalImpulse;
-			contact.tangentImpulse = point.tangentImpulse;
+			// Solver impulses are per substep.
+			contact.normalImpulse = point.normalImpulse * solverTunables.subSteps;
+			contact.tangentImpulse = point.tangentImpulse * solverTunables.subSteps;
 			contact.relativeVelocity = VelocityAt(first, point.position) - VelocityAt(second, point.position);
 			eventBuffer.contacts.Add(contact);
 		}
@@ -21863,7 +22067,10 @@ extension PhysicsWorld
 	private void RecordSolidContacts(float deltaTime)
 	{
 		for (int i = 0; i < stepManifolds.Count; i++)
-			RecordContacts(stepManifolds[i]);
+		{
+			if (!stepManifolds[i].IsUntouched)
+				RecordContacts(stepManifolds[i]);
+		}
 
 		if (deltaTime <= 0.0f)
 			return;
@@ -21885,7 +22092,7 @@ extension PhysicsWorld
 					break;
 				for (int i = 0; i < manifold.pointCount; i++)
 				{
-					float impulse = manifold.points[i].normalImpulse;
+					float impulse = manifold.points[i].normalImpulse * solverTunables.subSteps;
 					total += manifold.normal * impulse;
 					impulseSum += impulse;
 					if (impulse > impulseMax)
@@ -21906,6 +22113,8 @@ extension PhysicsWorld
 				threshold = metaA.forceThreshold;
 			if (metaB.reportContacts)
 				threshold = Math.Min(threshold, metaB.forceThreshold);
+			if (head.IsUntouched && impulseSum == 0.0f)
+				continue;
 			if (impulseSum / deltaTime <= threshold)
 				continue;
 
@@ -21929,6 +22138,270 @@ extension PhysicsWorld
 			event.maxForceDirection = maxDirection * sign;
 			eventBuffer.forceEvents.Add(event);
 		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Queries/ContactGeometry.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Speculative contacts and internal-edge removal (see SolverSettings). Both
+// build contacts by clipping one convex core against a face of another.
+// shortcut: Step only; RefreshContacts, probes and CCD sweeps still see raw geometry.
+extension PhysicsWorld
+{
+	// (mover slot << 32 | static slot) of this tick's candidate pairs, ascending.
+	private List<uint64> staticNeighbors = new .() ~ delete _;
+
+	private static Vector2D FaceNormal(ref ConvexProxy proxy, int face)
+	{
+		Vector2D start = proxy.points[face];
+		Vector2D normal = (proxy.points[(face + 1) % proxy.count] - start).Perp.Normalized;
+		Vector2D centre = .Zero;
+		for (int i = 0; i < proxy.count; i++)
+			centre += proxy.points[i];
+		centre *= 1.0f / proxy.count;
+		return Vector2D.Dot(normal, start - centre) < 0.0f ? -normal : normal;
+	}
+
+	// Writes the points of mover that lie within maxSeparation of the face.
+	private static void ClipToFace(ref ConvexProxy reference, int face, Vector2D normal, ref ConvexProxy mover,
+		float maxSeparation, Vector2D origin, ref ContactManifold manifold)
+	{
+		manifold.pointCount = 0;
+		Vector2D start = reference.points[face];
+		Vector2D edge = reference.points[(face + 1) % reference.count] - start;
+		float length = edge.Length;
+		if (!(length > 0.0f))
+			return;
+		Vector2D tangent = edge * (1.0f / length);
+
+		// Incident edge: the deepest point and its deeper neighbour.
+		int deepest = mover.Support(-normal);
+		Vector2D p0 = mover.points[deepest];
+		Vector2D p1 = p0;
+		if (mover.count == 2)
+			p1 = mover.points[1 - deepest];
+		else if (mover.count > 2)
+		{
+			Vector2D previous = mover.points[(deepest + mover.count - 1) % mover.count];
+			Vector2D next = mover.points[(deepest + 1) % mover.count];
+			p1 = Vector2D.Dot(previous, normal) < Vector2D.Dot(next, normal) ? previous : next;
+		}
+		p0 -= normal * mover.radius;
+		p1 -= normal * mover.radius;
+		if (Vector2D.Dot(p0, tangent) > Vector2D.Dot(p1, tangent))
+			Swap!(p0, p1);
+
+		float low = Vector2D.Dot(start, tangent);
+		float high = low + length;
+		float t0 = Vector2D.Dot(p0, tangent);
+		float t1 = Vector2D.Dot(p1, tangent);
+		if (t1 < low || t0 > high)
+			return;
+		Vector2D delta = p1 - p0;
+		Vector2D first = t0 < low ? p0 + delta * ((low - t0) / (t1 - t0)) : p0;
+		Vector2D second = t1 > high ? p0 + delta * ((high - t0) / (t1 - t0)) : p1;
+
+		int count = (second - first).LengthSquared > 0.000001f ? 2 : 1;
+		for (int i = 0; i < count; i++)
+		{
+			Vector2D point = i == 0 ? first : second;
+			float separation = Vector2D.Dot(point - start, normal) - reference.radius;
+			if (separation <= maxSeparation)
+				manifold.AddPoint(point + origin, -separation, 0x7E000000 | (uint32)(face << 4) | (uint32)i);
+		}
+	}
+
+	// Keeps the face of reference that separates it furthest from mover.
+	private static void BestFace(ref ConvexProxy reference, ref ConvexProxy mover, ref int best, ref float bestSeparation, uint64 skip = 0)
+	{
+		if (reference.count < 3)
+			return;
+		for (int face = 0; face < reference.count; face++)
+		{
+			if ((skip & (1UL << face)) != 0)
+				continue;
+			Vector2D normal = FaceNormal(ref reference, face);
+			float separation = Vector2D.Dot(mover.points[mover.Support(-normal)] - reference.points[face], normal) - mover.radius - reference.radius;
+			if (separation > bestSeparation)
+			{
+				best = face;
+				bestSeparation = separation;
+			}
+		}
+	}
+
+	// Appends contacts for the shape pairs of two bodies that are separated by at
+	// most margin. manifolds[first..] are the pair's overlapping manifolds.
+	// shortcut: segment and chain colliders get no speculative contacts.
+	private void AddSpeculative(int indexA, int indexB, float margin, List<ContactManifold> manifolds, int first)
+	{
+		int end = manifolds.Count;
+		for (int shapeA = shapes.GetFirstShapeIndex(indexA); shapeA >= 0; shapeA = shapes.GetNextShapeIndex(shapeA))
+		{
+			shapeLoop: for (int shapeB = shapes.GetFirstShapeIndex(indexB); shapeB >= 0; shapeB = shapes.GetNextShapeIndex(shapeB))
+			{
+				var metaA = ref shapes.metas[shapeA];
+				var metaB = ref shapes.metas[shapeB];
+				if (metaA.isSensor || metaB.isSensor || metaA.type == .Chain || metaB.type == .Chain
+					|| metaA.type == .Segment || metaB.type == .Segment
+					|| !metaA.filter.Normalized.ShouldCollide(metaB.filter.Normalized))
+					continue;
+				for (int i = first; i < end; i++)
+				{
+					ContactManifold existing = manifolds[i];
+					if ((existing.shapeA == shapeA && existing.shapeB == shapeB) || (existing.shapeA == shapeB && existing.shapeB == shapeA))
+						continue shapeLoop;
+				}
+
+				Vector2D origin = storage.positions[indexA];
+				ConvexProxy proxyA = default;
+				ConvexProxy proxyB = default;
+				Vector2D front;
+				BuildShapeProxy(shapeA, 0, origin, ref proxyA, out front);
+				BuildShapeProxy(shapeB, 0, origin, ref proxyB, out front);
+				ProxyDistance gap = ConvexDistance.Compute(&proxyA, .Zero, &proxyB);
+				if (!(gap.distance > 0.0f && gap.distance <= margin))
+					continue;
+
+				// Face contacts keep two points; the GJK normal is noise at tiny gaps.
+				ContactManifold manifold = .();
+				int faceA = -1;
+				int faceB = -1;
+				float separationA = -float.MaxValue;
+				float separationB = -float.MaxValue;
+				BestFace(ref proxyA, ref proxyB, ref faceA, ref separationA);
+				BestFace(ref proxyB, ref proxyA, ref faceB, ref separationB);
+				if (faceB >= 0 && separationB >= separationA)
+				{
+					manifold.normal = FaceNormal(ref proxyB, faceB);
+					ClipToFace(ref proxyB, faceB, manifold.normal, ref proxyA, margin, origin, ref manifold);
+				}
+				else if (faceA >= 0)
+				{
+					Vector2D outward = FaceNormal(ref proxyA, faceA);
+					manifold.normal = -outward;
+					ClipToFace(ref proxyA, faceA, outward, ref proxyB, margin, origin, ref manifold);
+				}
+				if (manifold.pointCount == 0)
+				{
+					manifold.normal = gap.normal;
+					manifold.AddPoint((gap.pointA + gap.pointB) * 0.5f + origin, -gap.distance, 0x7F000000);
+				}
+				CollisionDetector.StampPair(storage, storage.GetId(indexA), storage.GetId(indexB), shapeA, shapeB, ref manifold);
+				manifolds.Add(manifold);
+			}
+		}
+	}
+
+	private void CollectStaticNeighbors()
+	{
+		staticNeighbors.Clear();
+		for (uint64 pairKey in ActivePairs)
+		{
+			int low = BroadphaseSAP.PairLowIndex(pairKey);
+			int high = BroadphaseSAP.PairHighIndex(pairKey);
+			bool lowStatic = storage.flags[low].HasFlag(.IsStatic);
+			if (lowStatic == storage.flags[high].HasFlag(.IsStatic))
+				continue;
+			staticNeighbors.Add(((uint64)(lowStatic ? high : low) << 32) | (uint64)(lowStatic ? low : high));
+		}
+		BroadphaseTree.HeapSort<uint64>(staticNeighbors);
+	}
+
+	// Is point inside another solid static box / polygon near the mover?
+	// shortcut: a face counts as covered when its midpoint is, so half-offset tiles keep their seams.
+	private bool IsCovered(int mover, int tileShape, Vector2D point)
+	{
+		uint64 key = (uint64)mover << 32;
+		int low = 0;
+		int high = staticNeighbors.Count;
+		while (low < high)
+		{
+			int middle = (low + high) / 2;
+			if (staticNeighbors[middle] < key)
+				low = middle + 1;
+			else
+				high = middle;
+		}
+
+		ConvexProxy proxy = default;
+		for (int i = low; i < staticNeighbors.Count && (staticNeighbors[i] >> 32) == (uint64)mover; i++)
+		{
+			int body = (int)(staticNeighbors[i] & 0xFFFFFFFF);
+			for (int shape = shapes.GetFirstShapeIndex(body); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
+			{
+				var meta = ref shapes.metas[shape];
+				if (shape == tileShape || meta.isSensor || (meta.type != .Box && meta.type != .Polygon))
+					continue;
+				Vector2D front;
+				BuildShapeProxy(shape, 0, point, ref proxy, out front);
+				bool inside = true;
+				for (int face = 0; face < proxy.count && inside; face++)
+					inside = Vector2D.Dot(FaceNormal(ref proxy, face), -proxy.points[face]) <= proxy.radius;
+				if (inside)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	// A contact against a static tile whose normal leans into a covered face is
+	// rebuilt against the best exposed face. False when nothing is left of it.
+	private bool RemoveInternalEdge(ref ContactManifold manifold)
+	{
+		int indexA;
+		int indexB;
+		if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+			return true;
+		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+			return true;
+		bool tileIsB = storage.flags[indexB].HasFlag(.IsStatic);
+		if (!tileIsB && !storage.flags[indexA].HasFlag(.IsStatic))
+			return true;
+		int tile = tileIsB ? manifold.shapeB : manifold.shapeA;
+		int other = tileIsB ? manifold.shapeA : manifold.shapeB;
+		int mover = tileIsB ? indexA : indexB;
+		ShapeMeta tileMeta = shapes.metas[tile];
+		ShapeMeta otherMeta = shapes.metas[other];
+		if ((tileMeta.type != .Box && tileMeta.type != .Polygon) || otherMeta.type == .Chain)
+			return true;
+
+		Vector2D normal = tileIsB ? manifold.normal : -manifold.normal;
+		Vector2D origin = storage.positions[mover];
+		ConvexProxy face = default;
+		Vector2D front;
+		BuildShapeProxy(tile, 0, origin, ref face, out front);
+
+		uint64 covered = 0;
+		bool leansIn = false;
+		for (int i = 0; i < face.count; i++)
+		{
+			Vector2D outward = FaceNormal(ref face, i);
+			Vector2D middle = (face.points[i] + face.points[(i + 1) % face.count]) * 0.5f;
+			if (!IsCovered(mover, tile, origin + middle + outward * (face.radius + PhysicsSettings.LinearSlop * 2.0f)))
+				continue;
+			covered |= 1UL << i;
+			leansIn |= Vector2D.Dot(outward, normal) > 0.01f;
+		}
+		if (!leansIn)
+			return true;
+
+		ConvexProxy proxy = default;
+		BuildShapeProxy(other, 0, origin, ref proxy, out front);
+		int best = -1;
+		float bestSeparation = -float.MaxValue;
+		BestFace(ref face, ref proxy, ref best, ref bestSeparation, covered);
+		if (best < 0)
+			return false;
+
+		Vector2D exposed = FaceNormal(ref face, best);
+		ClipToFace(ref face, best, exposed, ref proxy, solverTunables.speculativeDistance, origin, ref manifold);
+		manifold.normal = tileIsB ? exposed : -exposed;
+		return manifold.pointCount > 0;
 	}
 }
 
@@ -23023,7 +23496,7 @@ extension PhysicsWorld
 			{
 				int indexA;
 				int indexB;
-				if (manifold.pointCount > 0 && storage.TryGetIndex(manifold.bodyA, out indexA) && storage.TryGetIndex(manifold.bodyB, out indexB))
+				if (manifold.pointCount > 0 && !manifold.IsSpeculative && storage.TryGetIndex(manifold.bodyA, out indexA) && storage.TryGetIndex(manifold.bodyB, out indexB))
 					observedPairs.Add(MakePair(indexA, manifold.shapeA, indexB, manifold.shapeB, manifold.isSensor));
 			}
 		}
@@ -26739,6 +27212,81 @@ public static class StateHasher
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)shapes.freeChainCounts.Count);
 		for (int i = 0; i < shapes.freeChainCounts.Count; i++)
 			hash = PhysicsMath.Fnv1aHash(hash, shapes.freeChainCounts[i]);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/SolverSettings.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Per-world solver tunables. The defaults reproduce the built-in behaviour bit
+// for bit. Like gravity, they are world configuration: not part of snapshots, so
+// lockstep peers must set the same values.
+public struct SolverSettings
+{
+	public int velocityIterations = PhysicsSettings.VelocityIterations;
+	public int positionIterations = PhysicsSettings.PositionIterations;
+	// Solver passes per Step; detection still runs once. Above 1 each pass
+	// integrates dt / subSteps with its own iterations.
+	public int subSteps = 1;
+	// 0 = rigid contacts with position correction. Above 0 contacts are soft
+	// springs (clamped to a quarter of the substep rate) followed by
+	// positionIterations relaxation passes.
+	public float contactHertz = 0.0f;
+	public float contactDampingRatio = 10.0f;
+	// Largest position correction per pass, contacts and joints.
+	public float maxCorrection = 0.2f;
+	// Approach speeds below this do not bounce.
+	public float restitutionThreshold = 0.25f;
+	// Fraction of a rigid joint's position error removed per position iteration;
+	// lower is softer.
+	public float jointRecovery = 0.2f;
+	public float linearSleepThreshold = PhysicsSettings.LinearSleepTolerance;
+	public float angularSleepThreshold = PhysicsSettings.AngularSleepTolerance;
+	// Shapes closer than this (at most BroadphaseMargin) get a contact before
+	// they touch. 0 = off.
+	public float speculativeDistance = 0.0f;
+	// Ignore the covered faces of adjacent static box / polygon colliders, so
+	// bodies do not catch on tile seams.
+	public bool internalEdgeRemoval = false;
+
+	// NaN fails every comparison, so the checks are written positively.
+	public bool IsValid => velocityIterations >= 1 && velocityIterations <= 256
+		&& positionIterations >= 0 && positionIterations <= 256
+		&& subSteps >= 1 && subSteps <= 64
+		&& contactHertz >= 0.0f && contactHertz <= float.MaxValue
+		&& contactDampingRatio >= 0.0f && contactDampingRatio <= float.MaxValue
+		&& maxCorrection > 0.0f && maxCorrection <= float.MaxValue
+		&& restitutionThreshold >= 0.0f && restitutionThreshold <= float.MaxValue
+		&& jointRecovery > 0.0f && jointRecovery <= 1.0f
+		&& linearSleepThreshold >= 0.0f && linearSleepThreshold <= float.MaxValue
+		&& angularSleepThreshold >= 0.0f && angularSleepThreshold <= float.MaxValue
+		&& speculativeDistance >= 0.0f && speculativeDistance <= PhysicsSettings.BroadphaseMargin;
+}
+
+extension PhysicsWorld
+{
+	private SolverSettings solverTunables = .();
+
+	public SolverSettings solverSettings
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return solverTunables;
+		}
+	}
+
+	// Applies from the next step. False (nothing changed) for out-of-range values.
+	public bool SetSolverSettings(SolverSettings settings)
+	{
+		if (!settings.IsValid)
+			return false;
+		using (syncMonitor.Enter())
+			solverTunables = settings;
+		return true;
 	}
 }
 

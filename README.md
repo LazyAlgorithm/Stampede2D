@@ -397,6 +397,20 @@ The filter is determinism-sensitive: it must be pure, using only its argument an
 peer and replay holds identically for that tick. It is not snapshotted. Sleeping pairs are not
 examined, so wake bodies when the data it reads changes.
 
+### Solver tunables
+
+```beef
+SolverSettings s = world.solverSettings;
+s.subSteps = 4;              // soft-step sub-stepping: stiffer joints and stacks
+s.internalEdgeRemoval = true; // no catching on seams between static box / polygon tiles
+s.speculativeDistance = 0.02f;
+world.SetSolverSettings(s);  // false (and no change) when a value is out of range
+```
+
+Defaults reproduce the previous behaviour bit for bit. Settings are world configuration, like
+gravity: they are not snapshotted or hashed, so every peer and replay must set the same values.
+Tall stacks need sub-steps; a 20-crate column does not stand with the defaults.
+
 ## Determinism, snapshots and rollback
 
 Physics is stepped with the delta you provide, so a tick is a pure function of the current state and

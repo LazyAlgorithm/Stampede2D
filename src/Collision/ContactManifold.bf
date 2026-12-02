@@ -50,6 +50,36 @@ public struct ContactManifold
 	// Legacy single-point convenience: the deepest contact.
 	public Vector2D contactPoint => points[0].position;
 
+	// Every point is still a gap wider than the slop (only with speculative contacts on).
+	public bool IsSpeculative
+	{
+		get
+		{
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].penetration >= -PhysicsSettings.LinearSlop)
+					return false;
+			}
+			return pointCount > 0;
+		}
+	}
+
+	// Speculative and never pushed: invisible to post-solve reports and the cache.
+	public bool IsUntouched
+	{
+		get
+		{
+			if (!IsSpeculative)
+				return false;
+			for (int i = 0; i < pointCount; i++)
+			{
+				if (points[i].normalImpulse > 0.0f)
+					return false;
+			}
+			return true;
+		}
+	}
+
 	public float MaxPenetration
 	{
 		get

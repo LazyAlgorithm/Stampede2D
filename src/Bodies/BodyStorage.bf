@@ -996,7 +996,8 @@ public class BodyStorage
 	// sleeping early and being re-woken by its still-awake neighbours.
 	// Evaluated after the solver so the final velocity of the tick decides, not
 	// the pre-collision integrated velocity.
-	public void UpdateSleepTimer(int index, float deltaTime)
+	public void UpdateSleepTimer(int index, float deltaTime,
+		float defaultLinear = PhysicsSettings.LinearSleepTolerance, float defaultAngular = PhysicsSettings.AngularSleepTolerance)
 	{
 		if (index < 0 || index >= generations.Count || !active[index])
 			return;
@@ -1004,8 +1005,8 @@ public class BodyStorage
 			return;
 
 		BodyExtras extra = extras[index];
-		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : PhysicsSettings.LinearSleepTolerance;
-		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : PhysicsSettings.AngularSleepTolerance;
+		float linearTolerance = extra.sleepLinearSpeed > 0.0f ? extra.sleepLinearSpeed : defaultLinear;
+		float angularTolerance = extra.sleepAngularSpeed > 0.0f ? extra.sleepAngularSpeed : defaultAngular;
 		bool isResting = velocities[index].LengthSquared <= linearTolerance * linearTolerance
 			&& Math.Abs(angularVelocities[index]) <= angularTolerance;
 

@@ -519,6 +519,24 @@ public static class CollisionDetector
 		return (1UL << 63) | (low << 42) | (high << 21) | (uint64)(segmentIndex + 1);
 	}
 
+	// Keys a manifold built outside the detector (normal from shapeB toward shapeA).
+	public static void StampPair(BodyStorage storage, BodyId bodyA, BodyId bodyB, int shapeA, int shapeB, ref ContactManifold manifold)
+	{
+		Part partA = .();
+		partA.body = storage.shapes.metas[shapeA].bodyIndex;
+		partA.shape = shapeA;
+		Part partB = .();
+		partB.body = storage.shapes.metas[shapeB].bodyIndex;
+		partB.shape = shapeB;
+		CanonicalPair pair = Canonicalize(storage, bodyA, bodyB, partA, partB);
+		manifold.bodyA = bodyA;
+		manifold.bodyB = bodyB;
+		// FinalizeManifold swaps a swapped pair back to the caller's order.
+		if (pair.swapped)
+			manifold.SwapBodies();
+		FinalizeManifold(storage, pair, ref manifold, -1);
+	}
+
 	// Builds a world-space segment for one chain edge with its adjacent chain
 	// vertices as ghost neighbours (wrapping for loop chains, absent at the open
 	// ends).

@@ -88,7 +88,7 @@ extension PhysicsWorld
 			{
 				int indexA;
 				int indexB;
-				if (manifold.pointCount > 0 && storage.TryGetIndex(manifold.bodyA, out indexA) && storage.TryGetIndex(manifold.bodyB, out indexB))
+				if (manifold.pointCount > 0 && !manifold.IsSpeculative && storage.TryGetIndex(manifold.bodyA, out indexA) && storage.TryGetIndex(manifold.bodyB, out indexB))
 					observedPairs.Add(MakePair(indexA, manifold.shapeA, indexB, manifold.shapeB, manifold.isSensor));
 			}
 		}

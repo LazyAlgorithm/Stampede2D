@@ -111,6 +111,9 @@ class Program
 			if (args[argIndex] == "--test-contact-modification")
 				return ContactModificationTests.Run();
 
+			if (args[argIndex] == "--test-solver-quality")
+				return SolverQualityTests.Run();
+
 			if (args[argIndex] == "--test-ccd")
 				return ContinuousTests.Run();
 
@@ -314,7 +317,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 35;
+		const int32 suiteCount = 36;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -463,6 +466,10 @@ class Program
 
 		Console.WriteLine("=== test-all: contact-modification ===");
 		if (ContactModificationTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: solver-quality ===");
+		if (SolverQualityTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

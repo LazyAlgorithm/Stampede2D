@@ -83,8 +83,8 @@ public class JointSolver
 
 	// NGS joint recovery. Matches the contact position solver's fraction/cap so
 	// anchors converge at the same rate as contact penetration.
-	const float JointPositionRecovery = 0.2f;
-	const float MaxJointPositionCorrection = 0.2f;
+	public float jointRecovery = 0.2f;
+	public float maxCorrection = 0.2f;
 
 	// Row roles carried by JointRowInfo.mode for the non-distance types.
 	const uint8 RolePointX = 0;
@@ -1453,7 +1453,7 @@ public class JointSolver
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			if (k11 > Epsilon)
 			{
-				float bias = Math.Clamp(joint.correctionFactor * error.x, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+				float bias = Math.Clamp(joint.correctionFactor * error.x, -maxCorrection, maxCorrection) * inverseDt;
 
 				ConstraintRow row = ConstraintRow.New();
 				row.indexA = indexA;
@@ -1475,7 +1475,7 @@ public class JointSolver
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
 			if (k22 > Epsilon)
 			{
-				float bias = Math.Clamp(joint.correctionFactor * error.y, -MaxJointPositionCorrection, MaxJointPositionCorrection) * inverseDt;
+				float bias = Math.Clamp(joint.correctionFactor * error.y, -maxCorrection, maxCorrection) * inverseDt;
 
 				ConstraintRow row = ConstraintRow.New();
 				row.indexA = indexA;
@@ -2374,7 +2374,7 @@ public class JointSolver
 			if (inverseK <= Epsilon)
 				continue;
 
-			float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+			float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 			if (invMassA != 0.0f)
 				storage.positions[indexA] = positionA + axis * (correction * invMassA);
@@ -2442,7 +2442,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -2493,7 +2493,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(JointPositionRecovery * corrected, MaxJointPositionCorrection) / inverseK;
+		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
 
 		for (int i = 0; i < terms.count; i++)
 		{
@@ -2543,7 +2543,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (frame.invMassA != 0.0f)
@@ -2590,7 +2590,7 @@ public class JointSolver
 		if (axialInverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float axialCorrection = limited / axialInverseK;
 
 		if (frame.invMassA != 0.0f)
@@ -2637,7 +2637,7 @@ public class JointSolver
 		if (corrected <= 0.0f)
 			return;
 
-		float limited = Math.Min(corrected * JointPositionRecovery, MaxJointPositionCorrection);
+		float limited = Math.Min(corrected * jointRecovery, maxCorrection);
 		float angularMass = storage.invInertias[indexA] + (hasBodyB ? storage.invInertias[indexB] : 0.0f);
 		if (angularMass <= Epsilon)
 			return;
@@ -2689,10 +2689,10 @@ public class JointSolver
 
 				if (Math.Abs(det) > Epsilon)
 				{
-					Vector2D desired = .(errorX * JointPositionRecovery, errorY * JointPositionRecovery);
+					Vector2D desired = .(errorX * jointRecovery, errorY * jointRecovery);
 					float desiredLength = desired.Length;
-					if (desiredLength > MaxJointPositionCorrection)
-						desired *= MaxJointPositionCorrection / desiredLength;
+					if (desiredLength > maxCorrection)
+						desired *= maxCorrection / desiredLength;
 
 					float impulseX = -(k22 * desired.x - k12 * desired.y) / det;
 					float impulseY = -(-k12 * desired.x + k11 * desired.y) / det;
@@ -2796,7 +2796,7 @@ public class JointSolver
 		if (inverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float correction = limited / inverseK;
 
 		if (frame.invMassA != 0.0f)
@@ -2848,8 +2848,8 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float positionDelta = -corrected * JointPositionRecovery;
-		positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float positionDelta = -corrected * jointRecovery;
+		positionDelta = Math.Clamp(positionDelta, -maxCorrection, maxCorrection);
 
 		if (hasBodyB)
 		{
@@ -2923,7 +2923,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (invMassA != 0.0f)
@@ -2950,15 +2950,15 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle > angularSlop)
-			positionDelta = -(angle - angularSlop) * JointPositionRecovery;
+			positionDelta = -(angle - angularSlop) * jointRecovery;
 		else if (angle < -angularSlop)
-			positionDelta = -(angle + angularSlop) * JointPositionRecovery;
+			positionDelta = -(angle + angularSlop) * jointRecovery;
 		else
 			positionDelta = 0.0f;
 
 		if (positionDelta != 0.0f)
 		{
-			positionDelta = Math.Clamp(positionDelta, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+			positionDelta = Math.Clamp(positionDelta, -maxCorrection, maxCorrection);
 			if (hasBodyB)
 			{
 				float angularMass = invInertiaA + invInertiaB;
@@ -3013,7 +3013,7 @@ public class JointSolver
 		if (axialInverseK <= Epsilon)
 			return;
 
-		float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+		float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 		float axialCorrection = limited / axialInverseK;
 
 		if (invMassA != 0.0f)
@@ -3083,7 +3083,7 @@ public class JointSolver
 			if (inverseK > Epsilon)
 			{
 				float corrected = perpError > 0.0f ? perpError - slop : perpError + slop;
-				float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+				float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 				float correction = limited / inverseK;
 
 				if (invMassA != 0.0f)
@@ -3129,7 +3129,7 @@ public class JointSolver
 				if (inverseK > Epsilon)
 				{
 					float corrected = axialError > 0.0f ? axialError - slop : axialError + slop;
-					float limited = Math.Clamp(corrected * JointPositionRecovery, -MaxJointPositionCorrection, MaxJointPositionCorrection);
+					float limited = Math.Clamp(corrected * jointRecovery, -maxCorrection, maxCorrection);
 					float correction = limited / inverseK;
 
 					if (invMassA != 0.0f)
@@ -3193,9 +3193,9 @@ public class JointSolver
 		if (length > slop)
 		{
 			float corrected = length - slop;
-			if (corrected > MaxJointPositionCorrection)
-				corrected = MaxJointPositionCorrection;
-			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+			if (corrected > maxCorrection)
+				corrected = maxCorrection;
+			Vector2D correction = error * (corrected * jointRecovery / length);
 
 			Vector2D rA = worldA - positionA;
 			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
@@ -3236,16 +3236,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle > angularSlop)
-			positionDelta = -((angle - angularSlop) * JointPositionRecovery);
+			positionDelta = -((angle - angularSlop) * jointRecovery);
 		else if (angle < -angularSlop)
-			positionDelta = -((angle + angularSlop) * JointPositionRecovery);
+			positionDelta = -((angle + angularSlop) * jointRecovery);
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{
@@ -3307,9 +3307,9 @@ public class JointSolver
 		if (length > slop)
 		{
 			float corrected = length - slop;
-			if (corrected > MaxJointPositionCorrection)
-				corrected = MaxJointPositionCorrection;
-			Vector2D correction = error * (corrected * JointPositionRecovery / length);
+			if (corrected > maxCorrection)
+				corrected = maxCorrection;
+			Vector2D correction = error * (corrected * jointRecovery / length);
 
 			Vector2D rA = worldA - positionA;
 			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
@@ -3352,16 +3352,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle < joint.lowerAngle - angularSlop)
-			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * jointRecovery;
 		else if (angle > joint.upperAngle + angularSlop)
-			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * jointRecovery;
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{
@@ -3405,16 +3405,16 @@ public class JointSolver
 		float angularSlop = PhysicsSettings.JointAngularSlop;
 		float positionDelta = 0.0f;
 		if (angle < joint.lowerAngle - angularSlop)
-			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.lowerAngle) + angularSlop) * jointRecovery;
 		else if (angle > joint.upperAngle + angularSlop)
-			positionDelta = -((angle - joint.upperAngle) - angularSlop) * JointPositionRecovery;
+			positionDelta = -((angle - joint.upperAngle) - angularSlop) * jointRecovery;
 		else
 			return;
 
-		if (positionDelta > MaxJointPositionCorrection)
-			positionDelta = MaxJointPositionCorrection;
-		else if (positionDelta < -MaxJointPositionCorrection)
-			positionDelta = -MaxJointPositionCorrection;
+		if (positionDelta > maxCorrection)
+			positionDelta = maxCorrection;
+		else if (positionDelta < -maxCorrection)
+			positionDelta = -maxCorrection;
 
 		if (hasBodyB)
 		{

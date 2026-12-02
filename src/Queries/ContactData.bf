@@ -80,8 +80,9 @@ extension PhysicsWorld
 			ContactPoint point = manifold.points[i];
 			contact.point = point.position;
 			// The tangent flips with the normal, so the scalars survive a swap.
-			contact.normalImpulse = point.normalImpulse;
-			contact.tangentImpulse = point.tangentImpulse;
+			// Solver impulses are per substep.
+			contact.normalImpulse = point.normalImpulse * solverTunables.subSteps;
+			contact.tangentImpulse = point.tangentImpulse * solverTunables.subSteps;
 			contact.relativeVelocity = VelocityAt(first, point.position) - VelocityAt(second, point.position);
 			eventBuffer.contacts.Add(contact);
 		}
@@ -96,7 +97,10 @@ extension PhysicsWorld
 	private void RecordSolidContacts(float deltaTime)
 	{
 		for (int i = 0; i < stepManifolds.Count; i++)
-			RecordContacts(stepManifolds[i]);
+		{
+			if (!stepManifolds[i].IsUntouched)
+				RecordContacts(stepManifolds[i]);
+		}
 
 		if (deltaTime <= 0.0f)
 			return;
@@ -118,7 +122,7 @@ extension PhysicsWorld
 					break;
 				for (int i = 0; i < manifold.pointCount; i++)
 				{
-					float impulse = manifold.points[i].normalImpulse;
+					float impulse = manifold.points[i].normalImpulse * solverTunables.subSteps;
 					total += manifold.normal * impulse;
 					impulseSum += impulse;
 					if (impulse > impulseMax)
@@ -139,6 +143,8 @@ extension PhysicsWorld
 				threshold = metaA.forceThreshold;
 			if (metaB.reportContacts)
 				threshold = Math.Min(threshold, metaB.forceThreshold);
+			if (head.IsUntouched && impulseSum == 0.0f)
+				continue;
 			if (impulseSum / deltaTime <= threshold)
 				continue;
 
