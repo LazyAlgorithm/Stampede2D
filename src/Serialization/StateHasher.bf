@@ -437,6 +437,8 @@ public static class StateHasher
 			{
 				hash = HashVector(hash, storage.targetPositions[i]);
 				hash = PhysicsMath.Fnv1aHash(hash, storage.targetRotations[i]);
+				if (storage.extras[i].targetDelay > 0)
+					hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].targetDelay);
 			}
 			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.colliderTypes[i]);
 

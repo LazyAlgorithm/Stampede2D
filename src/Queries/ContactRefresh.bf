@@ -146,6 +146,7 @@ extension PhysicsWorld
 		{
 			storage.targetPositions[index] = position;
 			storage.targetRotations[index] = rotation;
+			storage.extras[index].targetDelay = 0;
 		}
 		storage.WakeBody(index);
 		storage.bodyAABBs[index] = storage.ComputeAABB(index);

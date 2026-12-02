@@ -35,6 +35,8 @@ public struct BodyExtras
 	public float sleepTime;
 	// Inverted effector mask, so the zero default accepts every layer.
 	public uint32 ignoredEffectors;
+	// Ticks left after the current one before a kinematic target is reached.
+	public int32 targetDelay;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -117,6 +119,9 @@ public class BodyStorage
 	// Interpolation snapshots: backBuffer is the previous step, frontBuffer is the current step.
 	public List<BodyTransform> frontBuffer = new .() ~ delete _;
 	public List<BodyTransform> backBuffer = new .() ~ delete _;
+	// Spawned or teleported since the last publish: that step must not interpolate.
+	// Render data like the buffers: snapshotted, never hashed.
+	public List<bool> teleported = new .() ~ delete _;
 
 	public List<int> freeSlots = new .() ~ delete _;
 
@@ -167,6 +172,7 @@ public class BodyStorage
 		firstJointIndices[index] = -1;
 		frontBuffer[index] = .(position, 0.0f);
 		backBuffer[index] = .(position, 0.0f);
+		teleported[index] = true;
 
 		RecalculateMassData(index);
 		return .((uint32)index, generations[index]);
@@ -541,6 +547,7 @@ public class BodyStorage
 
 		rotations[index] = rotation;
 		prevRotations[index] = rotation;
+		teleported[index] = true;
 		frontBuffer[index] = .(positions[index], rotation);
 		backBuffer[index] = .(positions[index], rotation);
 		ResetSleepTimer(index);
@@ -554,6 +561,7 @@ public class BodyStorage
 
 		positions[index] = position;
 		prevPositions[index] = position;
+		teleported[index] = true;
 		frontBuffer[index] = .(position, rotations[index]);
 		backBuffer[index] = .(position, rotations[index]);
 		ResetSleepTimer(index);
@@ -892,6 +900,20 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Same lever convention as ApplyForceAtPoint: rotation pivots on the body origin.
+	public void ApplyImpulseAtPoint(BodyId id, Vector2D impulse, Vector2D worldPoint)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		ResetSleepTimer(index);
+		velocities[index] += impulse * invMasses[index];
+		angularVelocities[index] += Vector2D.Cross(worldPoint - positions[index], impulse) * invInertias[index];
+	}
+
 	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
 	{
 		int index;
@@ -1065,7 +1087,8 @@ public class BodyStorage
 	}
 
 	// Only kinematic bodies accept a target; it is consumed each step until reached.
-	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	// ticks > 1 spreads the motion evenly and lands on the last one.
+	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation, int32 ticks = 1)
 	{
 		int index;
 		if (!TryGetIndex(id, out index) || motions[index] != .Kinematic)
@@ -1074,6 +1097,7 @@ public class BodyStorage
 		hasTargets[index] = true;
 		targetPositions[index] = position;
 		targetRotations[index] = rotation;
+		extras[index].targetDelay = Math.Clamp(ticks, 1, 1 << 20) - 1;
 		WakeBody(index);
 		return true;
 	}
@@ -1088,6 +1112,7 @@ public class BodyStorage
 		hasTargets[index] = true;
 		targetPositions[index] = position;
 		targetRotations[index] = rotation;
+		extras[index].targetDelay = 0;
 		WakeBody(index);
 		return true;
 	}
@@ -1272,8 +1297,18 @@ public class BodyStorage
 
 		BodyTransform previous = backBuffer[index];
 		BodyTransform current = frontBuffer[index];
-		outPos = Vector2D.Lerp(previous.position, current.position, alpha);
-		outRotation = Math.Lerp(previous.rotation, current.rotation, alpha);
+		// Endpoints are returned as stored: a + (b - a) * 1 need not equal b.
+		if (alpha >= 1.0f)
+		{
+			outPos = current.position;
+			outRotation = current.rotation;
+		}
+		else
+		{
+			float t = alpha > 0.0f ? alpha : 0.0f;
+			outPos = Vector2D.Lerp(previous.position, current.position, t);
+			outRotation = Math.Lerp(previous.rotation, current.rotation, t);
+		}
 		return true;
 	}
 
@@ -1344,6 +1379,12 @@ public class BodyStorage
 			if (!active[i])
 				continue;
 			backBuffer[i] = .(positions[i], rotations[i]);
+			if (teleported[i])
+			{
+				// The swap below makes this the previous pose, so both ends match.
+				frontBuffer[i] = backBuffer[i];
+				teleported[i] = false;
+			}
 		}
 
 		var previousFront = frontBuffer;
@@ -1482,6 +1523,7 @@ public class BodyStorage
 		firstJointIndices.Resize(count);
 		frontBuffer.Resize(count);
 		backBuffer.Resize(count);
+		teleported.Resize(count);
 		shapes.EnsureBodyCapacity(count);
 	}
 
@@ -1537,6 +1579,7 @@ public class BodyStorage
 			firstJointIndices.Add(-1);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
 			backBuffer.Add(BodyTransform(.Zero, 0.0f));
+			teleported.Add(false);
 		}
 
 		shapes.EnsureBodyCapacity(index + 1);

@@ -19,7 +19,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 24;
+	public const uint32 FormatVersion = 25;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -66,6 +66,8 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].sleepAngularSpeed);
 			writer.WriteFloat(storage.extras[i].sleepTime);
 			writer.WriteU32(storage.extras[i].ignoredEffectors);
+			writer.WriteU32((uint32)storage.extras[i].targetDelay);
+			writer.WriteBool(storage.teleported[i]);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -642,6 +644,13 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadU32(out extra.ignoredEffectors))
 				return false;
+			uint32 targetDelay;
+			if (!reader.ReadU32(out targetDelay))
+				return false;
+			extra.targetDelay = (int32)targetDelay;
+			bool teleported;
+			if (!reader.ReadBool(out teleported))
+				return false;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))
@@ -685,6 +694,7 @@ public static class PhysicsSnapshot
 			storage.bodyAABBs[i] = bodyAABB;
 			storage.frontBuffer[i] = front;
 			storage.backBuffer[i] = back;
+			storage.teleported[i] = teleported;
 		}
 
 		if (!ReadI32List(ref reader, storage.freeSlots))

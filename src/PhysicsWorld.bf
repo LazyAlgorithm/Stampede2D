@@ -2018,10 +2018,13 @@ public class PhysicsWorld
 			return storage.TryGetMotion(id, out motion);
 	}
 
-	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	// ticks > 1 smooths a target that arrives less often than the world steps: the
+	// body moves at constant velocity and lands on the last tick. A new target
+	// restarts the countdown.
+	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation, int32 ticks = 1)
 	{
 		using (syncMonitor.Enter())
-			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation));
+			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation, 0, 0, ticks));
 	}
 
 	// Step motion: a dynamic body driven to a pose, velocity derived from the delta,
@@ -2183,6 +2186,12 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.ApplyImpulse(id, impulse));
 	}
 
+	public void ApplyImpulseAtPoint(BodyId id, Vector2D impulse, Vector2D worldPoint)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyImpulseAtPoint(id, impulse, worldPoint));
+	}
+
 	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
 	{
 		using (syncMonitor.Enter())
@@ -2291,6 +2300,15 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
+	}
+
+	// Render pose between the previous step (alpha 0) and the current one (alpha 1).
+	// A body spawned or teleported (SetPose/SetPosition/SetRotation) shows its
+	// current pose at every alpha until the step after. Never affects the hash.
+	public bool GetInterpolatedPose(BodyId id, float alpha, out BodyTransform pose)
+	{
+		pose = default;
+		return TryGetRenderTransform(id, alpha, out pose.position, out pose.rotation);
 	}
 
 	// Deterministic lockstep/rollback entry point: the caller tags the mutation
@@ -2846,7 +2864,8 @@ public class PhysicsWorld
 		{
 			if (driven)
 			{
-				float inverseRemaining = 1.0f / (context.deltaTime * (context.subSteps - context.subStep));
+				int remaining = context.subSteps * (storage.extras[index].targetDelay + 1) - context.subStep;
+				float inverseRemaining = 1.0f / (context.deltaTime * remaining);
 				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * inverseRemaining;
 				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * inverseRemaining;
 				storage.forces[index] = .Zero;
@@ -2929,8 +2948,13 @@ public class PhysicsWorld
 			// Land exactly on the target; velocity stays so contacts see the motion.
 			if (storage.hasTargets[index] && context.subStep == context.subSteps - 1)
 			{
-				storage.positions[index] = storage.targetPositions[index];
-				storage.rotations[index] = storage.targetRotations[index];
+				if (storage.extras[index].targetDelay > 0)
+					storage.extras[index].targetDelay--;
+				else
+				{
+					storage.positions[index] = storage.targetPositions[index];
+					storage.rotations[index] = storage.targetRotations[index];
+				}
 			}
 			return;
 		}
@@ -3489,7 +3513,7 @@ public class PhysicsWorld
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
 			joints.RetireWithoutDynamic(command.body);
 		case .SetKinematicTarget:
-			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
+			storage.SetKinematicTarget(command.body, command.vector, command.scalar, (int32)command.scalar2 + 1);
 		case .SetStepTarget:
 			storage.SetStepTarget(command.body, command.vector, command.scalar);
 		case .SetFreezeRotation:
@@ -3506,6 +3530,8 @@ public class PhysicsWorld
 			storage.ApplyForceAtPoint(command.body, command.vector, command.point);
 		case .ApplyImpulse:
 			storage.ApplyImpulse(command.body, command.vector);
+		case .ApplyImpulseAtPoint:
+			storage.ApplyImpulseAtPoint(command.body, command.vector, command.point);
 		case .ApplyAngularImpulse:
 			storage.ApplyAngularImpulse(command.body, command.scalar);
 		case .ClearForces:

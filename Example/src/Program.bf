@@ -117,6 +117,9 @@ class Program
 			if (args[argIndex] == "--test-character")
 				return CharacterTests.Run();
 
+			if (args[argIndex] == "--test-interpolation")
+				return InterpolationTests.Run();
+
 			if (args[argIndex] == "--test-effectors")
 				return EffectorTests.Run();
 
@@ -329,7 +332,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 40;
+		const int32 suiteCount = 41;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -490,6 +493,10 @@ class Program
 
 		Console.WriteLine("=== test-all: character ===");
 		if (CharacterTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: interpolation ===");
+		if (InterpolationTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: effectors ===");

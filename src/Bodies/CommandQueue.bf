@@ -77,7 +77,8 @@ public enum PhysicsCommandType : uint8
 	SetPose,
 	SetJointAnchors,
 	SetJointAxis,
-	SetJointFrames
+	SetJointFrames,
+	ApplyImpulseAtPoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -279,13 +280,14 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0, int32 ticks = 1)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetKinematicTarget;
 		command.body = body;
 		command.vector = position;
 		command.scalar = rotation;
+		command.scalar2 = Math.Clamp(ticks, 1, 1 << 20) - 1;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;
@@ -373,6 +375,14 @@ public struct PhysicsCommand
 		command.vector = impulse;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyImpulseAtPoint(BodyId body, Vector2D impulse, Vector2D worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = ApplyImpulse(body, impulse, targetTick, sequenceId);
+		command.type = .ApplyImpulseAtPoint;
+		command.point = worldPoint;
 		return command;
 	}
 

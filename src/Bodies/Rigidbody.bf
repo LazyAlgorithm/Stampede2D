@@ -291,10 +291,10 @@ public struct Rigidbody
 		}
 	}
 
-	public void SetKinematicTarget(Vector2D position, float rotation)
+	public void SetKinematicTarget(Vector2D position, float rotation, int32 ticks = 1)
 	{
 		if (world != null)
-			world.SetKinematicTarget(id, position, rotation);
+			world.SetKinematicTarget(id, position, rotation, ticks);
 	}
 
 	public void SetStepTarget(Vector2D position, float rotation)
@@ -658,6 +658,12 @@ public struct Rigidbody
 			world.ApplyImpulse(id, impulse);
 	}
 
+	public void ApplyImpulseAtPoint(Vector2D impulse, Vector2D worldPoint)
+	{
+		if (world != null)
+			world.ApplyImpulseAtPoint(id, impulse, worldPoint);
+	}
+
 	public void ApplyAngularImpulse(float angularImpulse)
 	{
 		if (world != null)
@@ -704,6 +710,15 @@ public struct Rigidbody
 
 		outPos = .Zero;
 		outRotation = 0.0f;
+		return false;
+	}
+
+	public bool GetInterpolatedPose(float alpha, out BodyTransform pose)
+	{
+		if (world != null)
+			return world.GetInterpolatedPose(id, alpha, out pose);
+
+		pose = default;
 		return false;
 	}
 

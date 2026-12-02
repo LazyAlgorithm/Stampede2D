@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (69 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (70 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -145,6 +145,8 @@ public struct BodyExtras
 	public float sleepTime;
 	// Inverted effector mask, so the zero default accepts every layer.
 	public uint32 ignoredEffectors;
+	// Ticks left after the current one before a kinematic target is reached.
+	public int32 targetDelay;
 }
 
 // How a body's mass is chosen. Explicit uses the mass passed to Create/SetMass
@@ -227,6 +229,9 @@ public class BodyStorage
 	// Interpolation snapshots: backBuffer is the previous step, frontBuffer is the current step.
 	public List<BodyTransform> frontBuffer = new .() ~ delete _;
 	public List<BodyTransform> backBuffer = new .() ~ delete _;
+	// Spawned or teleported since the last publish: that step must not interpolate.
+	// Render data like the buffers: snapshotted, never hashed.
+	public List<bool> teleported = new .() ~ delete _;
 
 	public List<int> freeSlots = new .() ~ delete _;
 
@@ -277,6 +282,7 @@ public class BodyStorage
 		firstJointIndices[index] = -1;
 		frontBuffer[index] = .(position, 0.0f);
 		backBuffer[index] = .(position, 0.0f);
+		teleported[index] = true;
 
 		RecalculateMassData(index);
 		return .((uint32)index, generations[index]);
@@ -651,6 +657,7 @@ public class BodyStorage
 
 		rotations[index] = rotation;
 		prevRotations[index] = rotation;
+		teleported[index] = true;
 		frontBuffer[index] = .(positions[index], rotation);
 		backBuffer[index] = .(positions[index], rotation);
 		ResetSleepTimer(index);
@@ -664,6 +671,7 @@ public class BodyStorage
 
 		positions[index] = position;
 		prevPositions[index] = position;
+		teleported[index] = true;
 		frontBuffer[index] = .(position, rotations[index]);
 		backBuffer[index] = .(position, rotations[index]);
 		ResetSleepTimer(index);
@@ -1002,6 +1010,20 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
+	// Same lever convention as ApplyForceAtPoint: rotation pivots on the body origin.
+	public void ApplyImpulseAtPoint(BodyId id, Vector2D impulse, Vector2D worldPoint)
+	{
+		int index;
+		if (!TryGetIndex(id, out index))
+			return;
+		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
+			return;
+
+		ResetSleepTimer(index);
+		velocities[index] += impulse * invMasses[index];
+		angularVelocities[index] += Vector2D.Cross(worldPoint - positions[index], impulse) * invInertias[index];
+	}
+
 	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
 	{
 		int index;
@@ -1175,7 +1197,8 @@ public class BodyStorage
 	}
 
 	// Only kinematic bodies accept a target; it is consumed each step until reached.
-	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	// ticks > 1 spreads the motion evenly and lands on the last one.
+	public bool SetKinematicTarget(BodyId id, Vector2D position, float rotation, int32 ticks = 1)
 	{
 		int index;
 		if (!TryGetIndex(id, out index) || motions[index] != .Kinematic)
@@ -1184,6 +1207,7 @@ public class BodyStorage
 		hasTargets[index] = true;
 		targetPositions[index] = position;
 		targetRotations[index] = rotation;
+		extras[index].targetDelay = Math.Clamp(ticks, 1, 1 << 20) - 1;
 		WakeBody(index);
 		return true;
 	}
@@ -1198,6 +1222,7 @@ public class BodyStorage
 		hasTargets[index] = true;
 		targetPositions[index] = position;
 		targetRotations[index] = rotation;
+		extras[index].targetDelay = 0;
 		WakeBody(index);
 		return true;
 	}
@@ -1382,8 +1407,18 @@ public class BodyStorage
 
 		BodyTransform previous = backBuffer[index];
 		BodyTransform current = frontBuffer[index];
-		outPos = Vector2D.Lerp(previous.position, current.position, alpha);
-		outRotation = Math.Lerp(previous.rotation, current.rotation, alpha);
+		// Endpoints are returned as stored: a + (b - a) * 1 need not equal b.
+		if (alpha >= 1.0f)
+		{
+			outPos = current.position;
+			outRotation = current.rotation;
+		}
+		else
+		{
+			float t = alpha > 0.0f ? alpha : 0.0f;
+			outPos = Vector2D.Lerp(previous.position, current.position, t);
+			outRotation = Math.Lerp(previous.rotation, current.rotation, t);
+		}
 		return true;
 	}
 
@@ -1454,6 +1489,12 @@ public class BodyStorage
 			if (!active[i])
 				continue;
 			backBuffer[i] = .(positions[i], rotations[i]);
+			if (teleported[i])
+			{
+				// The swap below makes this the previous pose, so both ends match.
+				frontBuffer[i] = backBuffer[i];
+				teleported[i] = false;
+			}
 		}
 
 		var previousFront = frontBuffer;
@@ -1592,6 +1633,7 @@ public class BodyStorage
 		firstJointIndices.Resize(count);
 		frontBuffer.Resize(count);
 		backBuffer.Resize(count);
+		teleported.Resize(count);
 		shapes.EnsureBodyCapacity(count);
 	}
 
@@ -1647,6 +1689,7 @@ public class BodyStorage
 			firstJointIndices.Add(-1);
 			frontBuffer.Add(BodyTransform(.Zero, 0.0f));
 			backBuffer.Add(BodyTransform(.Zero, 0.0f));
+			teleported.Add(false);
 		}
 
 		shapes.EnsureBodyCapacity(index + 1);
@@ -1731,7 +1774,8 @@ public enum PhysicsCommandType : uint8
 	SetPose,
 	SetJointAnchors,
 	SetJointAxis,
-	SetJointFrames
+	SetJointFrames,
+	ApplyImpulseAtPoint
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -1933,13 +1977,14 @@ public struct PhysicsCommand
 		return command;
 	}
 
-	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	public static PhysicsCommand SetKinematicTarget(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0, int32 ticks = 1)
 	{
 		PhysicsCommand command = .();
 		command.type = .SetKinematicTarget;
 		command.body = body;
 		command.vector = position;
 		command.scalar = rotation;
+		command.scalar2 = Math.Clamp(ticks, 1, 1 << 20) - 1;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
 		return command;
@@ -2027,6 +2072,14 @@ public struct PhysicsCommand
 		command.vector = impulse;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	public static PhysicsCommand ApplyImpulseAtPoint(BodyId body, Vector2D impulse, Vector2D worldPoint, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = ApplyImpulse(body, impulse, targetTick, sequenceId);
+		command.type = .ApplyImpulseAtPoint;
+		command.point = worldPoint;
 		return command;
 	}
 
@@ -2803,10 +2856,10 @@ public struct Rigidbody
 		}
 	}
 
-	public void SetKinematicTarget(Vector2D position, float rotation)
+	public void SetKinematicTarget(Vector2D position, float rotation, int32 ticks = 1)
 	{
 		if (world != null)
-			world.SetKinematicTarget(id, position, rotation);
+			world.SetKinematicTarget(id, position, rotation, ticks);
 	}
 
 	public void SetStepTarget(Vector2D position, float rotation)
@@ -3170,6 +3223,12 @@ public struct Rigidbody
 			world.ApplyImpulse(id, impulse);
 	}
 
+	public void ApplyImpulseAtPoint(Vector2D impulse, Vector2D worldPoint)
+	{
+		if (world != null)
+			world.ApplyImpulseAtPoint(id, impulse, worldPoint);
+	}
+
 	public void ApplyAngularImpulse(float angularImpulse)
 	{
 		if (world != null)
@@ -3216,6 +3275,15 @@ public struct Rigidbody
 
 		outPos = .Zero;
 		outRotation = 0.0f;
+		return false;
+	}
+
+	public bool GetInterpolatedPose(float alpha, out BodyTransform pose)
+	{
+		if (world != null)
+			return world.GetInterpolatedPose(id, alpha, out pose);
+
+		pose = default;
 		return false;
 	}
 
@@ -11073,6 +11141,61 @@ public static class TokenSource
 	{
 		uint32 token = (uint32)Interlocked.Increment(ref counter);
 		return token != 0 ? token : (uint32)Interlocked.Increment(ref counter);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Interpolation/FixedStepAccumulator.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Host-side fixed-step clock for callers that drive Step() from a render loop.
+// It is not world state: never hashed or snapshotted.
+//
+//   int32 steps = clock.Advance(frameSeconds);
+//   for (int i < steps)
+//       world.Step(clock.stepTime);
+//   world.GetInterpolatedPose(id, clock.Alpha, out pose);
+public struct FixedStepAccumulator
+{
+	public readonly float stepTime;
+	public readonly int32 maxSteps;
+	private float accumulated;
+
+	public this(float stepTime = PhysicsSettings.DeltaTime, int32 maxSteps = 8)
+	{
+		this.stepTime = stepTime > 0.0f ? stepTime : PhysicsSettings.DeltaTime;
+		this.maxSteps = Math.Max(maxSteps, 1);
+		accumulated = 0.0f;
+	}
+
+	// How far the render time is between the last two steps, in [0, 1).
+	public float Alpha => accumulated / stepTime;
+
+	// Adds a frame and returns how many steps are due. Time beyond maxSteps is
+	// dropped, so a stall slows the game down instead of spiralling.
+	public int32 Advance(float frameSeconds) mut
+	{
+		// Written as !(>) so NaN is ignored too.
+		if (!(frameSeconds > 0.0f))
+			return 0;
+		accumulated += Math.Min(frameSeconds, (float)PhysicsSettings.MaxFrameTime);
+
+		int32 steps = 0;
+		while (accumulated >= stepTime && steps < maxSteps)
+		{
+			accumulated -= stepTime;
+			steps++;
+		}
+		if (accumulated >= stepTime)
+			accumulated %= stepTime;
+		return steps;
+	}
+
+	public void Reset() mut
+	{
+		accumulated = 0.0f;
 	}
 }
 
@@ -21950,10 +22073,13 @@ public class PhysicsWorld
 			return storage.TryGetMotion(id, out motion);
 	}
 
-	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation)
+	// ticks > 1 smooths a target that arrives less often than the world steps: the
+	// body moves at constant velocity and lands on the last tick. A new target
+	// restarts the countdown.
+	public void SetKinematicTarget(BodyId id, Vector2D position, float rotation, int32 ticks = 1)
 	{
 		using (syncMonitor.Enter())
-			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation));
+			QueueLocal(PhysicsCommand.SetKinematicTarget(id, position, rotation, 0, 0, ticks));
 	}
 
 	// Step motion: a dynamic body driven to a pose, velocity derived from the delta,
@@ -22115,6 +22241,12 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.ApplyImpulse(id, impulse));
 	}
 
+	public void ApplyImpulseAtPoint(BodyId id, Vector2D impulse, Vector2D worldPoint)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.ApplyImpulseAtPoint(id, impulse, worldPoint));
+	}
+
 	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
 	{
 		using (syncMonitor.Enter())
@@ -22223,6 +22355,15 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 			return storage.TryGetRenderTransform(id, alpha, out outPos, out outRotation);
+	}
+
+	// Render pose between the previous step (alpha 0) and the current one (alpha 1).
+	// A body spawned or teleported (SetPose/SetPosition/SetRotation) shows its
+	// current pose at every alpha until the step after. Never affects the hash.
+	public bool GetInterpolatedPose(BodyId id, float alpha, out BodyTransform pose)
+	{
+		pose = default;
+		return TryGetRenderTransform(id, alpha, out pose.position, out pose.rotation);
 	}
 
 	// Deterministic lockstep/rollback entry point: the caller tags the mutation
@@ -22778,7 +22919,8 @@ public class PhysicsWorld
 		{
 			if (driven)
 			{
-				float inverseRemaining = 1.0f / (context.deltaTime * (context.subSteps - context.subStep));
+				int remaining = context.subSteps * (storage.extras[index].targetDelay + 1) - context.subStep;
+				float inverseRemaining = 1.0f / (context.deltaTime * remaining);
 				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * inverseRemaining;
 				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * inverseRemaining;
 				storage.forces[index] = .Zero;
@@ -22861,8 +23003,13 @@ public class PhysicsWorld
 			// Land exactly on the target; velocity stays so contacts see the motion.
 			if (storage.hasTargets[index] && context.subStep == context.subSteps - 1)
 			{
-				storage.positions[index] = storage.targetPositions[index];
-				storage.rotations[index] = storage.targetRotations[index];
+				if (storage.extras[index].targetDelay > 0)
+					storage.extras[index].targetDelay--;
+				else
+				{
+					storage.positions[index] = storage.targetPositions[index];
+					storage.rotations[index] = storage.targetRotations[index];
+				}
 			}
 			return;
 		}
@@ -23421,7 +23568,7 @@ public class PhysicsWorld
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
 			joints.RetireWithoutDynamic(command.body);
 		case .SetKinematicTarget:
-			storage.SetKinematicTarget(command.body, command.vector, command.scalar);
+			storage.SetKinematicTarget(command.body, command.vector, command.scalar, (int32)command.scalar2 + 1);
 		case .SetStepTarget:
 			storage.SetStepTarget(command.body, command.vector, command.scalar);
 		case .SetFreezeRotation:
@@ -23438,6 +23585,8 @@ public class PhysicsWorld
 			storage.ApplyForceAtPoint(command.body, command.vector, command.point);
 		case .ApplyImpulse:
 			storage.ApplyImpulse(command.body, command.vector);
+		case .ApplyImpulseAtPoint:
+			storage.ApplyImpulseAtPoint(command.body, command.vector, command.point);
 		case .ApplyAngularImpulse:
 			storage.ApplyAngularImpulse(command.body, command.scalar);
 		case .ClearForces:
@@ -24369,6 +24518,7 @@ extension PhysicsWorld
 		{
 			storage.targetPositions[index] = position;
 			storage.targetRotations[index] = rotation;
+			storage.extras[index].targetDelay = 0;
 		}
 		storage.WakeBody(index);
 		storage.bodyAABBs[index] = storage.ComputeAABB(index);
@@ -25998,7 +26148,7 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 24;
+	public const uint32 FormatVersion = 25;
 
 	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
@@ -26045,6 +26195,8 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(storage.extras[i].sleepAngularSpeed);
 			writer.WriteFloat(storage.extras[i].sleepTime);
 			writer.WriteU32(storage.extras[i].ignoredEffectors);
+			writer.WriteU32((uint32)storage.extras[i].targetDelay);
+			writer.WriteBool(storage.teleported[i]);
 
 			writer.WriteVector(storage.forces[i]);
 			writer.WriteFloat(storage.torques[i]);
@@ -26621,6 +26773,13 @@ public static class PhysicsSnapshot
 				return false;
 			if (!reader.ReadU32(out extra.ignoredEffectors))
 				return false;
+			uint32 targetDelay;
+			if (!reader.ReadU32(out targetDelay))
+				return false;
+			extra.targetDelay = (int32)targetDelay;
+			bool teleported;
+			if (!reader.ReadBool(out teleported))
+				return false;
 			if (!reader.ReadVector(out force))
 				return false;
 			if (!reader.ReadFloat(out torque))
@@ -26664,6 +26823,7 @@ public static class PhysicsSnapshot
 			storage.bodyAABBs[i] = bodyAABB;
 			storage.frontBuffer[i] = front;
 			storage.backBuffer[i] = back;
+			storage.teleported[i] = teleported;
 		}
 
 		if (!ReadI32List(ref reader, storage.freeSlots))
@@ -28659,6 +28819,8 @@ public static class StateHasher
 			{
 				hash = HashVector(hash, storage.targetPositions[i]);
 				hash = PhysicsMath.Fnv1aHash(hash, storage.targetRotations[i]);
+				if (storage.extras[i].targetDelay > 0)
+					hash = PhysicsMath.Fnv1aHash(hash, storage.extras[i].targetDelay);
 			}
 			hash = PhysicsMath.Fnv1aHash(hash, (int32)storage.colliderTypes[i]);
 

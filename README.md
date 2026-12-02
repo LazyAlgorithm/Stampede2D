@@ -225,6 +225,25 @@ if (ball.TryGetRenderTransform(alpha, out position, out rotation))
 
 Beef requires `out` variables to be declared before the call, as shown above.
 
+`GetInterpolatedPose(id, alpha, out pose)` is the same query as a `BodyTransform`. A body that
+was spawned or teleported (`SetPose`, `SetPosition`, `SetRotation`) shows its current pose at every
+alpha until the step after. This data is never part of the state hash.
+
+If you drive `Step` yourself, `FixedStepAccumulator` turns frame times into a step count and alpha:
+
+```beef
+FixedStepAccumulator clock = .();
+int32 steps = clock.Advance(frameSeconds);
+for (int i < steps)
+	world.Step(clock.stepTime);
+BodyTransform pose;
+ball.GetInterpolatedPose(clock.Alpha, out pose);
+```
+
+`ApplyForceAtPoint` (lasts one step) and `ApplyImpulseAtPoint` take a world point; the lever arm is
+measured from the body origin. `SetKinematicTarget(position, rotation, ticks)` spreads a kinematic
+move evenly over several steps, for targets that arrive less often than the world steps.
+
 ## Mass, density and gravity
 
 A body's mass can be authored explicitly or derived from its colliders.
