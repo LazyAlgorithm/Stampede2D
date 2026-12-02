@@ -1,4 +1,5 @@
 using System;
+using Stampede2D.Globals;
 
 namespace Stampede2D.Colliders;
 
@@ -22,8 +23,8 @@ public struct BoxShape
 
 	public Vector2D GetCenter(Vector2D bodyPosition, float rotation)
 	{
-		float cos = Math.Cos(rotation);
-		float sin = Math.Sin(rotation);
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
 		return bodyPosition + .(
 			offset.x * cos - offset.y * sin,
 			offset.x * sin + offset.y * cos
@@ -37,8 +38,8 @@ public struct BoxShape
 		if (Math.Abs(rotation) < 0.0001f)
 			return .(center - halfExtents, center + halfExtents);
 
-		float cos = Math.Abs(Math.Cos(rotation));
-		float sin = Math.Abs(Math.Sin(rotation));
+		float cos = Math.Abs(PhysicsMath.Cos(rotation));
+		float sin = Math.Abs(PhysicsMath.Sin(rotation));
 
 		float worldHalfX = halfExtents.x * cos + halfExtents.y * sin;
 		float worldHalfY = halfExtents.x * sin + halfExtents.y * cos;

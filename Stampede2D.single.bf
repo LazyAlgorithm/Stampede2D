@@ -3790,8 +3790,8 @@ public struct BoxShape
 
 	public Vector2D GetCenter(Vector2D bodyPosition, float rotation)
 	{
-		float cos = Math.Cos(rotation);
-		float sin = Math.Sin(rotation);
+		float cos = PhysicsMath.Cos(rotation);
+		float sin = PhysicsMath.Sin(rotation);
 		return bodyPosition + .(
 			offset.x * cos - offset.y * sin,
 			offset.x * sin + offset.y * cos
@@ -3805,8 +3805,8 @@ public struct BoxShape
 		if (Math.Abs(rotation) < 0.0001f)
 			return .(center - halfExtents, center + halfExtents);
 
-		float cos = Math.Abs(Math.Cos(rotation));
-		float sin = Math.Abs(Math.Sin(rotation));
+		float cos = Math.Abs(PhysicsMath.Cos(rotation));
+		float sin = Math.Abs(PhysicsMath.Sin(rotation));
 
 		float worldHalfX = halfExtents.x * cos + halfExtents.y * sin;
 		float worldHalfY = halfExtents.x * sin + halfExtents.y * cos;
@@ -6718,8 +6718,8 @@ public static class CollisionDetector
 			WorldPolygon result = .();
 			result.count = 4;
 
-			float cos = Math.Cos(rotation);
-			float sin = Math.Sin(rotation);
+			float cos = PhysicsMath.Cos(rotation);
+			float sin = PhysicsMath.Sin(rotation);
 			Vector2D axisX = .(cos, sin);
 			Vector2D axisY = .(-sin, cos);
 			Vector2D extentX = axisX * halfExtents.x;
@@ -6769,8 +6769,8 @@ public static class CollisionDetector
 
 		public static OBB Create(Vector2D center, float rotation, Vector2D halfExtents)
 		{
-			float cos = Math.Cos(rotation);
-			float sin = Math.Sin(rotation);
+			float cos = PhysicsMath.Cos(rotation);
+			float sin = PhysicsMath.Sin(rotation);
 
 			OBB result;
 			result.center = center;
@@ -7286,8 +7286,8 @@ public static class CollisionDetector
 
 		float boxRotation = storage.rotations[boxIndex.body];
 
-		float cos = Math.Cos(boxRotation);
-		float sin = Math.Sin(boxRotation);
+		float cos = PhysicsMath.Cos(boxRotation);
+		float sin = PhysicsMath.Sin(boxRotation);
 
 		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
 		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex.body], boxRotation);
@@ -11094,6 +11094,10 @@ public static class PhysicsMath
 	}
 
 	public static uint64 Fnv1aHash(uint64 hash, int32 value) => Fnv1aHash(hash, (uint32)value);
+
+	// Native int is 32-bit on wasm32: without this overload the one picked, and so
+	// the hash, depends on the pointer width.
+	public static uint64 Fnv1aHash(uint64 hash, int value) => Fnv1aHash(hash, (uint32)(int32)value);
 
 	public static uint64 Fnv1aHash(uint64 hash, uint64 value)
 	{

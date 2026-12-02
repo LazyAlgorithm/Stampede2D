@@ -209,6 +209,10 @@ public static class PhysicsMath
 
 	public static uint64 Fnv1aHash(uint64 hash, int32 value) => Fnv1aHash(hash, (uint32)value);
 
+	// Native int is 32-bit on wasm32: without this overload the one picked, and so
+	// the hash, depends on the pointer width.
+	public static uint64 Fnv1aHash(uint64 hash, int value) => Fnv1aHash(hash, (uint32)(int32)value);
+
 	public static uint64 Fnv1aHash(uint64 hash, uint64 value)
 	{
 		var result = hash;

@@ -91,8 +91,8 @@ public static class CollisionDetector
 			WorldPolygon result = .();
 			result.count = 4;
 
-			float cos = Math.Cos(rotation);
-			float sin = Math.Sin(rotation);
+			float cos = PhysicsMath.Cos(rotation);
+			float sin = PhysicsMath.Sin(rotation);
 			Vector2D axisX = .(cos, sin);
 			Vector2D axisY = .(-sin, cos);
 			Vector2D extentX = axisX * halfExtents.x;
@@ -142,8 +142,8 @@ public static class CollisionDetector
 
 		public static OBB Create(Vector2D center, float rotation, Vector2D halfExtents)
 		{
-			float cos = Math.Cos(rotation);
-			float sin = Math.Sin(rotation);
+			float cos = PhysicsMath.Cos(rotation);
+			float sin = PhysicsMath.Sin(rotation);
 
 			OBB result;
 			result.center = center;
@@ -659,8 +659,8 @@ public static class CollisionDetector
 
 		float boxRotation = storage.rotations[boxIndex.body];
 
-		float cos = Math.Cos(boxRotation);
-		float sin = Math.Sin(boxRotation);
+		float cos = PhysicsMath.Cos(boxRotation);
+		float sin = PhysicsMath.Sin(boxRotation);
 
 		Vector2D circleCenter = circle.GetCenter(storage.positions[circleIndex.body], storage.rotations[circleIndex.body]);
 		Vector2D boxCenter = boxShape.GetCenter(storage.positions[boxIndex.body], boxRotation);

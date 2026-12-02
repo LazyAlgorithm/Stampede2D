@@ -109,7 +109,7 @@ BeefBuild -config=Release -run -args --test-all
 ```
 
 Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
-`--test-mt-parity`, `--test-joint-stress`, `--test-density`, `--test-world-settings` or
+`--test-mt-parity`, `--test-portability`, `--test-joint-stress`, `--test-density`, `--test-world-settings` or
 `--test-sleep-pile`. Run the binary with no arguments
 to start the interactive demo.
 
@@ -479,6 +479,34 @@ the commands applied at that tick. Trigonometry is implemented in pure Beef (Cod
 reduction and float polynomials) instead of calling the host `libm`, so results do not depend on
 glibc/ucrt/libSystem. The multi-threaded pipeline merges every parallel stage back in a fixed order,
 and constrains contacts and joints with a deterministic greedy colouring pass.
+
+### Cross-platform bit-exactness
+
+The same inputs give the same state hashes, and the same `SaveState` bytes, on these targets
+(measured 2026-12-02 with `tools/golden_matrix.sh`, Release builds; Linux x86-64 Debug also matches):
+
+| Target | Run on |
+|--------|--------|
+| Linux x86-64 (reference) | native |
+| Windows x86-64 | Wine, not real Windows |
+| macOS x86-64 | Intel macOS virtual machine |
+| Android x86_64 | emulator |
+| Android arm64-v8a | the same emulator's ARM translation, not ARM hardware |
+| Web (wasm32) | Node, single-threaded runtime only |
+
+Each run covers the 512-body golden scene (1800 ticks), a scene with joints (600 ticks) and the
+saved state bytes; outputs are in `Example/golden/matrix/`. Native targets also check 4 workers
+against single-thread.
+
+Not verified, so do not mix these in lockstep or rollback without running the script on them first:
+
+- macOS arm64 and iOS, Windows arm64, Linux arm64: not run.
+- Real Android arm64 hardware: only the translated run above.
+- Web with threads: only the runtime without pthreads was run.
+
+Not supported: building with `FloatingPointMode = "Fast"` or `AllowFMA` (the compiler may then
+reorder or fuse float operations differently per target), and body angles beyond about 3e9
+radians (the float to int conversion in the trigonometry then differs by CPU).
 
 ```beef
 // workerCount: -1 or omitted = automatic (logical CPUs - 1).

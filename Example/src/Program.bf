@@ -117,6 +117,9 @@ class Program
 			if (args[argIndex] == "--test-character")
 				return CharacterTests.Run();
 
+			if (args[argIndex] == "--test-portability")
+				return PortabilityTests.Run();
+
 			if (args[argIndex] == "--test-rollback")
 				return RollbackTests.Run();
 
@@ -340,6 +343,10 @@ class Program
 	{
 		const int32 suiteCount = 43;
 		int32 suiteFailures = 0;
+
+		Console.WriteLine("=== test-all: portability ===");
+		if (PortabilityTests.Run() != 0)
+			suiteFailures++;
 
 		Console.WriteLine("=== test-all: geometry ===");
 		if (ShapeGeometryTests.Run() != 0)
