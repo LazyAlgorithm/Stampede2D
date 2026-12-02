@@ -19,9 +19,9 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 20;
+	public const uint32 FormatVersion = 21;
 
-	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
 		Writer writer = .(buffer);
 		writer.WriteU32(Magic);
@@ -474,6 +474,20 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(warmStart[i].tangentImpulse);
 		}
 
+		writer.WriteI32((int32)pairs.Count);
+		for (let pair in pairs)
+		{
+			writer.WriteU32(pair.slotA);
+			writer.WriteU32(pair.generationA);
+			writer.WriteI32(pair.colliderA);
+			writer.WriteU32(pair.tokenA);
+			writer.WriteU32(pair.slotB);
+			writer.WriteU32(pair.generationB);
+			writer.WriteI32(pair.colliderB);
+			writer.WriteU32(pair.tokenB);
+			writer.WriteBool(pair.isSensor);
+		}
+
 		// Identity tokens ride along so handles keep their tokens across restore.
 		for (uint32 token in storage.tokens)
 			writer.WriteU32(token);
@@ -483,7 +497,7 @@ public static class PhysicsSnapshot
 			writer.WriteU32(token);
 	}
 
-	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
 		tickCount = 0;
 
@@ -1838,6 +1852,26 @@ public static class PhysicsSnapshot
 			if (!reader.ReadFloat(out tangentImpulse))
 				return false;
 			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
+		}
+
+		int pairCount;
+		if (!reader.ReadI32(out pairCount) || pairCount < 0)
+			return false;
+		pairs.Clear();
+		for (int i = 0; i < pairCount; i++)
+		{
+			PairState pair = .();
+			int colliderA = 0;
+			int colliderB = 0;
+			if (!reader.ReadU32(out pair.slotA) || !reader.ReadU32(out pair.generationA)
+				|| !reader.ReadI32(out colliderA) || !reader.ReadU32(out pair.tokenA)
+				|| !reader.ReadU32(out pair.slotB) || !reader.ReadU32(out pair.generationB)
+				|| !reader.ReadI32(out colliderB) || !reader.ReadU32(out pair.tokenB)
+				|| !reader.ReadBool(out pair.isSensor))
+				return false;
+			pair.colliderA = (int32)colliderA;
+			pair.colliderB = (int32)colliderB;
+			pairs.Add(pair);
 		}
 
 		storage.tokens.Resize(slotCount);

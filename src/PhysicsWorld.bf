@@ -1830,6 +1830,7 @@ public class PhysicsWorld
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity();
 			total += eventBuffer.GetBufferCapacity();
+			total += pairStates.Capacity + nextPairStates.Capacity + observedPairs.Capacity + sweptSensors.Capacity;
 			total += warmStartImpulses.Capacity;
 			total += snapshotBuffer.Capacity;
 			total += constraintGraph.GetBufferCapacity();
@@ -2330,7 +2331,7 @@ public class PhysicsWorld
 	public uint64 ComputeStateHash()
 	{
 		using (syncMonitor.Enter())
-			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses);
+			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses, pairStates);
 	}
 
 	public uint64 ComputeBodyStateHash()
@@ -2350,7 +2351,7 @@ public class PhysicsWorld
 	public void SaveSnapshot()
 	{
 		using (syncMonitor.Enter())
-			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, snapshotBuffer);
+			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, pairStates, snapshotBuffer);
 	}
 
 	public bool RestoreSnapshot()
@@ -2358,7 +2359,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, snapshotBuffer))
+			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, snapshotBuffer))
 				return false;
 
 			tickCount = restoredTick;
@@ -2501,6 +2502,7 @@ public class PhysicsWorld
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
 			// partners before the solver runs.
 			MergeSolidManifolds(sliceCount, deltaTime);
+			UpdatePairStates(sliceCount);
 			WakeJointPartners();
 
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
@@ -2663,15 +2665,20 @@ public class PhysicsWorld
 		}
 	}
 
-	// Serial merge in slice order, which is exactly broadphase pair order. Wake
-	// propagation, event emission and the solid manifold list are all built here so
-	// none of them depends on which worker produced a manifold.
-	private void MergeSolidManifolds(int sliceCount, float deltaTime)
+	private void CaptureAwake()
 	{
 		int bodyCount = storage.generations.Count;
 		awakeAtMerge.Resize(bodyCount);
 		for (int i = 0; i < bodyCount; i++)
 			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
+	}
+
+	// Serial merge in slice order, which is exactly broadphase pair order. Wake
+	// propagation, event emission and the solid manifold list are all built here so
+	// none of them depends on which worker produced a manifold.
+	private void MergeSolidManifolds(int sliceCount, float deltaTime)
+	{
+		CaptureAwake();
 
 		for (int slice = 0; slice < sliceCount; slice++)
 		{

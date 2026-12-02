@@ -480,6 +480,8 @@ Stampede2D.single.bf Whole library as one drop-in file (generated)
   (full guarantee and limits at the top of `src/Queries/ContinuousCollision.bf`).
 - Between steps: `SetPose` teleports, `PrepareQueries` refreshes query data, `RefreshContacts`
   re-detects contacts without simulating and `ProbeBodyContacts` lists a body's touching peers.
+- `PairEvents` reports started/stopped touching transitions (replaced by the next `Step`);
+  `PairTouching` asks about the carried state. There are no stay events.
 - Compound bodies currently collide through their first collider only (queries see all of them).
 - The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
   `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.

@@ -15,12 +15,13 @@ namespace Stampede2D.Serialization;
 // +0.0f), which makes two bit-identical simulations hash identically.
 public static class StateHasher
 {
-	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart)
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs)
 	{
 		uint64 hash = ComputeBodies(storage, tickCount);
 		HashShapes(ref hash, shapes);
 		HashJoints(ref hash, joints);
 		HashWarmStart(ref hash, warmStart);
+		HashPairs(ref hash, pairs);
 		return hash;
 	}
 
@@ -362,6 +363,21 @@ public static class StateHasher
 	// The cached contact impulses decide next tick's trajectory, so a state hash
 	// that ignored them could call two divergent futures identical. The mirror
 	// list is emitted in deterministic manifold order.
+	private static void HashPairs(ref uint64 hash, List<PairState> pairs)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)pairs.Count);
+		for (let pair in pairs)
+		{
+			hash = PhysicsMath.Fnv1aHash(hash, pair.slotA);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.generationA);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)pair.colliderA);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.slotB);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.generationB);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)pair.colliderB);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.isSensor ? (uint8)1 : (uint8)0);
+		}
+	}
+
 	private static void HashWarmStart(ref uint64 hash, List<WarmStartImpulse> warmStart)
 	{
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)warmStart.Count);

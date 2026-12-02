@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (60 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (61 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -9529,6 +9529,50 @@ public struct ContactForceEvent
 	public Vector2D maxForceDirection;
 }
 
+// A collider pair that began or ceased touching. bodyA's token is the lower one;
+// tokens stay valid identifiers after the body is destroyed. removed marks a stop
+// caused by a body or collider no longer existing.
+public struct PairEvent
+{
+	public uint32 bodyA;
+	public uint32 bodyB;
+	public int32 colliderA;
+	public int32 colliderB;
+	public bool started;
+	public bool removed;
+	public bool isSensor;
+}
+
+// A touching collider pair carried between ticks, side A on the lower body slot.
+// Ordered by identity; tokens follow from it and are not hashed.
+public struct PairState
+{
+	public uint32 slotA;
+	public uint32 generationA;
+	public int32 colliderA;
+	public uint32 tokenA;
+	public uint32 slotB;
+	public uint32 generationB;
+	public int32 colliderB;
+	public uint32 tokenB;
+	public bool isSensor;
+
+	public static bool operator<(PairState a, PairState b)
+	{
+		if (a.slotA != b.slotA)
+			return a.slotA < b.slotA;
+		if (a.slotB != b.slotB)
+			return a.slotB < b.slotB;
+		if (a.generationA != b.generationA)
+			return a.generationA < b.generationA;
+		if (a.generationB != b.generationB)
+			return a.generationB < b.generationB;
+		if (a.colliderA != b.colliderA)
+			return a.colliderA < b.colliderA;
+		return a.colliderB < b.colliderB;
+	}
+}
+
 // Reusable per-tick event lists owned by PhysicsWorld. Clear() keeps the
 // capacity of both lists, so a steady-state Step() fills them without allocating.
 public class PhysicsEventBuffer
@@ -9538,12 +9582,15 @@ public class PhysicsEventBuffer
 	public List<Contact2D> contacts = new .() ~ delete _;
 	public List<ContactForceEvent> forceEvents = new .() ~ delete _;
 
+	public List<PairEvent> pairEvents = new .() ~ delete _;
+
 	public void Clear()
 	{
 		contactEvents.Clear();
 		sensorEvents.Clear();
 		contacts.Clear();
 		forceEvents.Clear();
+		pairEvents.Clear();
 	}
 
 	public void AddContact(ContactManifold manifold)
@@ -9597,7 +9644,7 @@ public class PhysicsEventBuffer
 	// Sum of the reusable list capacities, used by the zero-allocation check.
 	public int GetBufferCapacity()
 	{
-		return contactEvents.Capacity + sensorEvents.Capacity + contacts.Capacity + forceEvents.Capacity;
+		return contactEvents.Capacity + sensorEvents.Capacity + contacts.Capacity + forceEvents.Capacity + pairEvents.Capacity;
 	}
 }
 
@@ -20020,6 +20067,7 @@ public class PhysicsWorld
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity();
 			total += eventBuffer.GetBufferCapacity();
+			total += pairStates.Capacity + nextPairStates.Capacity + observedPairs.Capacity + sweptSensors.Capacity;
 			total += warmStartImpulses.Capacity;
 			total += snapshotBuffer.Capacity;
 			total += constraintGraph.GetBufferCapacity();
@@ -20520,7 +20568,7 @@ public class PhysicsWorld
 	public uint64 ComputeStateHash()
 	{
 		using (syncMonitor.Enter())
-			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses);
+			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses, pairStates);
 	}
 
 	public uint64 ComputeBodyStateHash()
@@ -20540,7 +20588,7 @@ public class PhysicsWorld
 	public void SaveSnapshot()
 	{
 		using (syncMonitor.Enter())
-			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, snapshotBuffer);
+			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, pairStates, snapshotBuffer);
 	}
 
 	public bool RestoreSnapshot()
@@ -20548,7 +20596,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, snapshotBuffer))
+			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, snapshotBuffer))
 				return false;
 
 			tickCount = restoredTick;
@@ -20691,6 +20739,7 @@ public class PhysicsWorld
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
 			// partners before the solver runs.
 			MergeSolidManifolds(sliceCount, deltaTime);
+			UpdatePairStates(sliceCount);
 			WakeJointPartners();
 
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
@@ -20853,15 +20902,20 @@ public class PhysicsWorld
 		}
 	}
 
-	// Serial merge in slice order, which is exactly broadphase pair order. Wake
-	// propagation, event emission and the solid manifold list are all built here so
-	// none of them depends on which worker produced a manifold.
-	private void MergeSolidManifolds(int sliceCount, float deltaTime)
+	private void CaptureAwake()
 	{
 		int bodyCount = storage.generations.Count;
 		awakeAtMerge.Resize(bodyCount);
 		for (int i = 0; i < bodyCount; i++)
 			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
+	}
+
+	// Serial merge in slice order, which is exactly broadphase pair order. Wake
+	// propagation, event emission and the solid manifold list are all built here so
+	// none of them depends on which worker produced a manifold.
+	private void MergeSolidManifolds(int sliceCount, float deltaTime)
+	{
+		CaptureAwake();
 
 		for (int slice = 0; slice < sliceCount; slice++)
 		{
@@ -21887,9 +21941,9 @@ extension PhysicsWorld
 	}
 
 	// Reruns broadphase and narrowphase on the current poses without integrating
-	// or solving, and appends contact and sensor events for collider pairs the
-	// buffers do not hold yet (so a second call adds nothing). Nothing hashed
-	// changes. False before the first step or while a new body awaits one.
+	// or solving, appends contact and sensor events for collider pairs the buffers
+	// do not hold yet and pair events for transitions (so a second call adds
+	// nothing). Only the carried pair state changes among hashed data. False before the first step or while a new body awaits one.
 	// As in Step, pairs with no awake body are not reported.
 	public bool RefreshContacts()
 	{
@@ -21902,6 +21956,8 @@ extension PhysicsWorld
 			UpdateBroadphase();
 			queryTreeStale = true;
 			int sliceCount = RunNarrowphase();
+			CaptureAwake();
+			UpdatePairStates(sliceCount);
 
 			knownContacts.Clear();
 			for (let event in eventBuffer.contactEvents)
@@ -22042,7 +22098,8 @@ namespace Stampede2D;
 //  - With the flag on either body: the same between two dynamic bodies, judged
 //    on their straight-line motions of this tick (one pass: a body cut short by
 //    a wall is not re-tested against dynamic bodies).
-// Not covered: sensors, step-motion (target driven) bodies as movers, tunnelling
+// Sensors never cut travel (see PairEvents.bf for pass-through events).
+// Not covered: step-motion (target driven) bodies as movers, tunnelling
 // caused by rotation alone (not swept), and a shape whose centre is already past
 // a surface. Motion under half the shape's half-thickness per tick is not swept;
 // it cannot carry the centre across.
@@ -22158,6 +22215,7 @@ extension PhysicsWorld
 				SweepBodyPair(i, other);
 		}
 
+
 		for (int i = 0; i < count; i++)
 		{
 			if (!IsCcdMover(i))
@@ -22172,6 +22230,8 @@ extension PhysicsWorld
 			// Turn only as far as the travel got, to stay near the swept orientation.
 			storage.rotations[i] = body.startRotation + (storage.rotations[i] - body.startRotation) * body.toi;
 		}
+
+		EmitSweptSensors();
 	}
 
 	private void SweepBodyPair(int indexA, int indexB)
@@ -22188,14 +22248,11 @@ extension PhysicsWorld
 		ConvexProxy extent = default;
 		for (int shapeA = shapes.GetFirstShapeIndex(indexA); shapeA >= 0; shapeA = shapes.GetNextShapeIndex(shapeA))
 		{
-			if (shapes.metas[shapeA].isSensor)
-				continue;
 			float halfWidthA = HalfWidth(shapeA, ref extent);
 
 			for (int shapeB = shapes.GetFirstShapeIndex(indexB); shapeB >= 0; shapeB = shapes.GetNextShapeIndex(shapeB))
 			{
-				if (shapes.metas[shapeB].isSensor
-					|| !shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
+				if (!shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
 					continue;
 
 				CcdBody a = ccdBodies[indexA];
@@ -22203,6 +22260,12 @@ extension PhysicsWorld
 				float thinnest = dynamicB ? Math.Min(halfWidthA, HalfWidth(shapeB, ref extent)) : halfWidthA;
 				if ((a.move - b.move).Length <= thinnest * 0.5f)
 					continue;
+
+				if (shapes.metas[shapeA].isSensor || shapes.metas[shapeB].isSensor)
+				{
+					SweepSensorPair(indexA, shapeA, indexB, shapeB, halfWidthA);
+					continue;
+				}
 
 				for (int partA = 0; partA < PartCount(shapeA); partA++)
 				{
@@ -22628,6 +22691,273 @@ static class ConvexDistance
 		pointA = from.a + (to.a - from.a) * t;
 		pointB = from.b + (to.b - from.b) * t;
 		depth = Math.Max(depth, 0.0f);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Queries/PairEvents.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+// Pair transitions. The touching collider pairs are carried from tick to tick
+// (snapshotted and hashed); each Step and RefreshContacts diffs the narrowphase
+// result against them. A pair the broadphase skips because nothing in it is
+// awake stays touching. A fast body that enters and leaves a sensor within one
+// tick gives a start and a stop (found by the continuous sweep, so under its
+// rules; shortcut: at the start-of-tick orientation, rotation is not swept).
+extension PhysicsWorld
+{
+	private struct SweptSensor
+	{
+		public PairState pair;
+		public float time;
+		public int shapeA; // On the sweeping body
+		public int shapeB;
+
+		public static bool operator<(SweptSensor a, SweptSensor b) => a.pair < b.pair;
+	}
+
+	private List<PairState> pairStates = new .() ~ delete _; // Sorted
+	private List<PairState> nextPairStates = new .() ~ delete _;
+	private List<PairState> observedPairs = new .() ~ delete _;
+	private List<SweptSensor> sweptSensors = new .() ~ delete _;
+
+	// Transitions of the last Step plus any RefreshContacts since; reading does
+	// not consume them. Writes the first output.Length and returns the total.
+	public int PairEvents(Span<PairEvent> output)
+	{
+		using (syncMonitor.Enter())
+		{
+			for (int i = 0; i < Math.Min(eventBuffer.pairEvents.Count, output.Length); i++)
+				output[i] = eventBuffer.pairEvents[i];
+			return eventBuffer.pairEvents.Count;
+		}
+	}
+
+	// Whether any collider pair of the two bodies (by token, either order) with
+	// this sensor flag is currently carried as touching.
+	public bool PairTouching(uint32 bodyA, uint32 bodyB, bool sensor)
+	{
+		using (syncMonitor.Enter())
+		{
+			for (let pair in pairStates)
+			{
+				if (pair.isSensor == sensor && ((pair.tokenA == bodyA && pair.tokenB == bodyB)
+					|| (pair.tokenA == bodyB && pair.tokenB == bodyA)))
+					return true;
+			}
+			return false;
+		}
+	}
+
+	private PairState MakePair(int indexA, int shapeA, int indexB, int shapeB, bool isSensor)
+	{
+		bool swap = indexA > indexB;
+		int low = swap ? indexB : indexA;
+		int high = swap ? indexA : indexB;
+
+		PairState pair = .();
+		pair.slotA = (uint32)low;
+		pair.generationA = storage.generations[low];
+		pair.colliderA = (int32)shapes.metas[swap ? shapeB : shapeA].colliderIndex;
+		pair.tokenA = storage.tokens[low];
+		pair.slotB = (uint32)high;
+		pair.generationB = storage.generations[high];
+		pair.colliderB = (int32)shapes.metas[swap ? shapeA : shapeB].colliderIndex;
+		pair.tokenB = storage.tokens[high];
+		pair.isSensor = isSensor;
+		return pair;
+	}
+
+	// Diffs workerManifolds against the carried pairs. awakeAtMerge must describe
+	// the bodies as the broadphase saw them.
+	private void UpdatePairStates(int sliceCount)
+	{
+		observedPairs.Clear();
+		for (int slice = 0; slice < sliceCount; slice++)
+		{
+			for (let manifold in workerManifolds[slice])
+			{
+				int indexA;
+				int indexB;
+				if (manifold.pointCount > 0 && storage.TryGetIndex(manifold.bodyA, out indexA) && storage.TryGetIndex(manifold.bodyB, out indexB))
+					observedPairs.Add(MakePair(indexA, manifold.shapeA, indexB, manifold.shapeB, manifold.isSensor));
+			}
+		}
+		BroadphaseTree.HeapSort<PairState>(observedPairs);
+
+		nextPairStates.Clear();
+		int old = 0;
+		int seen = 0;
+		while (old < pairStates.Count || seen < observedPairs.Count)
+		{
+			// Chain segments repeat their collider pair.
+			if (seen > 0 && seen < observedPairs.Count && !(observedPairs[seen - 1] < observedPairs[seen]))
+			{
+				seen++;
+				continue;
+			}
+
+			if (seen >= observedPairs.Count || (old < pairStates.Count && pairStates[old] < observedPairs[seen]))
+			{
+				PairState gone = pairStates[old++];
+				bool removed = !PairExists(gone);
+				if (!removed && StaysUnexamined(gone))
+					nextPairStates.Add(gone);
+				else
+					AddPairEvent(gone, false, removed);
+				continue;
+			}
+
+			PairState current = observedPairs[seen++];
+			if (old >= pairStates.Count || current < pairStates[old])
+				AddPairEvent(current, true, false);
+			else if (pairStates[old++].isSensor != current.isSensor)
+			{
+				AddPairEvent(pairStates[old - 1], false, false);
+				AddPairEvent(current, true, false);
+			}
+			nextPairStates.Add(current);
+		}
+		Swap!(pairStates, nextPairStates);
+	}
+
+	private bool PairExists(PairState pair)
+	{
+		return BodyColliderExists(pair.slotA, pair.generationA, pair.colliderA)
+			&& BodyColliderExists(pair.slotB, pair.generationB, pair.colliderB);
+	}
+
+	private bool BodyColliderExists(uint32 slot, uint32 generation, int32 collider)
+	{
+		int index = (int)slot;
+		return index < storage.generations.Count && storage.active[index] && storage.generations[index] == generation
+			&& shapes.FindCollider(index, collider).IsValid;
+	}
+
+	// Both sides asleep or fixed (but not both fixed): the broadphase did not look.
+	private bool StaysUnexamined(PairState pair)
+	{
+		int a = (int)pair.slotA;
+		int b = (int)pair.slotB;
+		return !awakeAtMerge[a] && !awakeAtMerge[b] && !NeverCollide(storage, a, b)
+			&& storage.bodyAABBs[a].Expanded(PhysicsSettings.BroadphaseMargin).Overlaps(storage.bodyAABBs[b]);
+	}
+
+	private void AddPairEvent(PairState pair, bool started, bool removed)
+	{
+		bool swap = pair.tokenA > pair.tokenB;
+		PairEvent event = .();
+		event.bodyA = swap ? pair.tokenB : pair.tokenA;
+		event.bodyB = swap ? pair.tokenA : pair.tokenB;
+		event.colliderA = swap ? pair.colliderB : pair.colliderA;
+		event.colliderB = swap ? pair.colliderA : pair.colliderB;
+		event.started = started;
+		event.removed = removed;
+		event.isSensor = pair.isSensor;
+		eventBuffer.pairEvents.Add(event);
+	}
+
+	// Notes a sensor collider pair the sweep enters from outside; whether it also
+	// leaves is decided once every body's travel has been cut.
+	private void SweepSensorPair(int indexA, int shapeA, int indexB, int shapeB, float halfWidthA)
+	{
+		CcdBody a = ccdBodies[indexA];
+		CcdBody b = ccdBodies[indexB];
+		float first = float.MaxValue;
+		ConvexProxy proxyA = default;
+		ConvexProxy proxyB = default;
+		Vector2D frontA, frontB;
+		for (int partA = 0; partA < PartCount(shapeA); partA++)
+		{
+			for (int partB = 0; partB < PartCount(shapeB); partB++)
+			{
+				BuildShapeProxyAt(shapeA, partA, .Zero, a.startRotation, ref proxyA, out frontA);
+				BuildShapeProxyAt(shapeB, partB, b.start - a.start, b.startRotation, ref proxyB, out frontB);
+				if (ConvexDistance.Compute(&proxyA, .Zero, &proxyB).distance <= 0.0f)
+					return;
+
+				float time;
+				// The distance test rejects an unconverged near miss.
+				if (TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time)
+					&& ConvexDistance.Compute(&proxyA, (a.move - b.move) * time, &proxyB).distance <= 0.0f)
+					first = Math.Min(first, time);
+			}
+		}
+		if (first == float.MaxValue)
+			return;
+
+		SweptSensor swept = .();
+		swept.pair = MakePair(indexA, shapeA, indexB, shapeB, true);
+		swept.time = first;
+		swept.shapeA = shapeA;
+		swept.shapeB = shapeB;
+		sweptSensors.Add(swept);
+	}
+
+	// After the travel cuts: pairs reached before either body stopped, and left
+	// again at the final positions, report a start and a stop.
+	private void EmitSweptSensors()
+	{
+		BroadphaseTree.HeapSort<SweptSensor>(sweptSensors);
+		// Both bodies of a dynamic pair may have swept it.
+		PairState last = default;
+		bool hasLast = false;
+		for (let swept in sweptSensors)
+		{
+			if (hasLast && !(last < swept.pair))
+				continue;
+
+			int indexA = shapes.metas[swept.shapeA].bodyIndex;
+			int indexB = shapes.metas[swept.shapeB].bodyIndex;
+			if ((IsCcdMover(indexA) && swept.time > ccdBodies[indexA].toi)
+				|| (IsCcdMover(indexB) && swept.time > ccdBodies[indexB].toi)
+				|| IsCarried(swept.pair) || StillOverlaps(indexA, swept.shapeA, indexB, swept.shapeB))
+				continue;
+
+			last = swept.pair;
+			hasLast = true;
+			AddPairEvent(swept.pair, true, false);
+			AddPairEvent(swept.pair, false, false);
+		}
+		sweptSensors.Clear();
+	}
+
+	private bool IsCarried(PairState pair)
+	{
+		int low = 0;
+		int high = pairStates.Count;
+		while (low < high)
+		{
+			int middle = (low + high) / 2;
+			if (pairStates[middle] < pair)
+				low = middle + 1;
+			else
+				high = middle;
+		}
+		return low < pairStates.Count && !(pair < pairStates[low]);
+	}
+
+	private bool StillOverlaps(int indexA, int shapeA, int indexB, int shapeB)
+	{
+		CcdBody a = ccdBodies[indexA];
+		CcdBody b = ccdBodies[indexB];
+		Vector2D travel = (storage.positions[indexA] - a.start) - (storage.positions[indexB] - b.start);
+		ConvexProxy proxyA = default;
+		ConvexProxy proxyB = default;
+		Vector2D frontA, frontB;
+		for (int partA = 0; partA < PartCount(shapeA); partA++)
+		{
+			for (int partB = 0; partB < PartCount(shapeB); partB++)
+			{
+				BuildShapeProxyAt(shapeA, partA, .Zero, a.startRotation, ref proxyA, out frontA);
+				BuildShapeProxyAt(shapeB, partB, b.start - a.start, b.startRotation, ref proxyB, out frontB);
+				if (ConvexDistance.Compute(&proxyA, travel, &proxyB).distance <= 0.0f)
+					return true;
+			}
+		}
+		return false;
 	}
 }
 
@@ -23355,9 +23685,9 @@ namespace Stampede2D.Serialization;
 public static class PhysicsSnapshot
 {
 	public const uint32 Magic = 0x32444850; // "PHD2" in little-endian bytes
-	public const uint32 FormatVersion = 20;
+	public const uint32 FormatVersion = 21;
 
-	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static void Save(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
 		Writer writer = .(buffer);
 		writer.WriteU32(Magic);
@@ -23810,6 +24140,20 @@ public static class PhysicsSnapshot
 			writer.WriteFloat(warmStart[i].tangentImpulse);
 		}
 
+		writer.WriteI32((int32)pairs.Count);
+		for (let pair in pairs)
+		{
+			writer.WriteU32(pair.slotA);
+			writer.WriteU32(pair.generationA);
+			writer.WriteI32(pair.colliderA);
+			writer.WriteU32(pair.tokenA);
+			writer.WriteU32(pair.slotB);
+			writer.WriteU32(pair.generationB);
+			writer.WriteI32(pair.colliderB);
+			writer.WriteU32(pair.tokenB);
+			writer.WriteBool(pair.isSensor);
+		}
+
 		// Identity tokens ride along so handles keep their tokens across restore.
 		for (uint32 token in storage.tokens)
 			writer.WriteU32(token);
@@ -23819,7 +24163,7 @@ public static class PhysicsSnapshot
 			writer.WriteU32(token);
 	}
 
-	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<uint8> buffer)
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
 	{
 		tickCount = 0;
 
@@ -25176,6 +25520,26 @@ public static class PhysicsSnapshot
 			warmStart[i] = .(pairKey, subKey, featureId, position, normalImpulse, tangentImpulse);
 		}
 
+		int pairCount;
+		if (!reader.ReadI32(out pairCount) || pairCount < 0)
+			return false;
+		pairs.Clear();
+		for (int i = 0; i < pairCount; i++)
+		{
+			PairState pair = .();
+			int colliderA = 0;
+			int colliderB = 0;
+			if (!reader.ReadU32(out pair.slotA) || !reader.ReadU32(out pair.generationA)
+				|| !reader.ReadI32(out colliderA) || !reader.ReadU32(out pair.tokenA)
+				|| !reader.ReadU32(out pair.slotB) || !reader.ReadU32(out pair.generationB)
+				|| !reader.ReadI32(out colliderB) || !reader.ReadU32(out pair.tokenB)
+				|| !reader.ReadBool(out pair.isSensor))
+				return false;
+			pair.colliderA = (int32)colliderA;
+			pair.colliderB = (int32)colliderB;
+			pairs.Add(pair);
+		}
+
 		storage.tokens.Resize(slotCount);
 		shapes.tokens.Resize(shapes.metas.Count);
 		joints.tokens.Resize(joints.metas.Count);
@@ -25502,12 +25866,13 @@ namespace Stampede2D.Serialization;
 // +0.0f), which makes two bit-identical simulations hash identically.
 public static class StateHasher
 {
-	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart)
+	public static uint64 Compute(BodyStorage storage, ShapeStorage shapes, JointStorage joints, uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs)
 	{
 		uint64 hash = ComputeBodies(storage, tickCount);
 		HashShapes(ref hash, shapes);
 		HashJoints(ref hash, joints);
 		HashWarmStart(ref hash, warmStart);
+		HashPairs(ref hash, pairs);
 		return hash;
 	}
 
@@ -25849,6 +26214,21 @@ public static class StateHasher
 	// The cached contact impulses decide next tick's trajectory, so a state hash
 	// that ignored them could call two divergent futures identical. The mirror
 	// list is emitted in deterministic manifold order.
+	private static void HashPairs(ref uint64 hash, List<PairState> pairs)
+	{
+		hash = PhysicsMath.Fnv1aHash(hash, (uint32)pairs.Count);
+		for (let pair in pairs)
+		{
+			hash = PhysicsMath.Fnv1aHash(hash, pair.slotA);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.generationA);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)pair.colliderA);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.slotB);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.generationB);
+			hash = PhysicsMath.Fnv1aHash(hash, (uint32)pair.colliderB);
+			hash = PhysicsMath.Fnv1aHash(hash, pair.isSensor ? (uint8)1 : (uint8)0);
+		}
+	}
+
 	private static void HashWarmStart(ref uint64 hash, List<WarmStartImpulse> warmStart)
 	{
 		hash = PhysicsMath.Fnv1aHash(hash, (uint32)warmStart.Count);

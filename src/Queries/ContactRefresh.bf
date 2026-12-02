@@ -28,9 +28,9 @@ extension PhysicsWorld
 	}
 
 	// Reruns broadphase and narrowphase on the current poses without integrating
-	// or solving, and appends contact and sensor events for collider pairs the
-	// buffers do not hold yet (so a second call adds nothing). Nothing hashed
-	// changes. False before the first step or while a new body awaits one.
+	// or solving, appends contact and sensor events for collider pairs the buffers
+	// do not hold yet and pair events for transitions (so a second call adds
+	// nothing). Only the carried pair state changes among hashed data. False before the first step or while a new body awaits one.
 	// As in Step, pairs with no awake body are not reported.
 	public bool RefreshContacts()
 	{
@@ -43,6 +43,8 @@ extension PhysicsWorld
 			UpdateBroadphase();
 			queryTreeStale = true;
 			int sliceCount = RunNarrowphase();
+			CaptureAwake();
+			UpdatePairStates(sliceCount);
 
 			knownContacts.Clear();
 			for (let event in eventBuffer.contactEvents)

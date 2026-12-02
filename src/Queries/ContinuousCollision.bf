@@ -21,7 +21,8 @@ namespace Stampede2D;
 //  - With the flag on either body: the same between two dynamic bodies, judged
 //    on their straight-line motions of this tick (one pass: a body cut short by
 //    a wall is not re-tested against dynamic bodies).
-// Not covered: sensors, step-motion (target driven) bodies as movers, tunnelling
+// Sensors never cut travel (see PairEvents.bf for pass-through events).
+// Not covered: step-motion (target driven) bodies as movers, tunnelling
 // caused by rotation alone (not swept), and a shape whose centre is already past
 // a surface. Motion under half the shape's half-thickness per tick is not swept;
 // it cannot carry the centre across.
@@ -137,6 +138,7 @@ extension PhysicsWorld
 				SweepBodyPair(i, other);
 		}
 
+
 		for (int i = 0; i < count; i++)
 		{
 			if (!IsCcdMover(i))
@@ -151,6 +153,8 @@ extension PhysicsWorld
 			// Turn only as far as the travel got, to stay near the swept orientation.
 			storage.rotations[i] = body.startRotation + (storage.rotations[i] - body.startRotation) * body.toi;
 		}
+
+		EmitSweptSensors();
 	}
 
 	private void SweepBodyPair(int indexA, int indexB)
@@ -167,14 +171,11 @@ extension PhysicsWorld
 		ConvexProxy extent = default;
 		for (int shapeA = shapes.GetFirstShapeIndex(indexA); shapeA >= 0; shapeA = shapes.GetNextShapeIndex(shapeA))
 		{
-			if (shapes.metas[shapeA].isSensor)
-				continue;
 			float halfWidthA = HalfWidth(shapeA, ref extent);
 
 			for (int shapeB = shapes.GetFirstShapeIndex(indexB); shapeB >= 0; shapeB = shapes.GetNextShapeIndex(shapeB))
 			{
-				if (shapes.metas[shapeB].isSensor
-					|| !shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
+				if (!shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
 					continue;
 
 				CcdBody a = ccdBodies[indexA];
@@ -182,6 +183,12 @@ extension PhysicsWorld
 				float thinnest = dynamicB ? Math.Min(halfWidthA, HalfWidth(shapeB, ref extent)) : halfWidthA;
 				if ((a.move - b.move).Length <= thinnest * 0.5f)
 					continue;
+
+				if (shapes.metas[shapeA].isSensor || shapes.metas[shapeB].isSensor)
+				{
+					SweepSensorPair(indexA, shapeA, indexB, shapeB, halfWidthA);
+					continue;
+				}
 
 				for (int partA = 0; partA < PartCount(shapeA); partA++)
 				{

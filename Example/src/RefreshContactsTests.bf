@@ -76,12 +76,12 @@ public static class RefreshContactsTests
 		world.SetPosition(follower.id, .(2.2f, 0.0f));
 		Vector2D followerPosition = follower.position;
 		Vector2D cratePosition = crate.position;
-		uint64 hash = world.ComputeStateHash();
+		uint64 hash = world.ComputeBodyStateHash();
 		Check(world.RefreshContacts(), "refresh after move");
 		Check(world.GetContactEventCount() == 1 && PeerCount(world, follower) == 1 && PeerCount(world, crate) == 1, "new contact");
 		Check(follower.position == followerPosition && crate.position == cratePosition
-			&& follower.velocity == .Zero && crate.velocity == .Zero && world.ComputeStateHash() == hash,
-			"refresh changes no state");
+			&& follower.velocity == .Zero && crate.velocity == .Zero && world.ComputeBodyStateHash() == hash,
+			"refresh changes no body state");
 		world.RefreshContacts();
 		Check(world.GetContactEventCount() == 1 && world.GetSensorEventCount() == 0, "idempotent");
 

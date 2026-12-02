@@ -103,6 +103,8 @@ class Program
 			if (args[argIndex] == "--test-refresh-contacts")
 				return RefreshContactsTests.Run();
 
+			if (args[argIndex] == "--test-pair-events")
+				return PairEventTests.Run();
 			if (args[argIndex] == "--test-contact-data")
 				return ContactDataTests.Run();
 
@@ -309,7 +311,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 33;
+		const int32 suiteCount = 34;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -450,6 +452,10 @@ class Program
 
 		Console.WriteLine("=== test-all: contact-data ===");
 		if (ContactDataTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: pair-events ===");
+		if (PairEventTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");
