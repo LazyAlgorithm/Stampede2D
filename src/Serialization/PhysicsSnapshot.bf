@@ -521,7 +521,7 @@ public static class PhysicsSnapshot
 			writer.WriteU32(token);
 	}
 
-	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, List<uint8> buffer)
+	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, Span<uint8> buffer)
 	{
 		tickCount = 0;
 
@@ -1955,7 +1955,7 @@ public static class PhysicsSnapshot
 			if (!reader.ReadU32(out joints.tokens[i]))
 				return false;
 
-		if (reader.failed || reader.position != buffer.Count)
+		if (reader.failed || reader.position != buffer.Length)
 			return false;
 
 		return true;
@@ -2030,14 +2030,15 @@ public static class PhysicsSnapshot
 	}
 
 	// Sequential little-endian writer over a caller-owned reusable buffer.
-	private struct Writer
+	public struct Writer
 	{
 		private List<uint8> buffer;
 
-		public this(List<uint8> buffer)
+		public this(List<uint8> buffer, bool clear = true)
 		{
 			this.buffer = buffer;
-			buffer.Clear();
+			if (clear)
+				buffer.Clear();
 		}
 
 		public void WriteU8(uint8 value)
@@ -2102,13 +2103,13 @@ public static class PhysicsSnapshot
 
 	// Sequential little-endian reader. Every read reports failure instead of
 	// trapping, so a truncated or foreign buffer cannot corrupt the world.
-	private struct Reader
+	public struct Reader
 	{
-		private List<uint8> buffer;
+		private Span<uint8> buffer;
 		public int position;
 		public bool failed;
 
-		public this(List<uint8> buffer)
+		public this(Span<uint8> buffer)
 		{
 			this.buffer = buffer;
 			this.position = 0;
@@ -2117,7 +2118,7 @@ public static class PhysicsSnapshot
 
 		public bool ReadU8(out uint8 value) mut
 		{
-			if (position < 0 || position >= buffer.Count)
+			if (position < 0 || position >= buffer.Length)
 			{
 				failed = true;
 				value = 0;

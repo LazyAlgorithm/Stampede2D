@@ -37,7 +37,8 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
 - **Rope builder** — `Rope.Build(...)` assembles a colliding, self-avoiding rope from capsule links
   pinned end-to-end.
 - **Rollback support** — `SaveSnapshot()` / `RestoreSnapshot()` capture the whole world (including
-  warm-start impulses), and `ComputeStateHash()` produces a compact desync check.
+  warm-start impulses), `SaveState` / `RestoreState` do the same through caller-owned byte spans,
+  and `ComputeStateHash()` produces a compact desync check.
 - **Deterministic command queue** — `PhysicsCommand` mutations carry `(targetTick, sequenceId)` so
   networked peers apply the same input in the same tick order.
 
@@ -467,7 +468,8 @@ world.SetSolverSettings(s);  // false (and no change) when a value is out of ran
 ```
 
 Defaults reproduce the previous behaviour bit for bit. Settings are world configuration, like
-gravity: they are not snapshotted or hashed, so every peer and replay must set the same values.
+gravity: they are not snapshotted or hashed (`SaveState` does carry both), so every peer and replay
+must set the same values.
 Tall stacks need sub-steps; a 20-crate column does not stand with the defaults.
 
 ## Determinism, snapshots and rollback
@@ -491,6 +493,19 @@ uint64 hash = world.ComputeStateHash();
 // Rewind to the saved tick (used by rollback netcode).
 world.RestoreSnapshot();
 ```
+
+For host-owned buffers (and for loading into another world or process) use the byte-span state:
+
+```beef
+uint8[] state = new uint8[world.StateSize]; // exact size right now; delete it when done
+int written = world.SaveState(state);       // -1 if the span is too small
+world.RestoreState(.(state, 0, written));   // exact bytes only; false leaves the world unchanged
+```
+
+It also carries gravity, fixed timestep, world bounds and solver settings. The contact filter
+delegate and queued, not yet applied commands are not included. Tokens are never reused, so objects
+spawned after a restore get new ones (ids repeat). The checksum catches truncation and corruption,
+not a deliberately crafted payload: do not load state from untrusted peers.
 
 Every mutation that needs to be replayed should go through the command queue with an explicit
 target tick and sequence id:

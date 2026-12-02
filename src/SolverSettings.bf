@@ -4,8 +4,8 @@ using Stampede2D.Globals;
 namespace Stampede2D;
 
 // Per-world solver tunables. The defaults reproduce the built-in behaviour bit
-// for bit. Like gravity, they are world configuration: not part of snapshots, so
-// lockstep peers must set the same values.
+// for bit. Like gravity, they are world configuration: not part of snapshots or
+// the hash, so lockstep peers must set the same values (SaveState carries them).
 public struct SolverSettings
 {
 	public int velocityIterations = PhysicsSettings.VelocityIterations;

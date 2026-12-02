@@ -1832,7 +1832,7 @@ public class PhysicsWorld
 			total += eventBuffer.GetBufferCapacity();
 			total += pairStates.Capacity + nextPairStates.Capacity + observedPairs.Capacity + sweptSensors.Capacity;
 			total += warmStartImpulses.Capacity;
-			total += snapshotBuffer.Capacity;
+			total += snapshotBuffer.Capacity + stateBuffer.Capacity;
 			total += constraintGraph.GetBufferCapacity();
 			total += joints.GetBufferCapacity();
 			total += jointSolver.GetBufferCapacity();
@@ -2385,15 +2385,21 @@ public class PhysicsWorld
 			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, snapshotBuffer))
 				return false;
 
-			tickCount = restoredTick;
-			queryTreeStale = true;
-			storage.hasNewBodies = false;
-			eventBuffer.Clear();
-			jointEvents.Clear();
-			RebuildManifoldCache();
-			RequeueJointBreaks();
+			FinishRestore(restoredTick);
 			return true;
 		}
+	}
+
+	// Everything derived from the restored arrays.
+	private void FinishRestore(uint64 restoredTick)
+	{
+		tickCount = restoredTick;
+		queryTreeStale = true;
+		storage.hasNewBodies = false;
+		eventBuffer.Clear();
+		jointEvents.Clear();
+		RebuildManifoldCache();
+		RequeueJointBreaks();
 	}
 
 	public void Simulate()
