@@ -140,6 +140,8 @@ class Program
 			if (args[argIndex] == "--test-rollback")
 				return RollbackTests.Run();
 
+			if (args[argIndex] == "--test-tallow-contract")
+				return TallowConformanceTests.Run();
 			if (args[argIndex] == "--test-provider-state")
 				return ProviderStateTests.Run();
 
@@ -447,7 +449,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 51;
+		const int32 suiteCount = 52;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -628,6 +630,10 @@ class Program
 
 		Console.WriteLine("=== test-all: provider-state ===");
 		if (ProviderStateTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: tallow-contract ===");
+		if (TallowConformanceTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: rollback ===");

@@ -103,7 +103,7 @@ Or launch the compiled binary directly (path depends on platform and config):
 
 ### 4. Run the tests
 
-The example executable contains 51 headless test suites:
+The example executable contains 52 headless test suites:
 
 ```sh
 BeefBuild -config=Release -run -args --test-all
@@ -113,7 +113,7 @@ BeefBuild -config=Release -run -args --test-all
 
 Individual suites can be selected with, for example, `--test-rope`, `--test-determinism`,
 `--test-mt-parity`, `--test-portability`, `--test-joint-stress`, `--test-density`, `--test-world-settings`,
-`--test-showcase`, `--test-readme-snippets` or `--test-sleep-pile`. Run the binary with no arguments
+`--test-showcase`, `--test-tallow-contract`, `--test-readme-snippets` or `--test-sleep-pile`. Run the binary with no arguments
 to start the interactive demo.
 
 ### Demo controls
@@ -379,6 +379,10 @@ world.Distance(shapeA, shapeB, out gap); // negative distance = penetration dept
 ```
 
 ## Contact data and pair events
+
+Pairs with a kinematic body and no dynamic one (kinematic vs static or kinematic) are skipped by
+default. Set `world.reportFixedPairs = true` to get their contacts, sensor events and pair events,
+for example a kinematic character entering a static trigger. It is a world setting, not saved state.
 
 ```beef
 world.SetShapeContactEvents(shape, true, forceThreshold: 10.0f);

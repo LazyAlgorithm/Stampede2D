@@ -148,7 +148,7 @@ extension PhysicsWorld
 	{
 		int a = (int)pair.slotA;
 		int b = (int)pair.slotB;
-		return !awakeAtMerge[a] && !awakeAtMerge[b] && !NeverCollide(storage, a, b)
+		return !awakeAtMerge[a] && !awakeAtMerge[b] && !NeverCollide(storage, a, b, reportFixedPairs)
 			&& storage.bodyAABBs[a].Expanded(PhysicsSettings.BroadphaseMargin).Overlaps(storage.bodyAABBs[b]);
 	}
 

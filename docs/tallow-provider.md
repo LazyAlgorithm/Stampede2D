@@ -2,7 +2,8 @@
 
 How a provider adapter would implement each member of Tallow's
 `Engine/src/Physics/PhysicsWorld2D.bf` (audited 2026-12-02). The adapter is not part of this
-repository, and this mapping has not been run against Tallow's tests (plan item P18).
+repository. `Example --test-tallow-contract` replays Tallow's provider tests through a test-only
+facade built on this mapping (`Example/src/TallowConformanceTests.bf`); it is not Tallow itself.
 
 `world` is a Stampede2D `PhysicsWorld`. Unless noted, Stampede2D takes `BodyId` / `ShapeId` /
 `JointId` while Tallow passes `uint32` tokens: use `GetBodyToken` / `GetJointToken`, and keep a
@@ -12,6 +13,10 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 ## Adapter setup and rules for every call
 
 - `world.useWorldBounds = false` (the default world is a solid 16 x 12 m box).
+- `world.reportFixedPairs = true`: Tallow reports contacts and sensors between static and
+  kinematic bodies. It is not saved state, so set it on every replaying world.
+- Raise `SolverSettings.restitutionThreshold` to 1.0: at the default 0.25, a resting body with
+  restitution 0.5 or more keeps micro-bouncing and never sleeps.
 - Create bodies with `computeMassFromDensity: true` and set collider density to `mass / area`,
   so each collider owns its mass as Tallow expects.
 - Always pass friction, restitution and damping. Stampede2D defaults differ; in particular
@@ -54,7 +59,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `SetFreezeRotation` | `SetFreezeRotation` | **Difference:** stored spin is not cleared and `SetAngularVelocity` still stores a value; the adapter zeroes both. |
 | `SetAllowSleep` | `SetAllowSleep` | |
 | `SetMotion` | `SetMotion(body, motion)` | Same clearing rules. Joints that need a dynamic end are retired. |
-| `BodyStatus` | `TryGetBodyStatus` | Same bits 1-16; -1 when false. Extra bit 32 (`OutOfWorld`): mask it off. |
+| `BodyStatus` | `TryGetBodyStatus` | Same bits 1-16; -1 when false. Mask off bit 32 (`OutOfWorld`), and the CCD bit 2 on static bodies. |
 | `DestroyBody` | `TryDestroyBody` | Also destroys its joints. |
 | `GetPose` | `TryGetPosition`, `TryGetRotation` | |
 | `SetPose` | `SetPose` | Teleport; wakes what slept against the old pose. |
@@ -66,7 +71,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `GetVelocity` / `SetVelocity` | `TryGetVelocity`, `TryGetAngularVelocity` / `SetVelocity`, `SetAngularVelocity` | |
 | `Push` | `ApplyForce`, `ApplyImpulse`, `ApplyTorque`, `ApplyAngularImpulse` | Ignored for non-dynamic bodies; the adapter returns false. Forces last one step. |
 | `PushAtPoint` | `ApplyForceAtPoint`, `ApplyImpulseAtPoint` | **Known gap:** lever arm and rotation pivot are the body origin, not the center of mass. Results differ for offset or compound colliders. |
-| `SleepOperation` | `BodySleepOperation` | 0 sleep, 1 wake, 2 query. |
+| `SleepOperation` | `BodySleepOperation` | 0 sleep, 1 wake, 2 query. A refused sleep still returns true: answer 0 with `IsBodySleeping`. |
 | `WakeBody` | `WakeBody` | |
 | `SetKinematicTarget` | `SetKinematicTarget(body, position, angle)`; `SetStepTarget` for dynamic step motion | |
 
@@ -85,7 +90,7 @@ Queries use `mask` against collider category bits and `exclude` as a body token,
 | `PairEvents` | `PairEvents` | `isSensor`, `started`, `removed`. |
 | `PairTouching` | `PairTouching` | |
 | `ProbeBodyContacts` | `ProbeBodyContacts(token, span)` | Ascending tokens, deduplicated; -1 for a stale token. Detects at current poses rather than reading the last detection. |
-| `DebugLines` | `DebugLines((DebugLineMode)mode, span)` | `DebugLine2D` is two `Vector2D`, layout-compatible. Check mode bits against the README list. |
+| `DebugLines` | `DebugLines((DebugLineMode)mode, span)` | `DebugLine2D` is two `Vector2D`, layout-compatible. Tallow's colliders 1, axes 2, joints 8, contacts 16 are `Shapes`, `Axes`, `Joints`, `Solver`. |
 
 ## Joints
 
@@ -98,6 +103,15 @@ Queries use `mask` against collider category bits and `exclude` as a body token,
 | `ConfigureJoint` | `ConfigureJoint(joint, JointControls)` | `JointConfigError` maps to the first four `PhysicsJointError2D` values. |
 | `JointStatus` | `JointStatus(joint, out bits)` | 1 live, 0 absent, -1 reserved. |
 | `DestroyJoint` | `TryDestroyJoint` | |
+
+## Differences the conformance suite pins
+
+- Point forces pivot on the body origin (see `PushAtPoint`): Tallow's offset-collider case in
+  `PhysicsPointForce2DTest` does not match.
+- Sensor pass-through against static/kinematic bodies is reported even with continuous collision
+  off; Tallow expects nothing then.
+- Rigid joints keep up to 0.005 m / 0.01 rad of slop (plus a tick of drift behind a moving
+  anchor); Tallow's fixed-joint test allows 0.003.
 
 ## Tallow data types
 

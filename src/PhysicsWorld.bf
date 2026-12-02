@@ -146,6 +146,11 @@ public class PhysicsWorld
 	public AABB worldBounds = .(.(0.0f, 0.0f), .(16.0f, 12.0f));
 	public bool useWorldBounds = true;
 
+	// Report contacts, sensors and pair events for pairs with a kinematic body and
+	// no dynamic one (nothing is solved). Off by default. Not part of saved state:
+	// set it the same on every world that replays or restores.
+	public bool reportFixedPairs;
+
 	// Per-world simulation settings. PhysicsSettings supplies the defaults for a
 	// new world, but gravity and the fixed timestep can be retuned per world so
 	// two games (or a 2D/3D pair) never share a global value. Step(float) still
@@ -2801,11 +2806,14 @@ public class PhysicsWorld
 		return sliceCount;
 	}
 
-	// Kinematic and static bodies never collide among themselves.
-	private static bool NeverCollide(BodyStorage storage, int indexA, int indexB)
+	// Kinematic and static bodies never collide among themselves, unless
+	// reportFixedPairs asks for the reports (the solver skips massless pairs).
+	private static bool NeverCollide(BodyStorage storage, int indexA, int indexB, bool reportFixedPairs)
 	{
 		bool fixedA = storage.motions[indexA] == .Kinematic || storage.flags[indexA].HasFlag(.IsStatic);
 		bool fixedB = storage.motions[indexB] == .Kinematic || storage.flags[indexB].HasFlag(.IsStatic);
+		if (reportFixedPairs && !(storage.flags[indexA].HasFlag(.IsStatic) && storage.flags[indexB].HasFlag(.IsStatic)))
+			return false;
 		return fixedA && fixedB;
 	}
 
@@ -2852,7 +2860,7 @@ public class PhysicsWorld
 			uint64 pairKey = context.pairs[pairIndex];
 			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
 			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
-			if (NeverCollide(storage, indexA, indexB))
+			if (NeverCollide(storage, indexA, indexB, context.world.reportFixedPairs))
 				continue;
 			int first = manifolds.Count;
 			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);

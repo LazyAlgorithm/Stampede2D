@@ -100,7 +100,7 @@ extension PhysicsWorld
 			treeBroadphase.QueryAABB(storage.bodyAABBs[index].Expanded(PhysicsSettings.BroadphaseMargin), queryCandidates);
 			for (int other in queryCandidates)
 			{
-				if (other == index || NeverCollide(storage, index, other)
+				if (other == index || NeverCollide(storage, index, other, reportFixedPairs)
 					|| !filter.ShouldCollide(storage.GetCollisionFilter(other))
 					|| joints.SuppressesContact(index, other))
 					continue;
