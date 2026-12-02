@@ -100,6 +100,9 @@ class Program
 			if (args[argIndex] == "--test-sleep-policy")
 				return SleepPolicyTests.Run();
 
+			if (args[argIndex] == "--test-refresh-contacts")
+				return RefreshContactsTests.Run();
+
 			if (args[argIndex] == "--test-ccd")
 				return ContinuousTests.Run();
 
@@ -303,7 +306,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 31;
+		const int32 suiteCount = 32;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: geometry ===");
@@ -436,6 +439,10 @@ class Program
 
 		Console.WriteLine("=== test-all: shape-query ===");
 		if (ShapeQueryTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: refresh-contacts ===");
+		if (RefreshContactsTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

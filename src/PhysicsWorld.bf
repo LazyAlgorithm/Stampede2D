@@ -1908,6 +1908,15 @@ public class PhysicsWorld
 			QueueLocal(PhysicsCommand.SetPosition(id, position));
 	}
 
+	// Teleport: both parts of the pose at once, nothing swept or interpolated.
+	// Drops the body's cached contact impulses and wakes what was around it; joint
+	// anchors are body-local and need no update.
+	public void SetPose(BodyId id, Vector2D position, float rotation)
+	{
+		using (syncMonitor.Enter())
+			QueueLocal(PhysicsCommand.SetPose(id, position, rotation));
+	}
+
 	public void SetVelocity(BodyId id, Vector2D velocity)
 	{
 		using (syncMonitor.Enter())
@@ -2354,6 +2363,8 @@ public class PhysicsWorld
 
 			tickCount = restoredTick;
 			queryTreeStale = true;
+			storage.hasNewBodies = false;
+			eventBuffer.Clear();
 			jointEvents.Clear();
 			RebuildManifoldCache();
 			return true;
@@ -2458,6 +2469,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			ApplyPendingCommands(tickCount);
+			storage.hasNewBodies = false;
 			queryTreeStale = true;
 
 			int count = storage.generations.Count;
@@ -2483,16 +2495,7 @@ public class PhysicsWorld
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
-			int pairCount = ActivePairs.Count;
-			int sliceCount = ComputeSliceCount(pairCount);
-			PrepareSlices(pairCount, sliceCount);
-
-			NarrowphaseContext narrowphaseContext = .();
-			narrowphaseContext.storage = storage;
-			narrowphaseContext.pairs = ActivePairs;
-			narrowphaseContext.slices = workerManifolds;
-			narrowphaseContext.sliceStarts = sliceStarts;
-			jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &narrowphaseContext);
+			int sliceCount = RunNarrowphase();
 
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
@@ -2586,6 +2589,30 @@ public class PhysicsWorld
 		}
 	}
 
+	// Narrowphase of the current candidate pairs into workerManifolds; returns the slice count.
+	private int RunNarrowphase()
+	{
+		int pairCount = ActivePairs.Count;
+		int sliceCount = ComputeSliceCount(pairCount);
+		PrepareSlices(pairCount, sliceCount);
+
+		NarrowphaseContext context = .();
+		context.storage = storage;
+		context.pairs = ActivePairs;
+		context.slices = workerManifolds;
+		context.sliceStarts = sliceStarts;
+		jobs.DispatchRange(0, (int32)sliceCount, => DetectManifoldsSlice, &context);
+		return sliceCount;
+	}
+
+	// Kinematic and static bodies never collide among themselves.
+	private static bool NeverCollide(BodyStorage storage, int indexA, int indexB)
+	{
+		bool fixedA = storage.motions[indexA] == .Kinematic || storage.flags[indexA].HasFlag(.IsStatic);
+		bool fixedB = storage.motions[indexB] == .Kinematic || storage.flags[indexB].HasFlag(.IsStatic);
+		return fixedA && fixedB;
+	}
+
 	// Spreads the candidate pairs over a bounded number of slices. More slices than
 	// pool threads keep the pool's 16-element chunked claiming balanced, while each
 	// slice still writes to its own list.
@@ -2629,11 +2656,7 @@ public class PhysicsWorld
 			uint64 pairKey = context.pairs[pairIndex];
 			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
 			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
-			// Kinematic bodies never collide with static or other kinematic bodies.
-			bool kinematicA = storage.motions[indexA] == .Kinematic;
-			bool kinematicB = storage.motions[indexB] == .Kinematic;
-			if ((kinematicA && (kinematicB || storage.flags[indexB].HasFlag(.IsStatic)))
-				|| (kinematicB && storage.flags[indexA].HasFlag(.IsStatic)))
+			if (NeverCollide(storage, indexA, indexB))
 				continue;
 			CollisionDetector.DetectAll(storage, storage.GetId(indexA), storage.GetId(indexB), manifolds);
 		}
@@ -3328,8 +3351,12 @@ public class PhysicsWorld
 		{
 		case .SetPosition:
 			storage.SetPosition(command.body, command.vector);
+			queryTreeStale = true;
 		case .SetRotation:
 			storage.SetRotation(command.body, command.scalar);
+			queryTreeStale = true;
+		case .SetPose:
+			TeleportBody(command.body, command.vector, command.scalar);
 		case .SetVelocity:
 			storage.SetVelocity(command.body, command.vector);
 		case .SetAngularVelocity:

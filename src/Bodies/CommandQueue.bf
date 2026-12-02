@@ -72,7 +72,8 @@ public enum PhysicsCommandType : uint8
 	SetPositionLocks,
 	SleepBody,
 	SetAllowSleep,
-	SetSleepThresholds
+	SetSleepThresholds,
+	SetPose
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -143,6 +144,19 @@ public struct PhysicsCommand
 		PhysicsCommand command = .();
 		command.type = .SetRotation;
 		command.body = body;
+		command.scalar = rotation;
+		command.targetTick = targetTick;
+		command.sequenceId = sequenceId;
+		return command;
+	}
+
+	// Teleport: vector = position, scalar = rotation.
+	public static PhysicsCommand SetPose(BodyId body, Vector2D position, float rotation, uint64 targetTick = 0, uint32 sequenceId = 0)
+	{
+		PhysicsCommand command = .();
+		command.type = .SetPose;
+		command.body = body;
+		command.vector = position;
 		command.scalar = rotation;
 		command.targetTick = targetTick;
 		command.sequenceId = sequenceId;

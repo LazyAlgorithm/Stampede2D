@@ -123,9 +123,13 @@ public class BodyStorage
 		this.shapes = shapes;
 	}
 
+	// Set by Create, cleared by Step; RefreshContacts refuses while true. Not snapshotted.
+	public bool hasNewBodies;
+
 	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation, bool computeMassFromDensity = false)
 	{
 		int index = AllocateSlot();
+		hasNewBodies = true;
 
 		shapes.RemoveShapesOfBody(index);
 
