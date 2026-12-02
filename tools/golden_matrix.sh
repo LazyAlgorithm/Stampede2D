@@ -2,7 +2,7 @@
 # Builds tools/golden/Program.bf for every target this host can run and diffs each
 # output with Linux x86-64. Results: Example/golden/matrix/<target>.txt.
 #
-#   tools/golden_matrix.sh [linux-x64 windows-x64 android-arm64 android-x64 web-wasm32 macos-x64]
+#   tools/golden_matrix.sh [linux-x64 linux-nothreads windows-x64 android-arm64 android-x64 web-wasm32 macos-x64]
 #
 # Needs: BeefBuild; for Windows, wine and a Windows Beef (WIN_BEEF, WINEPREFIX);
 # for Android, an NDK, a running device or emulator, and Beef's runtime and libffi
@@ -12,7 +12,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 targets=("$@")
-[ ${#targets[@]} -gt 0 ] || targets=(linux-x64 windows-x64 android-arm64 android-x64 web-wasm32)
+[ ${#targets[@]} -gt 0 ] || targets=(linux-x64 linux-nothreads windows-x64 android-arm64 android-x64 web-wasm32)
 beefbuild="${BEEFBUILD:-$(command -v BeefBuild)}"
 out="$root/Example/golden/matrix"
 work="$(mktemp -d)"
@@ -20,7 +20,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/Golden/src"
 cp "$root/Example/golden/linux-x64.txt" "$work/Example.golden"
 cp -r "$root/src" "$root/BeefProj.toml" "$work/"
-cp "$root/tools/golden/Program.bf" "$root/Example/src/DeterminismTests.bf" "$root/Example/src/PortabilityTests.bf" "$work/Golden/src/"
+cp "$root/tools/golden/Program.bf" "$root/Example/src/DeterminismTests.bf" "$root/Example/src/PortabilityTests.bf" \
+	"$root/Example/src/HostingTests.bf" "$work/Golden/src/"
 cat > "$work/BeefSpace.toml" <<TOML
 FileVersion = 1
 [Workspace]
@@ -41,7 +42,7 @@ Stampede2D = "*"
 CLibType = "Dynamic"
 TOML
 
-build() { "$beefbuild" -workspace="$work" -config=Release -platform="$1" -verbosity=quiet; }
+build() { "$beefbuild" -workspace="$work" -config=Release -platform="$1" -verbosity=quiet "${@:2}"; }
 
 android() { # <abi> <triple>
 	local rt="${ANDROID_RT:?set ANDROID_RT}" sdk="${ANDROID_HOME:-$HOME/Android/Sdk}" bin
@@ -65,6 +66,12 @@ for target in "${targets[@]}"; do
 		build Linux64
 		"$work/build/Release_Linux64/Golden/Golden" "$root/Example/golden/linux-x64.txt"
 		"$work/build/Release_Linux64/Golden/Golden" > "$out/$target.txt" ;;
+	linux-nothreads)
+		build Linux64 -define=STAMPEDE_NO_THREADS
+		"$work/build/Release_Linux64/Golden/Golden" --test-hosting
+		"$work/build/Release_Linux64/Golden/Golden" "$root/Example/golden/linux-x64.txt"
+		"$work/build/Release_Linux64/Golden/Golden" > "$out/$target.txt"
+		rm -rf "$work/build" ;;
 	windows-x64)
 		export WINEPREFIX="${WINEPREFIX:-$HOME/.local/share/tallow-win/wine}" WINEDEBUG=-all
 		wine "${WIN_BEEF:-$HOME/.local/share/tallow-win/beef/bin/BeefBuild.exe}" -workspace="Z:${work//\//\\}" \
@@ -75,7 +82,7 @@ for target in "${targets[@]}"; do
 	android-arm64) android arm64-v8a aarch64-linux-android > "$out/$target.txt" ;;
 	android-x64) android x86_64 x86_64-linux-android > "$out/$target.txt" ;;
 	web-wasm32)
-		build wasm32
+		build wasm32 -define=STAMPEDE_NO_THREADS
 		# The JS loader is named Golden.js or just Golden, by Beef version and settings.
 		(cd "$work/build/Release_wasm32/Golden" && js=Golden.js && { [ -f $js ] || js=./Golden; } && "${NODE:-node}" $js) > "$out/$target.txt" ;;
 	macos-x64)

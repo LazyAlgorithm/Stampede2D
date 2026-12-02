@@ -10,6 +10,20 @@ namespace Stampede2D.Threading;
 // needs through `context` and no closure is ever created.
 public typealias RangeBodyFunc = function void(void* context, int32 index);
 
+// A host-owned scheduler that replaces the built-in pool (SetJobExecutor).
+// DispatchRange must run body(context, i) exactly once for every i in
+// [start, start + count), in any order and on any threads, and return only after
+// all of them finished, with their writes visible to the caller. It must not
+// allocate if Step() is to stay allocation free.
+public interface IJobExecutor
+{
+	// Threads that may run range elements, including the caller. Read once, when
+	// the executor is installed; it only affects how work is sliced.
+	int32 ThreadCount { get; }
+
+	void DispatchRange(int32 start, int32 count, RangeBodyFunc body, void* context);
+}
+
 // Persistent zero-allocation worker pool used to fan independent simulation
 // stages across cores.
 //
@@ -29,6 +43,9 @@ public typealias RangeBodyFunc = function void(void* context, int32 index);
 // overlap (the dispatch slot is shared), which callers such as PhysicsWorld
 // guarantee by serializing Step() behind one lock. Stop() likewise must not race
 // an in-flight dispatch.
+//
+// Building with the STAMPEDE_NO_THREADS macro (BeefBuild -define=...) removes all
+// thread creation: every pool then has zero workers and runs inline.
 public class JobSystem
 {
 	// Safety cap for automatic pools so an implausible CPU count reported by the
@@ -39,9 +56,13 @@ public class JobSystem
 	// still guaranteeing that every index of the range runs exactly once.
 	private const int32 RangeClaimSize = 16;
 
+#if !STAMPEDE_NO_THREADS
 	private List<Thread> workers = new .() ~ delete _;
 	private List<WaitEvent> wakeEvents = new .() ~ delete _;
 	private WaitEvent completionEvent;
+#endif
+
+	private IJobExecutor external; // host-owned, never deleted here
 
 	private int32 workerCount;
 	private bool started;
@@ -55,9 +76,11 @@ public class JobSystem
 	// Next unclaimed index (in [0, rangeCount)) and the number of workers that
 	// have not finished the current dispatch. Both are only touched atomically.
 	private int32 nextIndex;
+#if !STAMPEDE_NO_THREADS
 	private int32 remainingWorkers;
 
 	private volatile bool stopRequested;
+#endif
 
 	// Workers owned by the pool, excluding the calling thread.
 	public int32 WorkerCount => workerCount;
@@ -68,6 +91,8 @@ public class JobSystem
 
 	public bool IsRunning => started;
 
+	public bool IsExternal => external != null;
+
 	public this()
 	{
 		Init(ComputeAutomaticWorkerCount());
@@ -76,6 +101,14 @@ public class JobSystem
 	public this(int32 workerCount)
 	{
 		Init(workerCount);
+	}
+
+	// Forwards every dispatch to the host's executor; spawns nothing.
+	public this(IJobExecutor executor)
+	{
+		external = executor;
+		workerCount = Math.Clamp(executor.ThreadCount - 1, 0, MaxWorkers);
+		started = true;
 	}
 
 	public ~this()
@@ -88,10 +121,14 @@ public class JobSystem
 	// inline single-thread mode.
 	public static int32 ComputeAutomaticWorkerCount()
 	{
+#if STAMPEDE_NO_THREADS
+		return 0;
+#else
 		int32 cpus = Platform.BfpSystem_GetNumLogicalCPUs(null);
 		if (cpus <= 1)
 			return 0;
 		return Math.Clamp(cpus - 1, 0, MaxWorkers);
+#endif
 	}
 
 	// Runs `body(context, start + i)` for every i in [0, count). Blocks until all
@@ -107,6 +144,12 @@ public class JobSystem
 		if (count <= 0)
 			return;
 
+		if (external != null)
+		{
+			external.DispatchRange(start, count, body, context);
+			return;
+		}
+
 		if (workerCount == 0)
 		{
 			for (int32 i = 0; i < count; i++)
@@ -114,6 +157,7 @@ public class JobSystem
 			return;
 		}
 
+#if !STAMPEDE_NO_THREADS
 		// Publish the dispatch, then the SeqCst exchanges reset the atomic
 		// counters and hand the release edge to every thread that claims work.
 		rangeStart = start;
@@ -130,6 +174,7 @@ public class JobSystem
 		ExecuteRange();
 
 		completionEvent.WaitFor();
+#endif
 	}
 
 	public void DispatchRange(int32 start, int32 count, RangeBodyFunc body)
@@ -145,7 +190,8 @@ public class JobSystem
 			return;
 		started = false;
 
-		if (workerCount == 0)
+#if !STAMPEDE_NO_THREADS
+		if (workerCount == 0 || external != null)
 			return;
 
 		stopRequested = true;
@@ -167,14 +213,18 @@ public class JobSystem
 		wakeEvents.Clear();
 
 		DeleteAndNullify!(completionEvent);
+#endif
 	}
 
 	private void Init(int32 requestedWorkerCount)
 	{
 		Debug.Assert(requestedWorkerCount >= 0);
-
-		workerCount = Math.Clamp(requestedWorkerCount, 0, MaxWorkers);
 		started = true;
+
+#if STAMPEDE_NO_THREADS
+		workerCount = 0;
+#else
+		workerCount = Math.Clamp(requestedWorkerCount, 0, MaxWorkers);
 
 		if (workerCount == 0)
 			return;
@@ -194,7 +244,10 @@ public class JobSystem
 			workers.Add(thread);
 			thread.Start(false);
 		}
+#endif
 	}
+
+#if !STAMPEDE_NO_THREADS
 
 	// Worker loop: sleep until a dispatch or shutdown wake-up arrives, drain the
 	// range, then publish completion. The wake event is auto-reset, so exactly
@@ -234,4 +287,5 @@ public class JobSystem
 				body(context, start + i);
 		}
 	}
+#endif
 }

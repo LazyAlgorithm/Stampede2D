@@ -14,6 +14,8 @@ class Program
 {
 	public static int Main(String[] args)
 	{
+		if (args.Count > 0 && args[0] == "--test-hosting")
+			return HostingTests.Run();
 		if (args.Count > 0)
 			return PortabilityTests.Run() | DeterminismTests.GoldenHash(true, args[0]);
 		DeterminismTests.GoldenHash(false, default);

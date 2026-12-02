@@ -209,7 +209,23 @@ class Program
 `Step(dt)` advances the world exactly once with the delta you pass, which is what a lockstep or
 rollback client should use. For interactive apps, `world.Simulate()` starts a fixed loop on a
 background thread using `world.fixedDeltaTime` (60 Hz by default); call `world.Stop()` before
-disposing the world.
+disposing the world. `Simulate()` is meant for the demo; embedded hosts call `Step()` themselves.
+
+### Hosting and threads
+
+- **Thread budget:** `workerCount` (constructor or `SetWorkerCount`) is the number of threads the
+  world may use besides the one calling `Step()`.
+- **Host scheduler:** `SetJobExecutor(executor)` runs the parallel stages on your own
+  `IJobExecutor` (see its contract in `src/Threading/JobSystem.bf`); `null` returns to inline mode.
+  Create the world with `workerCount: 0` first so no pool is spawned.
+- **No threads (e.g. Web):** build with `BeefBuild -define=STAMPEDE_NO_THREADS`. Every world runs
+  inline and `Simulate()` does not exist. `tools/golden_matrix.sh linux-nothreads` checks it.
+- **Thread safety:** the thread that owns a world (normally the main thread) makes all calls on
+  it, including queries and state calls. `Step()` may run on another thread or in a host job if
+  nothing else touches the world until it returns. If that job belongs to the installed executor,
+  the executor must support nested dispatch.
+
+Results are identical for every worker count and executor (`--test-hosting`).
 
 Positions and rotations are interpolated between the last two physics ticks for smooth rendering:
 
@@ -492,7 +508,7 @@ The same inputs give the same state hashes, and the same `SaveState` bytes, on t
 | macOS x86-64 | Intel macOS virtual machine |
 | Android x86_64 | emulator |
 | Android arm64-v8a | the same emulator's ARM translation, not ARM hardware |
-| Web (wasm32) | Node, single-threaded runtime only |
+| Web (wasm32) | Node, single-threaded runtime, `STAMPEDE_NO_THREADS` |
 
 Each run covers the 512-body golden scene (1800 ticks), a scene with joints (600 ticks) and the
 saved state bytes; outputs are in `Example/golden/matrix/`. Native targets also check 4 workers

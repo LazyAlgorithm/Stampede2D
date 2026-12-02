@@ -18,10 +18,17 @@ public enum WorldBoundsMode : uint8
 	Unbounded
 }
 
+// Thread-safety contract: the thread that owns a world (normally the main thread)
+// makes every call on it - mutators, queries and state calls. Step() may instead
+// run on another thread or inside a host job, as long as nothing else touches the
+// world until it returns and the host synchronizes that hand-off. Separate worlds
+// are independent. Results never depend on the worker count or the executor.
 public class PhysicsWorld
 {
+#if !STAMPEDE_NO_THREADS
 	private volatile bool running = false;
 	private Thread simThread ~ delete _;
+#endif
 	private Monitor syncMonitor = new .() ~ delete _;
 
 	private ShapeStorage shapes = new .() ~ delete _;
@@ -204,8 +211,8 @@ public class PhysicsWorld
 	// reached immediately instead of growing every slice on its first contact.
 	private const int SliceListReserve = 8;
 
-	// workerCount -1 selects the automatic "logical CPUs - 1" pool; 0 selects the
-	// deterministic inline parity mode.
+	// workerCount is the thread budget besides the caller of Step(): -1 selects the
+	// automatic "logical CPUs - 1" pool; 0 selects the deterministic inline mode.
 	public this(int32 workerCount = -1)
 	{
 		storage = new .(shapes);
@@ -224,13 +231,27 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			int32 resolved = ResolveWorkerCount(workerCount);
-			if (jobs.WorkerCount == resolved)
+			if (!jobs.IsExternal && jobs.WorkerCount == resolved)
 				return;
 
 			// Deleting the pool joins its workers. The monitor guarantees no Step()
 			// is in flight while it happens.
 			delete jobs;
 			jobs = new .(resolved);
+			ResetSlices();
+		}
+	}
+
+	// Runs the parallel stages on the host's scheduler instead of the built-in pool;
+	// null returns to inline mode. The caller keeps ownership and must keep the
+	// executor alive while installed. If Step() itself runs inside one of that
+	// executor's jobs, the executor must support nested dispatch.
+	public void SetJobExecutor(IJobExecutor executor)
+	{
+		using (syncMonitor.Enter())
+		{
+			delete jobs;
+			jobs = (executor != null) ? new JobSystem(executor) : new JobSystem((int32)0);
 			ResetSlices();
 		}
 	}
@@ -2402,6 +2423,9 @@ public class PhysicsWorld
 		RequeueJointBreaks();
 	}
 
+#if !STAMPEDE_NO_THREADS
+	// Background wall-clock loop for the Example demo. Embedded hosts do not need
+	// it: they call Step() themselves (see FixedStepAccumulator).
 	public void Simulate()
 	{
 		if (running)
@@ -2412,9 +2436,12 @@ public class PhysicsWorld
 		simThread = new Thread(new => physicsLoop);
 		simThread.Start(false);
 	}
+#endif
 
+	// Ends Simulate(); does nothing if it was never started.
 	public void Stop()
 	{
+#if !STAMPEDE_NO_THREADS
 		if (!running)
 			return;
 
@@ -2425,8 +2452,10 @@ public class PhysicsWorld
 			DeleteAndNullify!(simThread);
 		}
 		stopwatch.Stop();
+#endif
 	}
 
+#if !STAMPEDE_NO_THREADS
 	private void physicsLoop()
 	{
 		double nextStepTime = stopwatch.Elapsed.TotalSeconds;
@@ -2453,6 +2482,7 @@ public class PhysicsWorld
 			}
 		}
 	}
+#endif
 
 	// Stage context passed by pointer to the dispatch callbacks. Function pointers
 	// and a shared read-only context (never a delegate) keep every DispatchRange

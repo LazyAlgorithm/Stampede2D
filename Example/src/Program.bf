@@ -49,6 +49,9 @@ class Program
 			if (args[argIndex] == "--test-jobsystem")
 				return JobSystemTests.Run();
 
+			if (args[argIndex] == "--test-hosting")
+				return HostingTests.Run();
+
 			if (args[argIndex] == "--test-mt-parity")
 				return MTParityTests.Run();
 
@@ -382,6 +385,10 @@ class Program
 
 		Console.WriteLine("=== test-all: compound ===");
 		if (CompoundTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: hosting ===");
+		if (HostingTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: mt-parity ===");
