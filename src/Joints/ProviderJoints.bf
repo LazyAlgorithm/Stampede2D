@@ -53,7 +53,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, frameA.position, frameB.position) || !Finite(frameA.rotation) || !Finite(frameB.rotation))
-					return .Invalid;
+					return Checked(.Invalid);
 				WeldJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -72,7 +72,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB))
-					return .Invalid;
+					return Checked(.Invalid);
 				RevoluteJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -95,7 +95,7 @@ namespace Stampede2D
 				Vector2D unitA = axisA;
 				Vector2D unitB = axisB;
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !TryUnitAxis(ref unitA) || !TryUnitAxis(ref unitB))
-					return .Invalid;
+					return Checked(.Invalid);
 				PrismaticJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -114,7 +114,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !NonNegative(maxLength))
-					return .Invalid;
+					return Checked(.Invalid);
 				DistanceJointDef def = .Rope(bodyA, bodyB, anchorA, anchorB, maxLength);
 				def.collideConnected = collideConnected;
 				return FinishProviderJoint(joints.CreateDistanceJoint(def), bodyA, bodyB);
@@ -128,7 +128,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !NonNegative(length) || !NonNegative(stiffness) || !NonNegative(damping))
-					return .Invalid;
+					return Checked(.Invalid);
 				DistanceJointDef def = .Hard(bodyA, bodyB, anchorA, anchorB, length);
 				def.collideConnected = collideConnected;
 				JointId id = FinishProviderJoint(joints.CreateDistanceJoint(def), bodyA, bodyB);

@@ -65,7 +65,10 @@ extension PhysicsWorld
 	public bool SetSolverSettings(SolverSettings settings)
 	{
 		if (!settings.IsValid)
+		{
+			Report(.InvalidSettings, "solver settings rejected");
 			return false;
+		}
 		using (syncMonitor.Enter())
 			solverTunables = settings;
 		return true;

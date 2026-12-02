@@ -151,16 +151,17 @@ extension PhysicsWorld
 		if (!(Math.Abs(origin.x) <= float.MaxValue && Math.Abs(origin.y) <= float.MaxValue
 			&& Math.Abs(direction.x) <= float.MaxValue && Math.Abs(direction.y) <= float.MaxValue
 			&& distance >= 0.0f && distance <= float.MaxValue))
-			return -1;
+			return InvalidQuery();
 
 		// Pre-scale so squaring a huge or tiny direction cannot overflow.
 		float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
 		if (scale == 0.0f)
-			return -1;
+			return InvalidQuery();
 		Vector2D unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
 
 		using (syncMonitor.Enter())
 		{
+			queryCount++;
 			SyncQueryTree();
 
 			// shortcut: the tree segment is capped so its separating-axis products
@@ -221,6 +222,12 @@ extension PhysicsWorld
 		}
 		if (place < hits.Length)
 			hits[place] = hit;
+	}
+
+	private int InvalidQuery()
+	{
+		Report(.InvalidQuery, "query rejected: non-finite or degenerate input");
+		return -1;
 	}
 
 	// shortcut: any step, restore or shape change costs one O(bodies) refresh on

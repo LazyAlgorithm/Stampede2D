@@ -504,6 +504,42 @@ Mode bits: `Shapes` (1), `Axes` (2), `Joints` (8), `Solver` (16, crosses at solv
 normals), `AABBs` (64), `Tree` (128), `Islands` (256, awake islands only). Contact bits show the last
 `Step()`, so they are stale between `RestoreSnapshot` and the next step.
 
+## Profiler, memory and diagnostics
+
+Give the world a non-decreasing clock to time the 11 `Step()` stages; the unit is yours. Timings,
+counters and diagnostics are never hashed or snapshotted.
+
+```bf
+world.profilerClock = => NowMicros; // function uint64()
+world.Step();
+uint64 solve = world.LastStepTimings[.VelocitySolve]; // also .Total
+PhysicsCounters counters = world.GetCounters(); // bodies, awakeBodies, pairs, manifolds, colors, joints, treeNodes, queries
+PhysicsMemoryStats memory = world.GetMemoryStats(); // bytes per subsystem and TotalBytes
+world.Reserve(bodies, colliders, joints, pairs); // grow up front
+```
+
+`queries` counts since the last `Step`. Memory stats are list capacities (dictionaries by entry count),
+without object headers, joint graph dictionaries or effector tables.
+
+Invalid input is refused and recorded as `PhysicsDiagnostic { code, message, body }`. `DiagnosticCount`
+is the total since `ClearDiagnostics()`; `Diagnostics(span)` copies the newest 64, oldest first.
+Commands (including queued network commands) are checked when applied.
+
+| Code | Reported when |
+|------|---------------|
+| `InvalidBody`, `InvalidShape`, `InvalidJoint` | a stale or foreign handle |
+| `InvalidJointDefinition` | a joint could not be created (the failed `Add*Joint` still uses up a slot) |
+| `InvalidJointSettings` | a joint reconfiguration was refused |
+| `NonFiniteValue` | NaN anywhere; infinity in motion, mass, position or gravity input |
+| `NegativeValue` | negative mass, density or reserve count |
+| `InvalidDimension`, `InvalidGeometry` | a collider size or vertex list that cannot be used |
+| `InvalidTimeStep` | `Step(dt)`, `fixedDeltaTime` or `tickRate` not positive and finite |
+| `InvalidSettings` | solver, material or world-bounds settings out of range |
+| `InvalidQuery` | a query with unusable arguments (it returns -1 or false) |
+
+Not covered: numeric fields inside joint definitions, and the other `bool`-returning setters
+(contact events, one-way, effectors), which only return `false`.
+
 ## Determinism, snapshots and rollback
 
 Physics is stepped with the delta you provide, so a tick is a pure function of the current state and

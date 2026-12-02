@@ -38,20 +38,20 @@ extension PhysicsWorld
 		Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(centre) || !(Math.Abs(angle) <= float.MaxValue) || !(distance >= 0.0f && distance <= float.MaxValue))
-			return -1;
+			return InvalidQuery();
 
 		Vector2D unit = .Zero;
 		if (distance > 0.0f)
 		{
 			float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
 			if (!IsFinite(direction) || scale == 0.0f)
-				return -1;
+				return InvalidQuery();
 			unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
 		}
 
 		ConvexProxy query = default;
 		if (!BuildQueryProxy(desc, angle, ref query))
-			return -1;
+			return InvalidQuery();
 
 		return QueryProxy(&query, centre, unit, distance, hits, mask, exclude, sensors);
 	}
@@ -60,7 +60,7 @@ extension PhysicsWorld
 	public int OverlapPoint(Vector2D point, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(point))
-			return -1;
+			return InvalidQuery();
 
 		ConvexProxy query = default;
 		query.Add(.Zero);
@@ -71,7 +71,7 @@ extension PhysicsWorld
 	public int OverlapAABB(AABB region, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(region.min) || !IsFinite(region.max) || !region.IsValid)
-			return -1;
+			return InvalidQuery();
 
 		Vector2D centre = region.Center;
 		Vector2D half = region.Extents;
@@ -89,13 +89,20 @@ extension PhysicsWorld
 	{
 		closest = .Zero;
 		if (!IsFinite(point))
+		{
+			InvalidQuery();
 			return false;
+		}
 
 		using (syncMonitor.Enter())
 		{
 			int index;
 			if (!shapes.TryGetMeta(shape, out index))
+			{
+				Report(.InvalidShape, "query rejected: stale or invalid collider");
 				return false;
+			}
+			queryCount++;
 
 			ConvexProxy query = default;
 			query.Add(.Zero);
@@ -126,7 +133,11 @@ extension PhysicsWorld
 			bool validA = shapes.TryGetMeta(shapeA, out indexA);
 			bool validB = shapes.TryGetMeta(shapeB, out indexB);
 			if (!validA || !validB)
+			{
+				Report(.InvalidShape, "query rejected: stale or invalid collider");
 				return false;
+			}
+			queryCount++;
 
 			Vector2D origin = storage.positions[shapes.metas[indexA].bodyIndex];
 			ConvexProxy a = default;
@@ -301,6 +312,7 @@ extension PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 		{
+			queryCount++;
 			SyncQueryTree();
 
 			Vector2D min = query.points[0];

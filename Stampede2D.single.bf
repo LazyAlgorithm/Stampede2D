@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (74 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (76 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -10810,6 +10810,568 @@ extension PhysicsWorld
 
 
 // ---------------------------------------------------------------------------
+// src/Debug/Diagnostics.bf
+// ---------------------------------------------------------------------------
+namespace Stampede2D;
+
+public enum DiagnosticCode : uint8
+{
+	None,
+	InvalidBody,
+	InvalidShape,
+	InvalidJoint,
+	InvalidJointDefinition,
+	InvalidJointSettings,
+	NonFiniteValue,
+	NegativeValue,
+	InvalidDimension,
+	InvalidGeometry,
+	InvalidTimeStep,
+	InvalidSettings,
+	InvalidQuery
+}
+
+// message is a literal, so reporting never allocates. body is Invalid when the
+// input does not name one.
+public struct PhysicsDiagnostic
+{
+	public DiagnosticCode code;
+	public StringView message;
+	public BodyId body;
+}
+
+// The 11 stages of Step(), in execution order. Queued commands count towards
+// VelocityIntegration; with substeps, the stages inside the loop accumulate.
+public enum StepStage
+{
+	VelocityIntegration,
+	Broadphase,
+	Narrowphase,
+	Merge,
+	Coloring,
+	ConstraintBuild,
+	VelocitySolve,
+	PositionIntegration,
+	PositionSolve,
+	Continuous,
+	Finalize
+}
+
+// Elapsed clock units of the last Step() per stage, all zero without a clock.
+public struct StepTimings
+{
+	public const int StageCount = 11;
+	public uint64[StageCount] stages;
+
+	public uint64 this[StepStage stage] => stages[(int)stage];
+
+	public uint64 Total
+	{
+		get
+		{
+			uint64 total = 0;
+			for (int i = 0; i < StageCount; i++)
+				total += stages[i];
+			return total;
+		}
+	}
+}
+
+public struct PhysicsCounters
+{
+	public int bodies;
+	public int awakeBodies; // non-static and not sleeping
+	public int pairs;
+	public int manifolds;
+	public int colors;
+	public int joints;
+	public int treeNodes; // current only with the tree broadphase or after a query
+	public int queries; // since the last Step() began
+}
+
+// Reserved bytes (list capacity * element stride) per subsystem.
+// shortcut: object headers, joint graph dictionaries and effector tables are not
+// counted, and dictionaries/sets count entries only; extend if a budget needs them.
+public struct PhysicsMemoryStats
+{
+	public int bodySlots;
+	public int bodyCapacity;
+	public int bodyBytes;
+	public int shapeBytes;
+	public int jointBytes;
+	public int broadphaseBytes;
+	public int contactBytes;
+	public int solverBytes;
+	public int otherBytes;
+
+	public int TotalBytes => bodyBytes + shapeBytes + jointBytes + broadphaseBytes + contactBytes + solverBytes + otherBytes;
+}
+
+static class MemorySize
+{
+	public static int Of<T>(List<T> list) => list.Capacity * strideof(T);
+}
+
+extension PhysicsWorld
+{
+	public const int DiagnosticCapacity = 64;
+
+	// Neither the clock, the timings, the counters nor the diagnostics are part of
+	// the hash or the snapshot. The clock only has to be non-decreasing.
+	public function uint64() profilerClock;
+	private StepTimings stepTimings;
+	private uint64 stageMark;
+	private int queryCount;
+
+	private PhysicsDiagnostic[DiagnosticCapacity] diagnosticRing;
+	private int diagnosticTotal;
+
+	public StepTimings LastStepTimings
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return stepTimings;
+		}
+	}
+
+	// Reports since the last ClearDiagnostics(), including ones the ring dropped.
+	public int DiagnosticCount
+	{
+		get
+		{
+			using (syncMonitor.Enter())
+				return diagnosticTotal;
+		}
+	}
+
+	// The newest DiagnosticCapacity reports, oldest first. Writes what fits and
+	// returns how many are retained.
+	public int Diagnostics(Span<PhysicsDiagnostic> output)
+	{
+		using (syncMonitor.Enter())
+		{
+			int retained = Math.Min(diagnosticTotal, DiagnosticCapacity);
+			int first = diagnosticTotal - retained;
+			for (int i = 0; i < Math.Min(retained, output.Length); i++)
+				output[i] = diagnosticRing[(first + i) % DiagnosticCapacity];
+			return retained;
+		}
+	}
+
+	public void ClearDiagnostics()
+	{
+		using (syncMonitor.Enter())
+			diagnosticTotal = 0;
+	}
+
+	private void Report(DiagnosticCode code, StringView message, BodyId body = .Invalid)
+	{
+		using (syncMonitor.Enter())
+		{
+			PhysicsDiagnostic diagnostic = .();
+			diagnostic.code = code;
+			diagnostic.message = message;
+			diagnostic.body = body;
+			diagnosticRing[diagnosticTotal % DiagnosticCapacity] = diagnostic;
+			diagnosticTotal++;
+		}
+	}
+
+	private static bool IsFinite(float value) => Math.Abs(value) <= float.MaxValue;
+	private static bool IsPositive(float value) => value > 0.0f && value <= float.MaxValue;
+	private static bool IsNonNegative(float value) => value >= 0.0f && value <= float.MaxValue;
+
+	private bool CheckBodyInput(Vector2D position, float mass, float gravityScale)
+	{
+		if (!IsFinite(position.x) || !IsFinite(position.y) || !IsFinite(mass) || !IsFinite(gravityScale))
+			Report(.NonFiniteValue, "body not created: non-finite position, mass or gravity scale");
+		else if (mass < 0.0f)
+			Report(.NegativeValue, "body not created: negative mass");
+		else
+			return true;
+		return false;
+	}
+
+	// Shared checks of every collider creation call.
+	private bool CheckCollider(BodyId id, bool dimensionsValid, Vector2D offset, float density)
+	{
+		if (!storage.IsValid(id))
+			Report(.InvalidBody, "collider not added: stale or invalid body", id);
+		else if (!IsFinite(offset.x) || !IsFinite(offset.y) || !IsFinite(density))
+			Report(.NonFiniteValue, "collider not added: non-finite offset or density", id);
+		else if (density < 0.0f)
+			Report(.NegativeValue, "collider not added: negative density", id);
+		else if (!dimensionsValid)
+			Report(.InvalidDimension, "collider not added: size must be positive and finite", id);
+		else
+			return true;
+		return false;
+	}
+
+	private bool CheckVertices(BodyId id, Span<Vector2D> vertices)
+	{
+		for (let vertex in vertices)
+		{
+			if (!IsFinite(vertex.x) || !IsFinite(vertex.y))
+			{
+				Report(.NonFiniteValue, "collider not added: non-finite vertex", id);
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private ShapeId CheckGeometry(ShapeId shape, BodyId id)
+	{
+		if (!shape.IsValid)
+			Report(.InvalidGeometry, "collider not added: rejected geometry", id);
+		return shape;
+	}
+
+	private bool CheckShapeSetting(bool ok, ShapeId shape)
+	{
+		if (!ok)
+		{
+			if (storage.IsShapeValid(shape))
+				Report(.InvalidSettings, "collider setting rejected");
+			else
+				Report(.InvalidShape, "stale or invalid collider");
+		}
+		return ok;
+	}
+
+	private bool CheckBodySetting(bool ok, BodyId id)
+	{
+		if (!ok)
+		{
+			if (storage.IsValid(id))
+				Report(.InvalidSettings, "body collider setting rejected (bad value or no colliders)", id);
+			else
+				Report(.InvalidBody, "stale or invalid body", id);
+		}
+		return ok;
+	}
+
+	private JointId Checked(JointId id)
+	{
+		int index;
+		if (!joints.TryGetMeta(id, out index))
+			Report(.InvalidJointDefinition, "joint not created: invalid bodies, referenced joints or settings");
+		return id;
+	}
+
+	// Applied to every command, local or networked, so peers reject the same ones.
+	private bool CheckCommand(PhysicsCommand command)
+	{
+		// strict: motion and mass payloads must be finite. The rest are settings
+		// where infinity is a legal "no limit", so only NaN is rejected.
+		bool strict = false;
+		switch (command.type)
+		{
+		case .SetPosition, .SetRotation, .SetPose, .SetVelocity, .SetAngularVelocity, .SetMass, .SetMassProperties,
+			.SetCentreOfMass, .SetAdditionalMass, .SetGravityScale, .SetLinearDamping, .SetAngularDamping,
+			.SetShapeDensity, .SetKinematicTarget, .SetStepTarget, .ApplyForce, .ApplyTorque, .ApplyForceAtPoint,
+			.ApplyImpulse, .ApplyImpulseAtPoint, .ApplyAngularImpulse, .SetJointTarget:
+			strict = true;
+		default:
+		}
+
+		switch (command.type)
+		{
+		case .None, .CreateJoint, .CreateRevoluteJoint, .CreateMouseJoint, .CreateDampedRotarySpring, .CreateRotaryLimit,
+			.CreateSimpleMotor, .CreatePrismaticJoint, .CreateWheelJoint, .CreateWeldJoint, .CreateFrictionJoint,
+			.CreateMotorJoint, .CreatePulleyJoint, .CreateGearJoint, .CreateGrooveJoint, .CreateRatchetJoint,
+			.CreateGenericJoint:
+			// Checked after applying, which releases the reserved slot on failure.
+			return true;
+		case .RemoveShape, .SetShapeDensity:
+			if (!storage.IsShapeValid(command.shape))
+			{
+				Report(.InvalidShape, "command ignored: stale or invalid collider");
+				return false;
+			}
+		case .DestroyJoint, .SetJointEnabled, .SetJointBreakThresholds, .SetJointMotor, .SetJointLimits, .SetJointTarget,
+			.WakeJoint, .SetJointSuspension, .SetJointWeldSoftness, .SetJointFrictionLimits, .SetJointMotorTarget,
+			.SetJointMotorLimits, .ConfigureJoint, .SetJointAnchors, .SetJointAxis, .SetJointFrames:
+			int index;
+			if (!joints.TryGetMeta(command.joint, out index))
+			{
+				// A solver break of an already destroyed joint is not a host error.
+				if (command.type != .DestroyJoint || !command.boolValue)
+					Report(.InvalidJoint, "command ignored: stale or invalid joint");
+				return false;
+			}
+		default:
+			if (!storage.IsValid(command.body))
+			{
+				Report(.InvalidBody, "command ignored: stale or invalid body", command.body);
+				return false;
+			}
+		}
+
+		float[6] values = .(command.vector.x, command.vector.y, command.point.x, command.point.y, command.scalar, command.scalar2);
+		for (float value in values)
+		{
+			if (value.IsNaN || (strict && !IsFinite(value)))
+			{
+				Report(.NonFiniteValue, "command ignored: non-finite value", command.body);
+				return false;
+			}
+		}
+
+		if ((command.type == .SetMass || command.type == .SetShapeDensity || command.type == .SetMassProperties) && command.scalar < 0.0f)
+		{
+			Report(.NegativeValue, "command ignored: negative mass or density", command.body);
+			return false;
+		}
+		return true;
+	}
+
+	private void BeginTimings()
+	{
+		stepTimings = default;
+		queryCount = 0;
+		if (profilerClock != null)
+			stageMark = profilerClock();
+	}
+
+	// Charges the time since the previous mark to stage.
+	private void EndStage(StepStage stage)
+	{
+		if (profilerClock == null)
+			return;
+		uint64 now = profilerClock();
+		if (now > stageMark)
+			stepTimings.stages[(int)stage] += now - stageMark;
+		stageMark = now;
+	}
+
+	public PhysicsCounters GetCounters()
+	{
+		using (syncMonitor.Enter())
+		{
+			PhysicsCounters counters = .();
+			for (int i = 0; i < storage.active.Count; i++)
+			{
+				if (!storage.active[i])
+					continue;
+				counters.bodies++;
+				if (!storage.flags[i].HasFlag(.IsStatic) && !storage.IsSleeping(i))
+					counters.awakeBodies++;
+			}
+			counters.pairs = ActivePairs.Count;
+			counters.manifolds = stepManifolds.Count;
+			counters.colors = constraintGraph.ColorCount;
+			counters.joints = GetJointCount();
+			counters.treeNodes = treeBroadphase.staticTree.LiveNodeCount + treeBroadphase.dynamicTree.LiveNodeCount;
+			counters.queries = queryCount;
+			return counters;
+		}
+	}
+
+	// Pre-sizes the main per-body, per-collider, per-joint and per-pair arrays so
+	// filling a level does not grow them one doubling at a time. Other buffers
+	// still grow to their high-water mark during the first ticks.
+	public void Reserve(int bodies, int colliders, int jointCount, int pairs)
+	{
+		using (syncMonitor.Enter())
+		{
+			if (bodies < 0 || colliders < 0 || jointCount < 0 || pairs < 0)
+			{
+				Report(.NegativeValue, "reserve ignored: negative capacity");
+				return;
+			}
+			storage.Reserve(bodies);
+			shapes.metas.Reserve(colliders);
+			shapes.tokens.Reserve(colliders);
+			joints.metas.Reserve(jointCount);
+			joints.tokens.Reserve(jointCount);
+			broadphase.pairs.Reserve(pairs);
+			treeBroadphase.pairs.Reserve(pairs);
+			stepManifolds.Reserve(pairs);
+			coloringItems.Reserve(pairs + jointCount);
+			warmStartImpulses.Reserve(pairs * 2);
+		}
+	}
+
+	public PhysicsMemoryStats GetMemoryStats()
+	{
+		using (syncMonitor.Enter())
+		{
+			PhysicsMemoryStats stats = .();
+			stats.bodySlots = storage.generations.Count;
+			stats.bodyCapacity = storage.positions.Capacity;
+			stats.bodyBytes = storage.MemoryBytes();
+			stats.shapeBytes = shapes.MemoryBytes();
+			stats.jointBytes = joints.MemoryBytes() + jointSolver.MemoryBytes() + MemorySize.Of(jointEvents.breakEvents);
+			stats.broadphaseBytes = broadphase.MemoryBytes() + treeBroadphase.MemoryBytes() + MemorySize.Of(queryCandidates);
+			stats.contactBytes = MemorySize.Of(stepManifolds) + MemorySize.Of(warmStartImpulses)
+				+ manifoldCache.Count * (sizeof(uint64) + strideof(ContactManifold))
+				+ MemorySize.Of(pairStates) + MemorySize.Of(nextPairStates) + MemorySize.Of(observedPairs) + MemorySize.Of(sweptSensors)
+				+ MemorySize.Of(eventBuffer.contactEvents) + MemorySize.Of(eventBuffer.sensorEvents) + MemorySize.Of(eventBuffer.contacts)
+				+ MemorySize.Of(eventBuffer.forceEvents) + MemorySize.Of(eventBuffer.pairEvents);
+			for (let slice in workerManifolds)
+				stats.contactBytes += MemorySize.Of(slice);
+			stats.solverBytes = solver.MemoryBytes() + constraintGraph.MemoryBytes() + MemorySize.Of(coloringItems)
+				+ MemorySize.Of(colorBlockStarts) + MemorySize.Of(sliceStarts) + MemorySize.Of(sleepParents)
+				+ MemorySize.Of(sleepRootTimers) + MemorySize.Of(sleepPinnedRoots) + MemorySize.Of(awakeAtMerge);
+			stats.otherBytes = commands.MemoryBytes() + MemorySize.Of(snapshotBuffer) + MemorySize.Of(stateBuffer) + MemorySize.Of(staticNeighbors)
+				+ MemorySize.Of(ccdBodies) + MemorySize.Of(ccdCandidates) + MemorySize.Of(probeManifolds)
+				+ MemorySize.Of(probeTokens) + MemorySize.Of(carriedBodies);
+			return stats;
+		}
+	}
+}
+
+
+// ---------------------------------------------------------------------------
+// src/Debug/MemoryStats.bf
+// ---------------------------------------------------------------------------
+// Byte footprint of each subsystem for PhysicsWorld.GetMemoryStats. One block
+// namespace per extended type's namespace, which extensions require.
+
+namespace Stampede2D.Bodies
+{
+	extension BodyStorage
+	{
+		public int MemoryBytes()
+		{
+			return MemorySize.Of(positions) + MemorySize.Of(prevPositions) + MemorySize.Of(velocities) + MemorySize.Of(rotations)
+				+ MemorySize.Of(prevRotations) + MemorySize.Of(angularVelocities) + MemorySize.Of(masses) + MemorySize.Of(invMasses)
+				+ MemorySize.Of(inertias) + MemorySize.Of(invInertias) + MemorySize.Of(centersOfMass) + MemorySize.Of(gravityScales)
+				+ MemorySize.Of(linearDampings) + MemorySize.Of(angularDampings) + MemorySize.Of(extras) + MemorySize.Of(forces)
+				+ MemorySize.Of(torques) + MemorySize.Of(sleepTimers) + MemorySize.Of(bodyAABBs) + MemorySize.Of(flags)
+				+ MemorySize.Of(massModes) + MemorySize.Of(motions) + MemorySize.Of(hasTargets) + MemorySize.Of(targetPositions)
+				+ MemorySize.Of(targetRotations) + MemorySize.Of(colliderTypes) + MemorySize.Of(generations) + MemorySize.Of(tokens)
+				+ MemorySize.Of(active) + MemorySize.Of(firstJointIndices) + MemorySize.Of(frontBuffer) + MemorySize.Of(backBuffer)
+				+ MemorySize.Of(teleported) + MemorySize.Of(freeSlots);
+		}
+
+		public void Reserve(int count)
+		{
+			positions.Reserve(count);
+			prevPositions.Reserve(count);
+			velocities.Reserve(count);
+			rotations.Reserve(count);
+			prevRotations.Reserve(count);
+			angularVelocities.Reserve(count);
+			masses.Reserve(count);
+			invMasses.Reserve(count);
+			inertias.Reserve(count);
+			invInertias.Reserve(count);
+			centersOfMass.Reserve(count);
+			gravityScales.Reserve(count);
+			linearDampings.Reserve(count);
+			angularDampings.Reserve(count);
+			extras.Reserve(count);
+			forces.Reserve(count);
+			torques.Reserve(count);
+			sleepTimers.Reserve(count);
+			bodyAABBs.Reserve(count);
+			flags.Reserve(count);
+			massModes.Reserve(count);
+			motions.Reserve(count);
+			hasTargets.Reserve(count);
+			targetPositions.Reserve(count);
+			targetRotations.Reserve(count);
+			colliderTypes.Reserve(count);
+			generations.Reserve(count);
+			tokens.Reserve(count);
+			active.Reserve(count);
+			firstJointIndices.Reserve(count);
+			frontBuffer.Reserve(count);
+			backBuffer.Reserve(count);
+			teleported.Reserve(count);
+		}
+	}
+
+	extension CommandQueue
+	{
+		public int MemoryBytes() => MemorySize.Of(pending) + MemorySize.Of(due);
+	}
+}
+
+namespace Stampede2D.Colliders
+{
+	extension ShapeStorage
+	{
+		public int MemoryBytes()
+		{
+			return MemorySize.Of(circles) + MemorySize.Of(boxes) + MemorySize.Of(capsules) + MemorySize.Of(polygons)
+				+ MemorySize.Of(segments) + MemorySize.Of(chains) + MemorySize.Of(metas) + MemorySize.Of(firstShapeIndices)
+				+ MemorySize.Of(nextColliderIndices) + MemorySize.Of(chainVertices) + MemorySize.Of(freeMetas) + MemorySize.Of(tokens)
+				+ MemorySize.Of(freeCircles) + MemorySize.Of(freeBoxes) + MemorySize.Of(freeCapsules) + MemorySize.Of(freePolygons)
+				+ MemorySize.Of(freeSegments) + MemorySize.Of(freeChains) + MemorySize.Of(freeChainStarts) + MemorySize.Of(freeChainCounts);
+		}
+	}
+}
+
+namespace Stampede2D.Joints
+{
+	extension JointStorage
+	{
+		public int MemoryBytes()
+		{
+			return MemorySize.Of(metas) + MemorySize.Of(distanceJoints) + MemorySize.Of(revoluteJoints) + MemorySize.Of(prismaticJoints)
+				+ MemorySize.Of(wheelJoints) + MemorySize.Of(mouseJoints) + MemorySize.Of(auxJoints) + MemorySize.Of(weldJoints)
+				+ MemorySize.Of(frictionJoints) + MemorySize.Of(motorJoints) + MemorySize.Of(pulleyJoints) + MemorySize.Of(gearJoints)
+				+ MemorySize.Of(grooveJoints) + MemorySize.Of(ratchetJoints) + MemorySize.Of(genericJoints) + MemorySize.Of(freeMetas)
+				+ MemorySize.Of(tokens) + MemorySize.Of(freeDistanceJoints) + MemorySize.Of(freeRevoluteJoints)
+				+ MemorySize.Of(freePrismaticJoints) + MemorySize.Of(freeWheelJoints) + MemorySize.Of(freeMouseJoints)
+				+ MemorySize.Of(freeAuxJoints) + MemorySize.Of(freeWeldJoints) + MemorySize.Of(freeFrictionJoints)
+				+ MemorySize.Of(freeMotorJoints) + MemorySize.Of(freePulleyJoints) + MemorySize.Of(freeGearJoints)
+				+ MemorySize.Of(freeGrooveJoints) + MemorySize.Of(freeRatchetJoints) + MemorySize.Of(freeGenericJoints)
+				+ MemorySize.Of(destroyScratch) + MemorySize.Of(dependentGears);
+		}
+	}
+
+	extension JointSolver
+	{
+		public int MemoryBytes() => MemorySize.Of(rows) + MemorySize.Of(rowInfos) + MemorySize.Of(rowStarts)
+			+ MemorySize.Of(rowCounts) + MemorySize.Of(assemblyOrder);
+	}
+}
+
+namespace Stampede2D.Collision
+{
+	extension ImpulseSolver
+	{
+		public int MemoryBytes() => MemorySize.Of(constraints) + MemorySize.Of(blocks);
+	}
+
+	extension ConstraintGraph
+	{
+		public int MemoryBytes() => MemorySize.Of(bodyColorMasks) + MemorySize.Of(colorItems) + MemorySize.Of(colorStarts)
+			+ MemorySize.Of(itemColors) + MemorySize.Of(colorFill) + MemorySize.Of(overflowBodies) + MemorySize.Of(overflowStarts)
+			+ MemorySize.Of(overflowCounts) + MemorySize.Of(validationBodyStamps) + MemorySize.Of(validationItemStamps);
+	}
+
+	extension BroadphaseSAP
+	{
+		public int MemoryBytes() => MemorySize.Of(pairs) + MemorySize.Of(order) + MemorySize.Of(inOrder) + MemorySize.Of(minXs)
+			+ MemorySize.Of(maxXs) + MemorySize.Of(minYs) + MemorySize.Of(maxYs) + MemorySize.Of(bodyStatic)
+			+ MemorySize.Of(bodySleeping) + MemorySize.Of(bodyFilters);
+	}
+
+	extension BroadphaseTree
+	{
+		public int MemoryBytes() => MemorySize.Of(pairs) + MemorySize.Of(proxies) + MemorySize.Of(kinds) + MemorySize.Of(candidates)
+			+ MemorySize.Of(bulkLeaves) + staticTree.MemoryBytes() + dynamicTree.MemoryBytes();
+	}
+
+	extension AABBTree
+	{
+		// A binary tree with n leaves has 2n - 1 nodes.
+		public int LiveNodeCount => leafCount > 0 ? leafCount * 2 - 1 : 0;
+
+		public int MemoryBytes() => MemorySize.Of(nodeBounds) + MemorySize.Of(parents) + MemorySize.Of(children1)
+			+ MemorySize.Of(children2) + MemorySize.Of(heights) + MemorySize.Of(userValues) + MemorySize.Of(stack);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // src/Effectors/Effector2D.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D;
@@ -20138,7 +20700,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, frameA.position, frameB.position) || !Finite(frameA.rotation) || !Finite(frameB.rotation))
-					return .Invalid;
+					return Checked(.Invalid);
 				WeldJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -20157,7 +20719,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB))
-					return .Invalid;
+					return Checked(.Invalid);
 				RevoluteJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -20180,7 +20742,7 @@ namespace Stampede2D
 				Vector2D unitA = axisA;
 				Vector2D unitB = axisB;
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !TryUnitAxis(ref unitA) || !TryUnitAxis(ref unitB))
-					return .Invalid;
+					return Checked(.Invalid);
 				PrismaticJointDef def = .Default();
 				def.bodyA = bodyA;
 				def.bodyB = bodyB;
@@ -20199,7 +20761,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !NonNegative(maxLength))
-					return .Invalid;
+					return Checked(.Invalid);
 				DistanceJointDef def = .Rope(bodyA, bodyB, anchorA, anchorB, maxLength);
 				def.collideConnected = collideConnected;
 				return FinishProviderJoint(joints.CreateDistanceJoint(def), bodyA, bodyB);
@@ -20213,7 +20775,7 @@ namespace Stampede2D
 			using (syncMonitor.Enter())
 			{
 				if (!CanJoin(bodyA, bodyB, anchorA, anchorB) || !NonNegative(length) || !NonNegative(stiffness) || !NonNegative(damping))
-					return .Invalid;
+					return Checked(.Invalid);
 				DistanceJointDef def = .Hard(bodyA, bodyB, anchorA, anchorB, length);
 				def.collideConnected = collideConnected;
 				JointId id = FinishProviderJoint(joints.CreateDistanceJoint(def), bodyA, bodyB);
@@ -20668,7 +21230,12 @@ public class PhysicsWorld
 		set
 		{
 			using (syncMonitor.Enter())
-				worldGravity = value;
+			{
+				if (IsFinite(value.x) && IsFinite(value.y))
+					worldGravity = value;
+				else
+					Report(.NonFiniteValue, "gravity ignored: non-finite");
+			}
 		}
 	}
 
@@ -20683,7 +21250,11 @@ public class PhysicsWorld
 		set
 		{
 			using (syncMonitor.Enter())
-				stepDeltaTime = value > 0.0f ? value : PhysicsSettings.DeltaTime;
+			{
+				if (!IsPositive(value))
+					Report(.InvalidTimeStep, "fixedDeltaTime must be positive and finite; default used");
+				stepDeltaTime = IsPositive(value) ? value : PhysicsSettings.DeltaTime;
+			}
 		}
 	}
 
@@ -20698,7 +21269,11 @@ public class PhysicsWorld
 		set
 		{
 			using (syncMonitor.Enter())
-				stepDeltaTime = value > 0.0f ? 1.0f / value : PhysicsSettings.DeltaTime;
+			{
+				if (!IsPositive(value))
+					Report(.InvalidTimeStep, "tickRate must be positive and finite; default used");
+				stepDeltaTime = IsPositive(value) ? 1.0f / value : PhysicsSettings.DeltaTime;
+			}
 		}
 	}
 
@@ -20825,6 +21400,11 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 		{
+			if (!IsPositive(widthMeters) || !IsPositive(heightMeters))
+			{
+				Report(.InvalidSettings, "world bounds ignored: size must be positive and finite");
+				return;
+			}
 			worldBounds = .(.(0.0f, 0.0f), .(widthMeters, heightMeters));
 			useWorldBounds = true;
 			worldBoundsMode = .Clamp;
@@ -20843,7 +21423,11 @@ public class PhysicsWorld
 	public BodyId CreateBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!CheckBodyInput(startPos, mass, gravityScale))
+				return .Invalid;
 			return storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity);
+		}
 	}
 
 	// A body with no colliders; attach them with AddCollider. Mass stays the
@@ -20856,7 +21440,11 @@ public class PhysicsWorld
 	public ShapeId AddCollider(BodyId id, ColliderDesc desc, Vector2D centre, ColliderSettings settings, float localAngle = 0.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddCollider(id, desc, centre, settings, localAngle);
+		{
+			if (!CheckCollider(id, IsFinite(localAngle), centre, settings.density))
+				return .Invalid;
+			return CheckGeometry(storage.AddCollider(id, desc, centre, settings, localAngle), id);
+		}
 	}
 
 	// Collider by stable per-body index (0 = first collider ever added). Invalid
@@ -20871,8 +21459,7 @@ public class PhysicsWorld
 	// engine-style properties while the actual state stays in the SoA storage.
 	public Rigidbody AddBody(Vector2D startPos, float mass = 1.0f, bool isStatic = false, float gravityScale = 1.0f, bool freezeRotation = false, bool computeMassFromDensity = false)
 	{
-		using (syncMonitor.Enter())
-			return .(this, storage.Create(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity));
+		return .(this, CreateBody(startPos, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity));
 	}
 
 	public void DestroyBody(BodyId id)
@@ -21027,13 +21614,19 @@ public class PhysicsWorld
 	public void SetCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset), density);
+		{
+			if (CheckCollider(id, IsPositive(radius), offset, density))
+				storage.SetCircleShape(id, CircleShape(radius, restitution, friction, offset), density);
+		}
 	}
 
 	public void SetBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset), density);
+		{
+			if (CheckCollider(id, IsPositive(width) && IsPositive(height), offset, density))
+				storage.SetBoxShape(id, BoxShape(width, height, restitution, friction, offset), density);
+		}
 	}
 
 	// Compound API: appends a shape to the body's intrusive shape list and
@@ -21041,13 +21634,21 @@ public class PhysicsWorld
 	public ShapeId AddCircleShape(BodyId id, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!CheckCollider(id, IsPositive(radius), offset, density))
+				return .Invalid;
 			return storage.AddCircleShape(id, CircleShape(radius, restitution, friction, offset), filter, density);
+		}
 	}
 
 	public ShapeId AddBoxShape(BodyId id, float width, float height, float restitution = 0.5f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!CheckCollider(id, IsPositive(width) && IsPositive(height), offset, density))
+				return .Invalid;
 			return storage.AddBoxShape(id, BoxShape(width, height, restitution, friction, offset), filter, density);
+		}
 	}
 
 	// Capsules are authored as a half-length along the body-local X axis plus a
@@ -21055,31 +21656,51 @@ public class PhysicsWorld
 	public ShapeId AddCapsuleShape(BodyId id, float halfLength, float radius, float restitution = 0.6f, float friction = 0.4f, Vector2D offset = .Zero, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
+		{
+			if (!CheckCollider(id, IsPositive(radius) && IsNonNegative(halfLength), offset, density))
+				return .Invalid;
 			return storage.AddCapsuleShape(id, CapsuleShape.FromCenterHalfLength(offset, halfLength, radius, restitution, friction), filter, density);
+		}
 	}
 
 	public ShapeId AddPolygonShape(BodyId id, PolygonShape shape, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddPolygonShape(id, shape, filter, density);
+		{
+			if (!CheckCollider(id, true, .Zero, density))
+				return .Invalid;
+			return CheckGeometry(storage.AddPolygonShape(id, shape, filter, density), id);
+		}
 	}
 
 	public ShapeId AddPolygonShape(BodyId id, Span<Vector2D> vertices, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddPolygonShape(id, vertices, restitution, friction, filter, density);
+		{
+			if (!CheckCollider(id, true, .Zero, density) || !CheckVertices(id, vertices))
+				return .Invalid;
+			return CheckGeometry(storage.AddPolygonShape(id, vertices, restitution, friction, filter, density), id);
+		}
 	}
 
 	public ShapeId AddSegmentShape(BodyId id, Vector2D p1, Vector2D p2, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction, !isTwoSided), filter, density);
+		{
+			if (!CheckCollider(id, true, .Zero, density) || !CheckVertices(id, Vector2D[2](p1, p2)))
+				return .Invalid;
+			return CheckGeometry(storage.AddSegmentShape(id, SegmentShape(p1, p2, restitution, friction, !isTwoSided), filter, density), id);
+		}
 	}
 
 	public ShapeId AddChainShape(BodyId id, Span<Vector2D> vertices, bool loop = false, float restitution = 0.5f, float friction = 0.4f, CollisionFilter filter = CollisionFilter.Default, float density = 1.0f, bool isTwoSided = false)
 	{
 		using (syncMonitor.Enter())
-			return storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided);
+		{
+			if (!CheckCollider(id, true, .Zero, density) || !CheckVertices(id, vertices))
+				return .Invalid;
+			return CheckGeometry(storage.AddChainShape(id, vertices, loop, restitution, friction, filter, density, isTwoSided), id);
+		}
 	}
 
 	public bool RemoveShape(ShapeId shapeId)
@@ -21087,7 +21708,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsShapeValid(shapeId))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 
 			QueueLocal(PhysicsCommand.RemoveShape(shapeId));
 			return true;
@@ -21106,73 +21727,73 @@ public class PhysicsWorld
 	public bool SetShapeSensor(ShapeId shapeId, bool isSensor)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeSensor(shapeId, isSensor);
+			return CheckShapeSetting(storage.SetShapeSensor(shapeId, isSensor), shapeId);
 	}
 
 	public bool SetShapeFriction(ShapeId shapeId, float value)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeFriction(shapeId, value);
+			return CheckShapeSetting(storage.SetShapeFriction(shapeId, value), shapeId);
 	}
 
 	public bool SetBodyFriction(BodyId id, float value)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodyFriction(id, value);
+			return CheckBodySetting(storage.SetBodyFriction(id, value), id);
 	}
 
 	public bool SetShapeRestitution(ShapeId shapeId, float value)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeRestitution(shapeId, value);
+			return CheckShapeSetting(storage.SetShapeRestitution(shapeId, value), shapeId);
 	}
 
 	public bool SetBodyRestitution(BodyId id, float value)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodyRestitution(id, value);
+			return CheckBodySetting(storage.SetBodyRestitution(id, value), id);
 	}
 
 	public bool SetShapeCollisionFilter(ShapeId shapeId, CollisionFilter filter)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeCollisionFilter(shapeId, filter);
+			return CheckShapeSetting(storage.SetShapeCollisionFilter(shapeId, filter), shapeId);
 	}
 
 	public bool SetBodyCollisionFilter(BodyId id, CollisionFilter filter)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodyCollisionFilter(id, filter);
+			return CheckBodySetting(storage.SetBodyCollisionFilter(id, filter), id);
 	}
 
 	public bool SetShapeFrictionCombine(ShapeId shapeId, CombineRule rule)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeFrictionCombine(shapeId, rule);
+			return CheckShapeSetting(storage.SetShapeFrictionCombine(shapeId, rule), shapeId);
 	}
 
 	public bool SetBodyFrictionCombine(BodyId id, CombineRule rule)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodyFrictionCombine(id, rule);
+			return CheckBodySetting(storage.SetBodyFrictionCombine(id, rule), id);
 	}
 
 	public bool SetShapeRestitutionCombine(ShapeId shapeId, CombineRule rule)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetShapeRestitutionCombine(shapeId, rule);
+			return CheckShapeSetting(storage.SetShapeRestitutionCombine(shapeId, rule), shapeId);
 	}
 
 	public bool SetBodyRestitutionCombine(BodyId id, CombineRule rule)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodyRestitutionCombine(id, rule);
+			return CheckBodySetting(storage.SetBodyRestitutionCombine(id, rule), id);
 	}
 
 	public bool SetBodySensor(BodyId id, bool isSensor)
 	{
 		using (syncMonitor.Enter())
-			return storage.SetBodySensor(id, isSensor);
+			return CheckBodySetting(storage.SetBodySensor(id, isSensor), id);
 	}
 
 	public bool IsShapeSensor(ShapeId shapeId)
@@ -21189,7 +21810,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsShapeValid(shapeId))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 
 			QueueLocal(PhysicsCommand.SetShapeDensity(shapeId, density));
 			return true;
@@ -21264,7 +21885,7 @@ public class PhysicsWorld
 	public JointId AddDistanceJoint(DistanceJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateDistanceJoint(def);
+			return Checked(joints.CreateDistanceJoint(def));
 	}
 
 	// Distance joint between two world-space anchors. A negative length derives
@@ -21277,7 +21898,7 @@ public class PhysicsWorld
 			if (length >= 0.0f)
 				def.restLength = length;
 			def.collideConnected = collideConnected;
-			return joints.CreateDistanceJoint(def);
+			return Checked(joints.CreateDistanceJoint(def));
 		}
 	}
 
@@ -21299,7 +21920,7 @@ public class PhysicsWorld
 				def.restLength = (worldAnchor - storage.positions[indexA]).Length;
 			else
 				def.restLength = 0.0f;
-			return joints.CreateDistanceJoint(def);
+			return Checked(joints.CreateDistanceJoint(def));
 		}
 	}
 
@@ -21317,7 +21938,7 @@ public class PhysicsWorld
 			def.frequency = frequency;
 			def.dampingRatio = dampingRatio;
 			def.collideConnected = collideConnected;
-			return joints.CreateDistanceJoint(def);
+			return Checked(joints.CreateDistanceJoint(def));
 		}
 	}
 
@@ -21332,7 +21953,7 @@ public class PhysicsWorld
 			def.frequency = frequency;
 			def.dampingRatio = dampingRatio;
 			def.collideConnected = collideConnected;
-			return joints.CreateDistanceJoint(def);
+			return Checked(joints.CreateDistanceJoint(def));
 		}
 	}
 
@@ -21340,7 +21961,7 @@ public class PhysicsWorld
 	public JointId AddRevoluteJoint(RevoluteJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateRevoluteJoint(def);
+			return Checked(joints.CreateRevoluteJoint(def));
 	}
 
 	// Revolute joint whose two body-local anchors share one world anchor.
@@ -21350,7 +21971,7 @@ public class PhysicsWorld
 		{
 			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
 			def.collideConnected = collideConnected;
-			return joints.CreateRevoluteJoint(def);
+			return Checked(joints.CreateRevoluteJoint(def));
 		}
 	}
 
@@ -21361,7 +21982,7 @@ public class PhysicsWorld
 		{
 			RevoluteJointDef def = RevoluteJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
 			def.collideConnected = collideConnected;
-			return joints.CreateRevoluteJoint(def);
+			return Checked(joints.CreateRevoluteJoint(def));
 		}
 	}
 
@@ -21369,7 +21990,7 @@ public class PhysicsWorld
 	public JointId AddPrismaticJoint(PrismaticJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreatePrismaticJoint(def);
+			return Checked(joints.CreatePrismaticJoint(def));
 	}
 
 	// Slider whose two body-local anchors share one world anchor and whose axis
@@ -21380,7 +22001,7 @@ public class PhysicsWorld
 		{
 			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
 			def.collideConnected = collideConnected;
-			return joints.CreatePrismaticJoint(def);
+			return Checked(joints.CreatePrismaticJoint(def));
 		}
 	}
 
@@ -21390,7 +22011,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			PrismaticJointDef def = PrismaticJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
-			return joints.CreatePrismaticJoint(def);
+			return Checked(joints.CreatePrismaticJoint(def));
 		}
 	}
 
@@ -21398,7 +22019,7 @@ public class PhysicsWorld
 	public JointId AddWheelJoint(WheelJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateWheelJoint(def);
+			return Checked(joints.CreateWheelJoint(def));
 	}
 
 	// Wheel joint whose anchors share one world anchor and whose suspension axis
@@ -21409,7 +22030,7 @@ public class PhysicsWorld
 		{
 			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor, worldAxis);
 			def.collideConnected = collideConnected;
-			return joints.CreateWheelJoint(def);
+			return Checked(joints.CreateWheelJoint(def));
 		}
 	}
 
@@ -21419,7 +22040,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			WheelJointDef def = WheelJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor, worldAxis);
-			return joints.CreateWheelJoint(def);
+			return Checked(joints.CreateWheelJoint(def));
 		}
 	}
 
@@ -21427,7 +22048,7 @@ public class PhysicsWorld
 	public JointId AddWeldJoint(WeldJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateWeldJoint(def);
+			return Checked(joints.CreateWeldJoint(def));
 	}
 
 	// Weld whose two body-local anchors share one world anchor.
@@ -21437,7 +22058,7 @@ public class PhysicsWorld
 		{
 			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, bodyB, worldAnchor);
 			def.collideConnected = collideConnected;
-			return joints.CreateWeldJoint(def);
+			return Checked(joints.CreateWeldJoint(def));
 		}
 	}
 
@@ -21447,7 +22068,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			WeldJointDef def = WeldJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
-			return joints.CreateWeldJoint(def);
+			return Checked(joints.CreateWeldJoint(def));
 		}
 	}
 
@@ -21455,7 +22076,7 @@ public class PhysicsWorld
 	public JointId AddFrictionJoint(FrictionJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateFrictionJoint(def);
+			return Checked(joints.CreateFrictionJoint(def));
 	}
 
 	// Friction joint whose body-local anchors share one world anchor. maxForce and
@@ -21468,7 +22089,7 @@ public class PhysicsWorld
 			def.maxForce = maxForce;
 			def.maxTorque = maxTorque;
 			def.collideConnected = collideConnected;
-			return joints.CreateFrictionJoint(def);
+			return Checked(joints.CreateFrictionJoint(def));
 		}
 	}
 
@@ -21480,7 +22101,7 @@ public class PhysicsWorld
 			FrictionJointDef def = FrictionJointDef.FromWorldAnchor(storage, bodyA, BodyId.Invalid, worldAnchor);
 			def.maxForce = maxForce;
 			def.maxTorque = maxTorque;
-			return joints.CreateFrictionJoint(def);
+			return Checked(joints.CreateFrictionJoint(def));
 		}
 	}
 
@@ -21488,7 +22109,7 @@ public class PhysicsWorld
 	public JointId AddMotorJoint(MotorJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateMotorJoint(def);
+			return Checked(joints.CreateMotorJoint(def));
 	}
 
 	// Motor joint driving body B toward body A's origin plus linearOffset (body A
@@ -21505,7 +22126,7 @@ public class PhysicsWorld
 			def.maxForce = maxForce;
 			def.maxTorque = maxTorque;
 			def.correctionFactor = correctionFactor;
-			return joints.CreateMotorJoint(def);
+			return Checked(joints.CreateMotorJoint(def));
 		}
 	}
 
@@ -21513,14 +22134,14 @@ public class PhysicsWorld
 	public JointId AddMouseJoint(MouseJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateMouseJoint(def);
+			return Checked(joints.CreateMouseJoint(def));
 	}
 
 	// Pulley joint from a fully authored definition.
 	public JointId AddPulleyJoint(PulleyJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreatePulleyJoint(def);
+			return Checked(joints.CreatePulleyJoint(def));
 	}
 
 	// Pulley joint between two world-space body anchors, each pulled toward its
@@ -21533,7 +22154,7 @@ public class PhysicsWorld
 			PulleyJointDef def = PulleyJointDef.FromWorldAnchors(storage, bodyA, bodyB,
 				groundAnchorA, groundAnchorB, worldAnchorA, worldAnchorB, ratio);
 			def.collideConnected = collideConnected;
-			return joints.CreatePulleyJoint(def);
+			return Checked(joints.CreatePulleyJoint(def));
 		}
 	}
 
@@ -21542,7 +22163,7 @@ public class PhysicsWorld
 	public JointId AddGearJoint(GearJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateGearJoint(def);
+			return Checked(joints.CreateGearJoint(def));
 	}
 
 	// Gear joint coupling two existing revolute/prismatic joints by ratio.
@@ -21555,7 +22176,7 @@ public class PhysicsWorld
 			def.jointB = jointB;
 			def.ratio = ratio;
 			def.collideConnected = collideConnected;
-			return joints.CreateGearJoint(def);
+			return Checked(joints.CreateGearJoint(def));
 		}
 	}
 
@@ -21563,7 +22184,7 @@ public class PhysicsWorld
 	public JointId AddGrooveJoint(GrooveJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateGrooveJoint(def);
+			return Checked(joints.CreateGrooveJoint(def));
 	}
 
 	// Groove joint whose segment and body anchor are given in world space. Body B's
@@ -21575,7 +22196,7 @@ public class PhysicsWorld
 		{
 			GrooveJointDef def = GrooveJointDef.FromWorldAnchors(storage, bodyA, bodyB, worldGrooveA, worldGrooveB, worldAnchorB);
 			def.collideConnected = collideConnected;
-			return joints.CreateGrooveJoint(def);
+			return Checked(joints.CreateGrooveJoint(def));
 		}
 	}
 
@@ -21583,7 +22204,7 @@ public class PhysicsWorld
 	public JointId AddRatchetJoint(RatchetJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateRatchetJoint(def);
+			return Checked(joints.CreateRatchetJoint(def));
 	}
 
 	// One-way angular ratchet between two bodies. The reference angle is captured
@@ -21599,7 +22220,7 @@ public class PhysicsWorld
 			def.pitch = pitch;
 			def.phase = phase;
 			def.collideConnected = collideConnected;
-			return joints.CreateRatchetJoint(def);
+			return Checked(joints.CreateRatchetJoint(def));
 		}
 	}
 
@@ -21612,7 +22233,7 @@ public class PhysicsWorld
 			def.bodyA = bodyA;
 			def.pitch = pitch;
 			def.phase = phase;
-			return joints.CreateRatchetJoint(def);
+			return Checked(joints.CreateRatchetJoint(def));
 		}
 	}
 
@@ -21620,7 +22241,7 @@ public class PhysicsWorld
 	public JointId AddGenericJoint(GenericJointDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateGenericJoint(def);
+			return Checked(joints.CreateGenericJoint(def));
 	}
 
 	// Generic joint whose local anchors are derived from a shared world anchor and
@@ -21635,7 +22256,7 @@ public class PhysicsWorld
 			def.linearY = linearY;
 			def.angular = angular;
 			def.collideConnected = collideConnected;
-			return joints.CreateGenericJoint(def);
+			return Checked(joints.CreateGenericJoint(def));
 		}
 	}
 
@@ -21650,7 +22271,7 @@ public class PhysicsWorld
 			def.maxForce = maxForce;
 			def.frequency = frequency;
 			def.dampingRatio = dampingRatio;
-			return joints.CreateMouseJoint(def);
+			return Checked(joints.CreateMouseJoint(def));
 		}
 	}
 
@@ -21658,7 +22279,7 @@ public class PhysicsWorld
 	public JointId AddDampedRotarySpring(DampedRotarySpringDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def)));
 	}
 
 	// Angular spring between two bodies, measured from their current relative
@@ -21674,7 +22295,7 @@ public class PhysicsWorld
 			def.frequency = frequency;
 			def.dampingRatio = dampingRatio;
 			def.collideConnected = collideConnected;
-			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def)));
 		}
 	}
 
@@ -21689,7 +22310,7 @@ public class PhysicsWorld
 			def.restAngle = restAngle;
 			def.frequency = frequency;
 			def.dampingRatio = dampingRatio;
-			return joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromDampedRotarySpring(def)));
 		}
 	}
 
@@ -21697,7 +22318,7 @@ public class PhysicsWorld
 	public JointId AddRotaryLimit(RotaryLimitDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def)));
 	}
 
 	// Angle-range limit between two bodies (no positional anchoring).
@@ -21711,7 +22332,7 @@ public class PhysicsWorld
 			def.lowerAngle = lowerAngle;
 			def.upperAngle = upperAngle;
 			def.collideConnected = collideConnected;
-			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def)));
 		}
 	}
 
@@ -21725,7 +22346,7 @@ public class PhysicsWorld
 			def.bodyB = BodyId.Invalid;
 			def.lowerAngle = lowerAngle;
 			def.upperAngle = upperAngle;
-			return joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromRotaryLimit(def)));
 		}
 	}
 
@@ -21733,7 +22354,7 @@ public class PhysicsWorld
 	public JointId AddSimpleMotor(SimpleMotorDef def)
 	{
 		using (syncMonitor.Enter())
-			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def)));
 	}
 
 	// Constant relative angular velocity between two bodies.
@@ -21747,7 +22368,7 @@ public class PhysicsWorld
 			def.motorSpeed = motorSpeed;
 			def.maxMotorTorque = maxMotorTorque;
 			def.collideConnected = collideConnected;
-			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def)));
 		}
 	}
 
@@ -21761,7 +22382,7 @@ public class PhysicsWorld
 			def.bodyB = BodyId.Invalid;
 			def.motorSpeed = motorSpeed;
 			def.maxMotorTorque = maxMotorTorque;
-			return joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def));
+			return Checked(joints.CreateAuxJoint(AuxJointDef.FromSimpleMotor(def)));
 		}
 	}
 
@@ -23040,6 +23661,13 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 		{
+			if (!IsPositive(deltaTime))
+			{
+				Report(.InvalidTimeStep, "step skipped: deltaTime must be positive and finite");
+				return;
+			}
+
+			BeginTimings();
 			ApplyPendingCommands(tickCount);
 			storage.hasNewBodies = false;
 			queryTreeStale = true;
@@ -23071,15 +23699,21 @@ public class PhysicsWorld
 			ApplyEffectors(h);
 			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
 
+			EndStage(.VelocityIntegration);
+
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
 			// Joints with collideConnected == false drop their pair here.
 			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
 			UpdateBroadphase();
 
+			EndStage(.Broadphase);
+
 			// 3. Narrowphase over disjoint candidate-pair slices.
 			eventBuffer.Clear();
 			stepManifolds.Clear();
 			int sliceCount = RunNarrowphase(settings.speculativeDistance);
+
+			EndStage(.Narrowphase);
 
 			// 4. Ordered merge: wake propagation, contact/sensor events and the solid
 			// manifold list, all in candidate-pair order. Jointed bodies wake their
@@ -23090,12 +23724,16 @@ public class PhysicsWorld
 			UpdatePairStates(sliceCount);
 			WakeJointPartners();
 
+			EndStage(.Merge);
+
 			// 5. Assemble joint rows, build the combined coloring list (all contacts
 			// by pair key, then all active joints by type/index) and run greedy
 			// coloring over both.
 			jointSolver.Assemble(storage, joints, h);
 			BuildColoringItems();
 			constraintGraph.AssignColors(storage, coloringItems);
+
+			EndStage(.Coloring);
 
 			// 6. Build solver constraints color-major and record every color's block
 			// range. One block is one manifold or one joint, so its rows always run
@@ -23119,6 +23757,8 @@ public class PhysicsWorld
 				colorBlockStarts.Add(solver.BlockCount);
 			}
 
+			EndStage(.ConstraintBuild);
+
 			// 7-9, once per substep: warm start, velocity iterations, position
 			// integration, position corrections. A color batch never contains two
 			// manifolds that share a mutable body, so every dispatch writes disjoint
@@ -23141,10 +23781,14 @@ public class PhysicsWorld
 				solver.WarmStart(storage);
 				SolveColors(&context, colorCount, settings.velocityIterations, => SolveVelocityBlockBody);
 
+				EndStage(.VelocitySolve);
+
 				// 8. Integrate positions (parallel), including world-bounds clamping.
 				if (subStep == 0)
 					CaptureContinuousStart(count);
 				jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+
+				EndStage(.PositionIntegration);
 
 				// 9. Per-color parallel NGS position corrections.
 				SolveColors(&context, colorCount, settings.positionIterations, => SolvePositionBlockBody);
@@ -23155,10 +23799,13 @@ public class PhysicsWorld
 					SolveColors(&context, colorCount, settings.positionIterations, => SolveVelocityBlockBody);
 					solver.relaxing = false;
 				}
+
+				EndStage(.PositionSolve);
 			}
 
 			// Cut fast motion at its first time of impact (serial, see SolveContinuous).
 			SolveContinuous();
+			EndStage(.Continuous);
 
 			// 10. Publish impulses and the warm-start cache, evaluate sleep in
 			// parallel, refresh AABBs and render buffers, advance the tick.
@@ -23184,6 +23831,7 @@ public class PhysicsWorld
 			storage.PublishRenderState();
 			lastStepTime = stopwatch.Elapsed.TotalSeconds;
 			tickCount++;
+			EndStage(.Finalize);
 		}
 	}
 
@@ -24010,6 +24658,9 @@ public class PhysicsWorld
 
 	private void ApplyCommand(PhysicsCommand command)
 	{
+		if (!CheckCommand(command))
+			return;
+
 		switch (command.type)
 		{
 		case .SetPosition:
@@ -24137,6 +24788,8 @@ public class PhysicsWorld
 				WakeJointBodies(command.joint);
 				joints.Configure(command.joint, command.jointControls);
 			}
+			else
+				Report(.InvalidJointSettings, "command ignored: invalid joint controls");
 		case .SetJointMotor:
 			WakeJointBodies(command.joint);
 			joints.SetMotor(command.joint, command.boolValue, command.scalar, command.scalar2);
@@ -24165,6 +24818,16 @@ public class PhysicsWorld
 			WakeJointBodies(command.joint);
 		default:
 			break;
+		}
+
+		switch (command.type)
+		{
+		case .CreateJoint, .CreateRevoluteJoint, .CreateMouseJoint, .CreateDampedRotarySpring, .CreateRotaryLimit,
+			.CreateSimpleMotor, .CreatePrismaticJoint, .CreateWheelJoint, .CreateWeldJoint, .CreateFrictionJoint,
+			.CreateMotorJoint, .CreatePulleyJoint, .CreateGearJoint, .CreateGrooveJoint, .CreateRatchetJoint,
+			.CreateGenericJoint:
+			Checked(command.joint);
+		default:
 		}
 	}
 
@@ -24943,8 +25606,9 @@ extension PhysicsWorld
 		{
 			BodyId id;
 			if (!TryGetBodyId(body, out id))
-				return -1;
+				return InvalidQuery();
 
+			queryCount++;
 			SyncQueryTree();
 			int index = (int)id.index;
 			if (storage.colliderTypes[index] == .None || storage.flags[index].HasFlag(.OutOfWorld))
@@ -26058,16 +26722,17 @@ extension PhysicsWorld
 		if (!(Math.Abs(origin.x) <= float.MaxValue && Math.Abs(origin.y) <= float.MaxValue
 			&& Math.Abs(direction.x) <= float.MaxValue && Math.Abs(direction.y) <= float.MaxValue
 			&& distance >= 0.0f && distance <= float.MaxValue))
-			return -1;
+			return InvalidQuery();
 
 		// Pre-scale so squaring a huge or tiny direction cannot overflow.
 		float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
 		if (scale == 0.0f)
-			return -1;
+			return InvalidQuery();
 		Vector2D unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
 
 		using (syncMonitor.Enter())
 		{
+			queryCount++;
 			SyncQueryTree();
 
 			// shortcut: the tree segment is capped so its separating-axis products
@@ -26128,6 +26793,12 @@ extension PhysicsWorld
 		}
 		if (place < hits.Length)
 			hits[place] = hit;
+	}
+
+	private int InvalidQuery()
+	{
+		Report(.InvalidQuery, "query rejected: non-finite or degenerate input");
+		return -1;
 	}
 
 	// shortcut: any step, restore or shape change costs one O(bodies) refresh on
@@ -26213,20 +26884,20 @@ extension PhysicsWorld
 		Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(centre) || !(Math.Abs(angle) <= float.MaxValue) || !(distance >= 0.0f && distance <= float.MaxValue))
-			return -1;
+			return InvalidQuery();
 
 		Vector2D unit = .Zero;
 		if (distance > 0.0f)
 		{
 			float scale = Math.Max(Math.Abs(direction.x), Math.Abs(direction.y));
 			if (!IsFinite(direction) || scale == 0.0f)
-				return -1;
+				return InvalidQuery();
 			unit = Vector2D(direction.x / scale, direction.y / scale).Normalized;
 		}
 
 		ConvexProxy query = default;
 		if (!BuildQueryProxy(desc, angle, ref query))
-			return -1;
+			return InvalidQuery();
 
 		return QueryProxy(&query, centre, unit, distance, hits, mask, exclude, sensors);
 	}
@@ -26235,7 +26906,7 @@ extension PhysicsWorld
 	public int OverlapPoint(Vector2D point, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(point))
-			return -1;
+			return InvalidQuery();
 
 		ConvexProxy query = default;
 		query.Add(.Zero);
@@ -26246,7 +26917,7 @@ extension PhysicsWorld
 	public int OverlapAABB(AABB region, Span<RayHit> hits, uint32 mask = 0xFFFFFFFF, uint32 exclude = 0, bool sensors = false)
 	{
 		if (!IsFinite(region.min) || !IsFinite(region.max) || !region.IsValid)
-			return -1;
+			return InvalidQuery();
 
 		Vector2D centre = region.Center;
 		Vector2D half = region.Extents;
@@ -26264,13 +26935,20 @@ extension PhysicsWorld
 	{
 		closest = .Zero;
 		if (!IsFinite(point))
+		{
+			InvalidQuery();
 			return false;
+		}
 
 		using (syncMonitor.Enter())
 		{
 			int index;
 			if (!shapes.TryGetMeta(shape, out index))
+			{
+				Report(.InvalidShape, "query rejected: stale or invalid collider");
 				return false;
+			}
+			queryCount++;
 
 			ConvexProxy query = default;
 			query.Add(.Zero);
@@ -26301,7 +26979,11 @@ extension PhysicsWorld
 			bool validA = shapes.TryGetMeta(shapeA, out indexA);
 			bool validB = shapes.TryGetMeta(shapeB, out indexB);
 			if (!validA || !validB)
+			{
+				Report(.InvalidShape, "query rejected: stale or invalid collider");
 				return false;
+			}
+			queryCount++;
 
 			Vector2D origin = storage.positions[shapes.metas[indexA].bodyIndex];
 			ConvexProxy a = default;
@@ -26476,6 +27158,7 @@ extension PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 		{
+			queryCount++;
 			SyncQueryTree();
 
 			Vector2D min = query.points[0];
@@ -30599,7 +31282,10 @@ extension PhysicsWorld
 	public bool SetSolverSettings(SolverSettings settings)
 	{
 		if (!settings.IsValid)
+		{
+			Report(.InvalidSettings, "solver settings rejected");
 			return false;
+		}
 		using (syncMonitor.Enter())
 			solverTunables = settings;
 		return true;

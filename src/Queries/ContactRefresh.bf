@@ -87,8 +87,9 @@ extension PhysicsWorld
 		{
 			BodyId id;
 			if (!TryGetBodyId(body, out id))
-				return -1;
+				return InvalidQuery();
 
+			queryCount++;
 			SyncQueryTree();
 			int index = (int)id.index;
 			if (storage.colliderTypes[index] == .None || storage.flags[index].HasFlag(.OutOfWorld))

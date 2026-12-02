@@ -87,7 +87,10 @@ public static class WorldExtentTests
 		inside.AddCircleShape(0.5f);
 		Rigidbody nan = world.AddBody(.(0.0f, 5.0f), mass: 1.0f);
 		nan.AddCircleShape(0.5f);
-		nan.velocity = .(float.NaN, 0.0f);
+		// The public API refuses NaN, so the safety net is fed through storage.
+		int nanIndex;
+		Check(world.[Friend]storage.TryGetIndex(nan.id, out nanIndex), "NaN body index");
+		world.[Friend]storage.velocities[nanIndex] = .(float.NaN, 0.0f);
 
 		for (int i = 0; i < 30; i++)
 			world.Step();
