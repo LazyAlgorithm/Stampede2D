@@ -43,7 +43,7 @@ namespace Stampede2D
 	// The provider-shaped joint surface: five kinds between two distinct bodies,
 	// anchors and axes in body-local space. Every constructor is immediate, never
 	// moves a body and returns JointId.Invalid on bad input or when neither body is
-	// dynamic. Such a joint is retired if a later motion change leaves no dynamic end.
+	// dynamic. A later motion change keeps the joint, even with no dynamic end left.
 	extension PhysicsWorld
 	{
 		// World(bodyA)*frameA and world(bodyB)*frameB are driven to coincide, so the
@@ -250,7 +250,6 @@ namespace Stampede2D
 
 		private JointId FinishProviderJoint(JointId id, BodyId bodyA, BodyId bodyB)
 		{
-			joints.metas[(int)id.index].flags |= .RequiresDynamic;
 			storage.WakeBody(bodyA);
 			storage.WakeBody(bodyB);
 			return id;

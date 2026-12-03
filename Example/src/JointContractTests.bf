@@ -262,14 +262,15 @@ public static class JointContractTests
 		BodyId c = world.AddBody(.(0, 0), 1.0f).id;
 		joint = world.CreateRopeJoint(a, c, .Zero, .Zero, 1.0f);
 		world.SetMotion(c, .Kinematic);
-		Check(Status(world, joint) == 0, "lifetime: losing the dynamic endpoint retires the joint");
-		world.SetMotion(c, .Dynamic);
+		Check(Status(world, joint) == 1, "lifetime: motion change keeps a joint with no dynamic end");
 		BodyId d = world.AddBody(.(0, 0), 1.0f).id;
 		joint = world.CreateRopeJoint(c, d, .Zero, .Zero, 1.0f);
 		world.SetStatic(c, true);
-		Check(Status(world, joint) == 1, "lifetime: one dynamic endpoint is enough");
 		world.SetStatic(d, true);
-		Check(Status(world, joint) == 0, "lifetime: retired once both are static");
+		world.Step(1.0f / 60);
+		Vector2D position = default;
+		Check(Status(world, joint) == 1 && world.TryGetPosition(d, out position) && position.x == 0 && position.y == 0,
+			"lifetime: a joint between two static bodies is kept and inert");
 
 		// Configuring wakes sleeping bodies.
 		world.SetStatic(d, false);

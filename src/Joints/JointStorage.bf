@@ -1749,19 +1749,6 @@ public class JointStorage
 		}
 	}
 
-	// Retires joints of this body that require a dynamic endpoint and have none.
-	public void RetireWithoutDynamic(BodyId body)
-	{
-		for (int i = 0; i < metas.Count; i++)
-		{
-			JointMeta meta = metas[i];
-			if (!meta.active || !meta.flags.HasFlag(.RequiresDynamic) || (meta.bodyA != body && meta.bodyB != body))
-				continue;
-			if (!IsDynamic(meta.bodyA) && !IsDynamic(meta.bodyB))
-				Destroy(.((uint32)i, meta.generation));
-		}
-	}
-
 	public bool IsDynamic(BodyId body)
 	{
 		int index;

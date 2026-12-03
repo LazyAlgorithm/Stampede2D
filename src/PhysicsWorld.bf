@@ -3647,10 +3647,8 @@ public class PhysicsWorld
 			storage.SetGravityScale(command.body, command.scalar);
 		case .SetStatic:
 			storage.SetStatic(command.body, command.boolValue);
-			joints.RetireWithoutDynamic(command.body);
 		case .SetMotion:
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
-			joints.RetireWithoutDynamic(command.body);
 		case .SetKinematicTarget:
 			storage.SetKinematicTarget(command.body, command.vector, command.scalar, (int32)command.scalar2 + 1);
 		case .SetStepTarget:

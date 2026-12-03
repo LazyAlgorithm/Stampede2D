@@ -60,7 +60,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `SetContinuous` | `SetContinuous` | Does not wake: add `WakeBody`. With `fixedOnlyAutomaticCcd`, fast dynamics are always swept against static colliders; the flag adds kinematic and non-flagged dynamic partners. Target-driven bodies and rotation are not swept. |
 | `SetFreezeRotation` | `SetFreezeRotation` | **Difference:** stored spin is not cleared and `SetAngularVelocity` still stores a value; the adapter zeroes both. |
 | `SetAllowSleep` | `SetAllowSleep` | |
-| `SetMotion` | `SetMotion(body, motion)` | Same clearing rules. Joints that need a dynamic end are retired. |
+| `SetMotion` | `SetMotion(body, motion)` | Same clearing rules. Joints are kept, even with no dynamic end. |
 | `BodyStatus` | `TryGetBodyStatus` | Same bits 1-16; -1 when false. Mask off bit 32 (`OutOfWorld`), and the CCD bit 2 on static bodies. |
 | `DestroyBody` | `TryDestroyBody` | Also destroys its joints. |
 | `GetPose` | `TryGetPosition`, `TryGetRotation` | |

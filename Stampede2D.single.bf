@@ -19392,19 +19392,6 @@ public class JointStorage
 		}
 	}
 
-	// Retires joints of this body that require a dynamic endpoint and have none.
-	public void RetireWithoutDynamic(BodyId body)
-	{
-		for (int i = 0; i < metas.Count; i++)
-		{
-			JointMeta meta = metas[i];
-			if (!meta.active || !meta.flags.HasFlag(.RequiresDynamic) || (meta.bodyA != body && meta.bodyB != body))
-				continue;
-			if (!IsDynamic(meta.bodyA) && !IsDynamic(meta.bodyB))
-				Destroy(.((uint32)i, meta.generation));
-		}
-	}
-
 	public bool IsDynamic(BodyId body)
 	{
 		int index;
@@ -20378,8 +20365,7 @@ public enum JointFlags : uint16
 	UseSpring = 16,
 	Breakable = 32,
 	IsWorldAnchor = 64,
-	ForceBased = 128,      // Spring / motor row uses stiffness and damping coefficients
-	RequiresDynamic = 256  // Retired when neither endpoint is dynamic
+	ForceBased = 128       // Spring / motor row uses stiffness and damping coefficients
 }
 
 
@@ -20749,7 +20735,7 @@ namespace Stampede2D
 	// The provider-shaped joint surface: five kinds between two distinct bodies,
 	// anchors and axes in body-local space. Every constructor is immediate, never
 	// moves a body and returns JointId.Invalid on bad input or when neither body is
-	// dynamic. Such a joint is retired if a later motion change leaves no dynamic end.
+	// dynamic. A later motion change keeps the joint, even with no dynamic end left.
 	extension PhysicsWorld
 	{
 		// World(bodyA)*frameA and world(bodyB)*frameB are driven to coincide, so the
@@ -20956,7 +20942,6 @@ namespace Stampede2D
 
 		private JointId FinishProviderJoint(JointId id, BodyId bodyA, BodyId bodyB)
 		{
-			joints.metas[(int)id.index].flags |= .RequiresDynamic;
 			storage.WakeBody(bodyA);
 			storage.WakeBody(bodyB);
 			return id;
@@ -24771,10 +24756,8 @@ public class PhysicsWorld
 			storage.SetGravityScale(command.body, command.scalar);
 		case .SetStatic:
 			storage.SetStatic(command.body, command.boolValue);
-			joints.RetireWithoutDynamic(command.body);
 		case .SetMotion:
 			storage.SetMotion(command.body, (BodyMotion)(int)command.scalar);
-			joints.RetireWithoutDynamic(command.body);
 		case .SetKinematicTarget:
 			storage.SetKinematicTarget(command.body, command.vector, command.scalar, (int32)command.scalar2 + 1);
 		case .SetStepTarget:
