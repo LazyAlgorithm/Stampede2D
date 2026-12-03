@@ -27,18 +27,17 @@ Same state plus same calls in the same order gives the same bytes and the same
 
 ## Platform matrix
 
-Measured 2026-12-02 with `tools/golden_matrix.sh` (Release). Outputs: `Example/golden/matrix/`.
+Measured 2026-12-03 (0.10.0) with `tools/golden_matrix.sh` (Release). Outputs: `Example/golden/matrix/`.
 
 | Target | Run on | Result |
 |--------|--------|--------|
 | Linux x86-64 (reference) | native, Release and Debug | match |
 | Linux x86-64, `STAMPEDE_NO_THREADS` | native | match |
 | Windows x86-64 | Wine, not real Windows | match |
-| macOS x86-64 | Intel macOS virtual machine | match |
 | Android x86_64 | emulator | match |
 | Android arm64-v8a | the emulator's ARM translation, not ARM hardware | match |
 | Web (wasm32) | Node, single-threaded, `STAMPEDE_NO_THREADS` | match |
-| macOS arm64, iOS, Windows arm64, Linux arm64, real Android arm64, Web with threads | | **not run** |
+| macOS x86-64 (matched 0.9.0, not rerun), macOS arm64, iOS, Windows arm64, Linux arm64, real Android arm64, Web with threads | | **not run** |
 
 Run the script on an unverified target before mixing it with others.
 
@@ -49,28 +48,32 @@ scene (`DeterminismTests`, 1800 ticks):
 
 | Tick | Hash | Tick | Hash |
 |-----:|------|-----:|------|
-| 100 | `0xF270F9A64A4DEEED` | 1000 | `0x9A480D421A45EC0E` |
-| 200 | `0x3771D815F779D913` | 1100 | `0x0F88553A8C5D49B9` |
-| 300 | `0x7B25482FEDDB8D7B` | 1200 | `0xE654419A3017770D` |
-| 400 | `0xC6C766A8127973D1` | 1300 | `0x0B2359C6DD277F7C` |
-| 500 | `0x5EE6B372C16FF187` | 1400 | `0xCEDDEADDE3F06370` |
-| 600 | `0x55C0D9FD21321B13` | 1500 | `0xA2B0E61DA7E0B174` |
-| 700 | `0xFF5C9FBE2066D77F` | 1600 | `0xE20AC4317785011F` |
-| 800 | `0x63950E678F0222F6` | 1700 | `0x7465C90891C037E3` |
-| 900 | `0x461D41DD7EBB6E02` | 1800 | `0x85184C682806F8E2` |
+| 100 | `0x9E5A42DF98FA1BD0` | 1000 | `0x84706C7215F6A2CE` |
+| 200 | `0xDC8ED8734C2F1119` | 1100 | `0xE789B918ED282D05` |
+| 300 | `0x52C7F14EFCC99B82` | 1200 | `0xF22ACD01A715F6B9` |
+| 400 | `0x3D39A771FD9663E8` | 1300 | `0x2C27898962044668` |
+| 500 | `0x7B6CADC687518CD2` | 1400 | `0x04D987C615A4AF0C` |
+| 600 | `0xF1F582CB5276D7E7` | 1500 | `0x0E9BA3A261659E00` |
+| 700 | `0xEB1E5DDAF8656A6F` | 1600 | `0x4F1888F578CB5C27` |
+| 800 | `0x98768EEF5A6D93BA` | 1700 | `0xE38FEF8775FAC89B` |
+| 900 | `0x6357FBAE3DE856DB` | 1800 | `0xB0885B51872CDB42` |
 
 The matrix adds a jointed scene (600 ticks) and a hash of its `SaveState` bytes:
 
 ```text
-joints 100 0xDB657FA51286DAD3
-joints 200 0xF49771AE2397553F
-joints 300 0x19B2B7247D52C507
-joints 400 0x2B47F8FCE29B0D6B
-joints 500 0x5E9F422EEB7A3F1E
-joints 600 0x4E24E34EE5DB7722
-state bytes 304093 0xFD6CBA9365496790
+joints 100 0x2741806E2B6A87C1
+joints 200 0x2AEE6AC3F741BE13
+joints 300 0x1CF6E6B0A9DDDC37
+joints 400 0x51EC337C87ECE790
+joints 500 0x9A2453951F06AAC2
+joints 600 0x7BBB68976F79785D
+state bytes 314360 0xAC20411E63354F2E
 ```
 
 Check with `Example --golden-hash --check` (from the repository root). A change that alters these
 values is a simulation change: it must be intentional, explained in its commit, and followed by
 regenerating the golden files and rerunning the matrix.
+
+0.10.0 changed them on purpose: bodies with an offset centre of mass turn about it (the compound
+bodies of the 512-body scene), and in the jointed scene rigid welds no longer keep slop and the
+motor joint measures its levers from the centres of mass.

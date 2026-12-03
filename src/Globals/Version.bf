@@ -6,7 +6,7 @@ namespace Stampede2D;
 public static class Version
 {
 	public const int Major = 0;
-	public const int Minor = 9;
+	public const int Minor = 10;
 	public const int Patch = 0;
-	public const String Text = "0.9.0";
+	public const String Text = "0.10.0";
 }

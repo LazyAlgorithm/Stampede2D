@@ -31,9 +31,9 @@ extension PhysicsWorld
 {
 	public const uint32 StateMagic = 0x53324850; // "PH2S"
 	// Bump when the header or trailer changes; PhysicsSnapshot versions itself.
-	public const uint32 StateVersion = 1;
+	public const uint32 StateVersion = 2;
 	private const int StateHeaderSize = 20;
-	private const int StateTrailerSize = 83;
+	private const int StateTrailerSize = 84;
 
 	private List<uint8> stateBuffer = new .() ~ delete _;
 
@@ -109,6 +109,7 @@ extension PhysicsWorld
 		float limit = default;
 		SolverSettings settings = .();
 		uint32 lastToken = default;
+		bool fixedOnlyCcd = default;
 		if (!reader.ReadVector(out gravityValue) || !reader.ReadFloat(out deltaTime)
 			|| !reader.ReadAABB(out bounds) || !reader.ReadBool(out useBounds)
 			|| !reader.ReadU8(out boundsMode) || !reader.ReadFloat(out limit)
@@ -118,7 +119,7 @@ extension PhysicsWorld
 			|| !reader.ReadFloat(out settings.restitutionThreshold) || !reader.ReadFloat(out settings.jointRecovery)
 			|| !reader.ReadFloat(out settings.linearSleepThreshold) || !reader.ReadFloat(out settings.angularSleepThreshold)
 			|| !reader.ReadFloat(out settings.speculativeDistance) || !reader.ReadBool(out settings.internalEdgeRemoval)
-			|| !reader.ReadU32(out lastToken))
+			|| !reader.ReadU32(out lastToken) || !reader.ReadBool(out fixedOnlyCcd))
 			return false;
 		if (!settings.IsValid || !(deltaTime > 0.0f) || boundsMode > (uint8)WorldBoundsMode.Unbounded)
 			return false;
@@ -135,6 +136,7 @@ extension PhysicsWorld
 		worldBoundsMode = (WorldBoundsMode)boundsMode;
 		maxCoordinate = limit;
 		solverTunables = settings;
+		fixedOnlyAutomaticCcd = fixedOnlyCcd;
 		TokenSource.AdvanceTo(lastToken);
 		FinishRestore(restoredTick);
 		return true;
@@ -164,6 +166,7 @@ extension PhysicsWorld
 		writer.WriteFloat(solverTunables.speculativeDistance);
 		writer.WriteBool(solverTunables.internalEdgeRemoval);
 		writer.WriteU32(TokenSource.Last);
+		writer.WriteBool(fixedOnlyAutomaticCcd);
 	}
 
 	private static void WriteLittle(Span<uint8> output, int offset, uint64 value, int byteCount)

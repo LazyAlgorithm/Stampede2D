@@ -1,7 +1,11 @@
 # API stability
 
-`Stampede2D.Version` (`Major`, `Minor`, `Patch`, `Text`) is currently **0.9.0**. Before 1.0 a
+`Stampede2D.Version` (`Major`, `Minor`, `Patch`, `Text`) is currently **0.10.0**. Before 1.0 a
 minor release may break source compatibility, behaviour or saved state; a patch release should not.
+
+0.10.0, compared with 0.9.0: dynamic bodies turn about their centre of mass (velocity is that of
+the centre of mass), rigid welds correct their whole error, `fixedOnlyAutomaticCcd` was added and
+`StateVersion` is 2. Simulation results differ.
 
 ## Intended to stay stable
 
@@ -23,7 +27,7 @@ builds of the same version.
 
 ## Snapshot format policy
 
-- `SaveState` bytes start with `PhysicsWorld.StateMagic` and `StateVersion` (1, header and
+- `SaveState` bytes start with `PhysicsWorld.StateMagic` and `StateVersion` (2, header and
   settings trailer), followed by a snapshot carrying `PhysicsSnapshot.FormatVersion` (26).
 - Only the exact versions load. `RestoreState` returns false and leaves the world unchanged
   otherwise. There is no migration.

@@ -513,6 +513,8 @@ extension PhysicsWorld
 			return .Settings;
 		if (Differs(&a.maxCoordinate, &b.maxCoordinate, "maxCoordinate", field))
 			return .Settings;
+		if (Differs(&a.fixedOnlyAutomaticCcd, &b.fixedOnlyAutomaticCcd, "fixedOnlyAutomaticCcd", field))
+			return .Settings;
 		if (Differs(&a.solverTunables.velocityIterations, &b.solverTunables.velocityIterations, "velocityIterations", field))
 			return .Settings;
 		if (Differs(&a.solverTunables.positionIterations, &b.solverTunables.positionIterations, "positionIterations", field))

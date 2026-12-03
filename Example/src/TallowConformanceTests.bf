@@ -126,6 +126,7 @@ public class TallowWorld
 		world = new .(workers);
 		world.useWorldBounds = false;
 		world.reportFixedPairs = true;
+		world.fixedOnlyAutomaticCcd = true;
 		// At the default 0.25 a resting body with restitution 0.5+ keeps micro-bouncing.
 		SolverSettings settings = world.solverSettings;
 		settings.restitutionThreshold = 1.0f;
@@ -789,6 +790,7 @@ public static class TallowConformanceTests
 		Scenario("Physics2DTest.LiveMass", => LiveMass);
 		Scenario("Physics2DTest.LiveRotationLock", => LiveRotationLock);
 		Scenario("Physics2DTest.LiveContinuous", => LiveContinuous);
+		Scenario("continuous.cpp sweeps", => ContinuousSweeps);
 		Scenario("Physics2DTest.LiveDamping", => LiveDamping);
 		Scenario("Physics2DTest.LiveGravityScale", => LiveGravityScale);
 		Scenario("Physics2DTest.LiveMaterials", => LiveMaterials);
@@ -1204,10 +1206,8 @@ public static class TallowConformanceTests
 			&& w.RefreshContacts() && w.PairEvents(events) == 2, "edits/refresh retain events");
 		for (int i < 4)
 		{
-			// Known deviation: against static/kinematic bodies the engine sweeps with the
-			// flag off too, so the sensor pass-through is still reported (Tallow expects none).
 			Check(w.SetPose(b, d.pose) && w.SetVelocity(b, initial) && w.SetContinuous(b, (i % 2) != 0) && w.Step(Dt)
-				&& w.PairEvents(events) == 2 && w.GetPose(b, out pose) && pose.position.x > 3, scope $"repeated toggle {i}");
+				&& w.PairEvents(events) == ((i % 2) != 0 ? 2 : 0) && w.GetPose(b, out pose) && pose.position.x > 3, scope $"repeated toggle {i}");
 		}
 		Check(w.SetContinuous(b, false), "disable before sleep");
 		Check(!w.SetContinuous(other, true) && !reference.SetContinuous(b, false) && !w.SetContinuous(0, true), "isolation");
@@ -1227,6 +1227,71 @@ public static class TallowConformanceTests
 			"retains force/torque");
 		Check(w.DestroyBody(b) && !w.SetContinuous(b, true) && w.DestroyBody(sensor) && reference.DestroyBody(other)
 			&& reference.DestroyBody(refSensor), "teardown");
+	}
+
+	// The sweep matrix of Tallow's tests/physics2d/continuous.cpp.
+	private static void ContinuousSweeps()
+	{
+		for (BodyMotion motion in BodyMotion[3](.Static, .Kinematic, .Dynamic))
+		{
+			for (int mode < 4)
+			{
+				bool sensor = (mode & 1) != 0;
+				bool enabled = (mode & 2) != 0;
+				bool swept = motion == .Static || enabled;
+				TallowWorld w = NewWorld();
+				defer delete w;
+				w.SetGravity(.Zero);
+				TallowDesc d = Desc(motion);
+				d.sensor = sensor;
+				d.halfExtents = .(0.1f, 10);
+				uint32 wall = w.CreateBody(d);
+				d = Desc(.Dynamic, .Circle);
+				d.radius = 0.2f;
+				d.pose.position = .(-3, 0);
+				uint32 b = w.CreateConfiguredBody(d, .Zero, .() { continuous = !enabled });
+				String name = scope $"{motion} sensor={sensor} enabled={enabled}";
+				PairEvent[8] events = default;
+				BodyTransform pose = default;
+				Check(w.SetVelocity(b, Velocity(400, 0)) && w.SetContinuous(b, enabled) && w.Step(Dt) && w.GetPose(b, out pose)
+					&& (pose.position.x > 3) == (sensor || !swept), scope $"travel {name}");
+				int count = w.PairEvents(events);
+				if (sensor)
+					Check(count == (swept ? 2 : 0) && (!swept || (events[0].started && !events[1].started && events[0].bodyA == wall
+						&& events[0].bodyB == b && !w.PairTouching(wall, b, true))), scope $"transient events {name} ({count})");
+				else if (!swept)
+					Check(count == 0, scope $"no events {name}");
+				Check(w.SetContinuous(b, !enabled) && w.PairEvents(events) == count && w.PrepareQueries() && w.RefreshContacts()
+					&& w.PairEvents(events) >= count, scope $"toggle/refresh keep events {name}");
+
+				// Motion transition of the partner, then the state round trip carries the rules.
+				Check(w.SetMotion(wall, .Kinematic) && w.SetPose(wall, Pose(0, 0)) && w.SetPose(b, d.pose) && w.SetContinuous(b, false)
+					&& w.SetVelocity(b, Velocity(400, 0)), scope $"transition {name}");
+				List<uint8> state = scope .();
+				state.Count = w.world.StateSize;
+				Check(w.world.SaveState(state) == state.Count, scope $"save {name}");
+				Check(w.Step(Dt) && w.GetPose(b, out pose) && pose.position.x > 3, scope $"flag off passes kinematic {name}");
+				uint64 expected = w.world.ComputeStateHash();
+				w.world.fixedOnlyAutomaticCcd = false;
+				Check(w.world.RestoreState(state) && w.world.fixedOnlyAutomaticCcd && w.Step(Dt)
+					&& w.world.ComputeStateHash() == expected, scope $"state round trip {name}");
+			}
+		}
+
+		// Two bullets never sweep each other.
+		TallowWorld w = NewWorld();
+		defer delete w;
+		w.SetGravity(.Zero);
+		TallowDesc d = Desc(.Dynamic);
+		d.halfExtents = .(0.1f, 10);
+		TallowSettings settings = .() { continuous = true };
+		w.CreateConfiguredBody(d, .Zero, settings);
+		d = Desc(.Dynamic, .Circle);
+		d.radius = 0.2f;
+		d.pose.position = .(-3, 0);
+		uint32 b = w.CreateConfiguredBody(d, .Zero, settings);
+		BodyTransform pose = default;
+		Check(w.SetVelocity(b, Velocity(400, 0)) && w.Step(Dt) && w.GetPose(b, out pose) && pose.position.x > 3, "bullet vs bullet");
 	}
 
 	private static void LiveDamping()
@@ -1572,21 +1637,41 @@ public static class TallowConformanceTests
 		Check(w.GetPose(moving, out p) && Near(p.position.x, 3, 0.003f) && Near(p.position.y, 3, 0.003f)
 			&& Near(p.rotation, Math.PI_f / 2, 0.003f), "holds relative pose");
 		Check(w.SetMotion(anchor, .Kinematic), "carrier transition");
+		float worstPosition = 0, worstAngle = 0;
 		for (int i = 1; i <= 120; i++)
 		{
 			w.SetKinematicTarget(anchor, Pose(2 + i * 0.002f, 3, i * 0.001f));
 			w.Step(Dt);
+			FixedError(w, anchor, moving, out p, out carrier, ref worstPosition, ref worstAngle);
 		}
-		// Known deviation: rigid joints keep the engine's slop (0.005 m, 0.01 rad) plus
-		// one tick of drift; Tallow expects 0.003.
-		Check(w.GetPose(anchor, out carrier) && w.GetPose(moving, out p)
-			&& Near(p.position.x - carrier.position.x, Math.Cos(carrier.rotation), 0.008f)
-			&& Near(p.position.y - carrier.position.y, Math.Sin(carrier.rotation), 0.008f)
-			&& Near(p.rotation - carrier.rotation, Math.PI_f / 2, 0.012f), "follows rotating kinematic anchor");
+		Console.WriteLine(scope $"fixed follow worst: {worstPosition} m, {worstAngle} rad");
+		Check(worstPosition < 0.003f && worstAngle < 0.003f, "follows rotating kinematic anchor on every tick");
+		// A stopped carrier must settle, not buzz around the pose.
+		Check(Steps(w, 60), "carrier stop");
+		float restPosition = 0, restAngle = 0;
+		for (int i < 60)
+		{
+			w.Step(Dt);
+			FixedError(w, anchor, moving, out p, out carrier, ref restPosition, ref restAngle);
+		}
+		Console.WriteLine(scope $"fixed rest worst: {restPosition} m, {restAngle} rad");
+		Check(restPosition < 0.0005f && restAngle < 0.0005f, "no corrective jitter at rest");
 		Check(w.CreateFixedJoint(anchor, moving, Pose(0, 0, float.NaN), fb, false) == 0, "invalid frame rejection");
 		Check(w.DebugLines(8, .()) > 0 && !w.PairTouching(anchor, moving, false), "debug and contact exclusion");
 		Check(w.ConfigureJoint(joint, .()) == .UnsupportedKind, "motor rejection");
 		Check(w.DestroyBody(moving) && !w.DestroyJoint(joint) && w.DestroyBody(anchor), "endpoint teardown");
+	}
+
+	private static void FixedError(TallowWorld w, uint32 anchor, uint32 moving, out BodyTransform p, out BodyTransform carrier,
+		ref float worstPosition, ref float worstAngle)
+	{
+		p = default;
+		carrier = default;
+		Check(w.GetPose(anchor, out carrier) && w.GetPose(moving, out p), "fixed poses");
+		float x = p.position.x - carrier.position.x - Math.Cos(carrier.rotation);
+		float y = p.position.y - carrier.position.y - Math.Sin(carrier.rotation);
+		worstPosition = Math.Max(worstPosition, Math.Max(Math.Abs(x), Math.Abs(y)));
+		worstAngle = Math.Max(worstAngle, Math.Abs(p.rotation - carrier.rotation - Math.PI_f / 2));
 	}
 
 	private static void SliderAxes()
@@ -1720,12 +1805,12 @@ public static class TallowConformanceTests
 		defer { delete w; delete reference; }
 		w.SetGravity(.Zero);
 		reference.SetGravity(.Zero);
-		// Collider centred on the body origin, so origin and centre of mass coincide at (3, 6).
+		// Offset collider at a rotated pose: the centre of mass is at (3, 6).
 		TallowDesc d = Desc(.Dynamic, .Circle);
-		d.pose = Pose(3, 6, Math.PI_f / 2);
+		d.pose = Pose(3, 4, Math.PI_f / 2);
 		TallowSettings settings = .() { mass = 2 };
-		uint32 b = w.CreateConfiguredBody(d, .Zero, settings);
-		uint32 other = reference.CreateConfiguredBody(d, .Zero, settings);
+		uint32 b = w.CreateConfiguredBody(d, .(2, 0), settings);
+		uint32 other = reference.CreateConfiguredBody(d, .(2, 0), settings);
 		TallowVelocity v = default;
 		Check(w.PushAtPoint(b, 1, .(2, 0), .(3, 6)) && w.GetVelocity(b, out v) && Near(v.linear.x, 1, 0.001f) && Near(v.angular, 0, 0.001f),
 			"impulse at the centre of mass");
@@ -1735,17 +1820,12 @@ public static class TallowConformanceTests
 			&& Near(v.linear.x, 0.5f, 0.001f) && Near(v.angular, -4, 0.01f), "live mass changes the response");
 		Check(w.SetMass(b, 2) && w.SetPose(b, d.pose) && w.SetVelocity(b, default) && w.PushAtPoint(b, 0, .(2, 0), .(3, 7))
 			&& reference.Push(other, 0, .(2, 0)) && reference.Push(other, 2, .(-2, 0)) && w.Step(Dt) && reference.Step(Dt)
-			&& Same(w, b, reference, other), "point force equals force plus torque");
+			&& Same(w, b, reference, other) && w.GetVelocity(b, out v) && Near(v.linear.x, Dt, 0.0002f) && Near(v.angular, -8 * Dt, 0.0002f),
+			"point force equals force plus torque");
 		Check(!w.PushAtPoint(b, 2, .(1, 0), .Zero) && !w.PushAtPoint(b, 1, .(float.NaN, 0), .Zero) && !w.PushAtPoint(0, 1, .(1, 0), .Zero),
 			"invalid input");
 
-		// Known gap: the engine pivots on the body origin, so Tallow's offset-collider
-		// case does not match. Pinned here so a change of behaviour is noticed.
-		d.pose = Pose(3, 4, Math.PI_f / 2);
-		uint32 offset = w.CreateConfiguredBody(d, .(2, 0), settings);
-		Check(w.PushAtPoint(offset, 1, .(2, 0), .(3, 4)) && w.GetVelocity(offset, out v) && Near(v.linear.x, 1, 0.001f)
-			&& Near(v.angular, 0, 0.001f), "known gap: offset collider pivots on the body origin");
-		Check(w.SetMotion(offset, .Static) && !w.PushAtPoint(offset, 1, .(1, 0), .Zero), "static refuses point actions");
+		Check(w.SetMotion(b, .Static) && !w.PushAtPoint(b, 1, .(1, 0), .Zero), "static refuses point actions");
 	}
 
 	private static void ContactProbe()

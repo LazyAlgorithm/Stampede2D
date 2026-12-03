@@ -713,7 +713,29 @@ public class BodyStorage
 		return true;
 	}
 
-	// Velocity of the body point at a world position (rotation pivots on the body origin).
+	// Frame convention: positions are the body origin, velocities the linear velocity
+	// of the centre of mass. Dynamic bodies turn about the centre of mass; static and
+	// kinematic ones about the origin. This is the world vector from origin to pivot.
+	public Vector2D ComOffset(int index)
+	{
+		Vector2D local = centersOfMass[index];
+		if ((local.x == 0.0f && local.y == 0.0f) || motions[index] != .Dynamic || flags[index].HasFlag(.IsStatic))
+			return .Zero;
+		return local.Rotate(rotations[index]);
+	}
+
+	public Vector2D Com(int index) => positions[index] + ComOffset(index);
+
+	// Every rotation made by the simulation goes through here, so the origin orbits the pivot.
+	public void RotateAboutCom(int index, float rotation)
+	{
+		Vector2D before = ComOffset(index);
+		rotations[index] = rotation;
+		if (before.x != 0.0f || before.y != 0.0f)
+			positions[index] += before - ComOffset(index);
+	}
+
+	// Velocity of the body point at a world position.
 	public bool TryGetVelocityAtPoint(BodyId id, Vector2D worldPoint, out Vector2D velocity)
 	{
 		int index;
@@ -722,7 +744,7 @@ public class BodyStorage
 			velocity = .Zero;
 			return false;
 		}
-		velocity = velocities[index] + Vector2D.Cross(angularVelocities[index], worldPoint - positions[index]);
+		velocity = velocities[index] + Vector2D.Cross(angularVelocities[index], worldPoint - Com(index));
 		return true;
 	}
 
@@ -875,7 +897,7 @@ public class BodyStorage
 		if (flags[index].HasFlag(.IsStatic) || motions[index] == .Kinematic)
 			return;
 
-		Vector2D lever = worldPoint - positions[index];
+		Vector2D lever = worldPoint - Com(index);
 		forces[index] += force;
 		torques[index] += Vector2D.Cross(lever, force);
 		ResetSleepTimer(index);
@@ -905,7 +927,7 @@ public class BodyStorage
 		ResetSleepTimer(index);
 	}
 
-	// Same lever convention as ApplyForceAtPoint: rotation pivots on the body origin.
+	// Same lever convention as ApplyForceAtPoint: about the centre of mass.
 	public void ApplyImpulseAtPoint(BodyId id, Vector2D impulse, Vector2D worldPoint)
 	{
 		int index;
@@ -916,7 +938,7 @@ public class BodyStorage
 
 		ResetSleepTimer(index);
 		velocities[index] += impulse * invMasses[index];
-		angularVelocities[index] += Vector2D.Cross(worldPoint - positions[index], impulse) * invInertias[index];
+		angularVelocities[index] += Vector2D.Cross(worldPoint - Com(index), impulse) * invInertias[index];
 	}
 
 	public void ApplyAngularImpulse(BodyId id, float angularImpulse)
@@ -1412,7 +1434,8 @@ public class BodyStorage
 	// SetMass. Either way every shape receives a share proportional to
 	// area * density, the body-local centroid is the mass-weighted average of the
 	// shape centroids, and inertia is taken about the body origin with the
-	// parallel axis theorem: I = sum(I_cm + m * |d|^2).
+	// parallel axis theorem: I = sum(I_cm + m * |d|^2). invInertias uses the
+	// central value, I - m * |com|^2.
 	public void RecalculateMassData(int index)
 	{
 		bool isStatic = flags[index].HasFlag(.IsStatic);
@@ -1450,6 +1473,9 @@ public class BodyStorage
 		}
 
 		BodyExtras extra = extras[index];
+		// A moved centre of mass keeps the shapes' central inertia.
+		if ((extra.massOverrides & 3) == 1)
+			inertia += mass * (centersOfMass[index].LengthSquared - centerOfMass.LengthSquared);
 		if (extra.additionalMass > 0.0f)
 		{
 			// Point mass at the centre of mass, folded into the inertia about the origin.
@@ -1474,13 +1500,14 @@ public class BodyStorage
 
 		invMasses[index] = 1.0f / mass;
 
-		if (freezeRotation || inertia <= 0.00001f)
+		float central = inertia - mass * centersOfMass[index].LengthSquared;
+		if (freezeRotation || central <= 0.00001f)
 		{
 			invInertias[index] = 0.0f;
 			return;
 		}
 
-		invInertias[index] = 1.0f / inertia;
+		invInertias[index] = 1.0f / central;
 	}
 
 	private void AfterShapesChanged(int index)

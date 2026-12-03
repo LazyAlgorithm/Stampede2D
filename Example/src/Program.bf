@@ -174,6 +174,9 @@ class Program
 			if (args[argIndex] == "--test-body-status")
 				return BodyStatusTests.Run();
 
+			if (args[argIndex] == "--test-com")
+				return CenterOfMassTests.Run();
+
 			if (args[argIndex] == "--test-mass-properties")
 				return MassPropertiesTests.Run();
 
@@ -580,6 +583,10 @@ class Program
 
 		Console.WriteLine("=== test-all: motion ===");
 		if (MotionTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: com ===");
+		if (CenterOfMassTests.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine("=== test-all: mass-properties ===");

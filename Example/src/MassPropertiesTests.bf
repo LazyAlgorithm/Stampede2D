@@ -145,9 +145,10 @@ public static class MassPropertiesTests
 		Rigidbody body = world.AddBody(.Zero, mass: 1.0f);
 		body.SetMassProperties(1.0f, .(1.0f, 0.0f), 2.0f);
 		body.angularDamping = 0.0f;
-		world.ApplyForceAtPoint(body.id, .(0.0f, 1.0f), .(1.0f, 0.0f));
+		// One unit from the CoM; inertia 2 about the origin is 1 about the CoM.
+		world.ApplyForceAtPoint(body.id, .(0.0f, 1.0f), .(2.0f, 0.0f));
 		world.Step(Dt);
-		CheckNear(body.angularVelocity, 0.5f * Dt, 0.00001f, "force at the CoM lever produces torque / inertia");
+		CheckNear(body.angularVelocity, Dt, 0.00001f, "force off the CoM produces torque / central inertia");
 		CheckNear(body.velocity.y, Dt, 0.00001f, "force produces linear acceleration");
 	}
 

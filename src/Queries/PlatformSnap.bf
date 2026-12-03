@@ -50,7 +50,7 @@ extension PhysicsWorld
 
 	private Vector2D PlatformPointVelocity(int platform, int rider)
 	{
-		return storage.velocities[platform] + Vector2D.Cross(storage.angularVelocities[platform], storage.positions[rider] - storage.positions[platform]);
+		return storage.velocities[platform] + Vector2D.Cross(storage.angularVelocities[platform], storage.Com(rider) - storage.Com(platform));
 	}
 
 	private bool IsSnapRider(int index) => storage.active[index] && storage.extras[index].snapToPlatform

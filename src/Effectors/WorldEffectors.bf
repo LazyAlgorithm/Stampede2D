@@ -128,7 +128,7 @@ extension PhysicsWorld
 	{
 		uint32 accepted = ~storage.extras[index].ignoredEffectors;
 		AABB bounds = storage.ComputeAABB(index);
-		Vector2D position = storage.positions[index];
+		Vector2D position = storage.Com(index);
 		Vector2D gravityOverride = worldGravity;
 		// Velocity added by forces so far. Drag ignores it, as it does this
 		// substep's gravity, so resting and terminal states come out exact.
@@ -265,8 +265,8 @@ extension PhysicsWorld
 		float area = twiceArea * 0.5f;
 		if (area <= PhysicsMath.Epsilon)
 			return;
-		// Submerged centroid, relative to the body position.
-		Vector2D lever = first + weighted * (1.0f / (3.0f * twiceArea));
+		// Submerged centroid, relative to the centre of mass.
+		Vector2D lever = first + weighted * (1.0f / (3.0f * twiceArea)) - storage.ComOffset(index);
 
 		float invMass = storage.invMasses[index];
 		float invInertia = storage.invInertias[index];

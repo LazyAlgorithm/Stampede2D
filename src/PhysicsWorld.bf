@@ -1657,15 +1657,14 @@ public class PhysicsWorld
 				if (!TryGetJointSliderFrame(meta, out indexA, out indexB, out worldA, out worldB, out axis))
 					return false;
 
-				Vector2D positionA = storage.positions[indexA];
-				Vector2D rA = worldA - positionA;
+				Vector2D rA = worldA - storage.Com(indexA);
 				Vector2D d = worldB - worldA;
 				float a1 = Vector2D.Cross(d + rA, axis);
 				float a2 = 0.0f;
 				float relative = -Vector2D.Dot(axis, storage.velocities[indexA]) - a1 * storage.angularVelocities[indexA];
 				if (indexB >= 0)
 				{
-					Vector2D rB = worldB - storage.positions[indexB];
+					Vector2D rB = worldB - storage.Com(indexB);
 					a2 = Vector2D.Cross(rB, axis);
 					relative += Vector2D.Dot(axis, storage.velocities[indexB]) + a2 * storage.angularVelocities[indexB];
 				}
@@ -2966,7 +2965,7 @@ public class PhysicsWorld
 		float angularVelocity = storage.angularVelocities[awakeIndex] * (1.0f + storage.angularDampings[awakeIndex] * deltaTime);
 
 		Vector2D contactPoint = manifold.points[0].position;
-		Vector2D r = contactPoint - storage.positions[awakeIndex];
+		Vector2D r = contactPoint - storage.Com(awakeIndex);
 		Vector2D contactVelocity = velocity + Vector2D.Cross(angularVelocity, r);
 
 		float threshold = solverTunables.linearSleepThreshold;
@@ -2999,7 +2998,11 @@ public class PhysicsWorld
 			{
 				int remaining = context.subSteps * (storage.extras[index].targetDelay + 1) - context.subStep;
 				float inverseRemaining = 1.0f / (context.deltaTime * remaining);
-				storage.velocities[index] = (storage.targetPositions[index] - storage.positions[index]) * inverseRemaining;
+				// Land the origin on the target by moving the pivot to where it will be then.
+				Vector2D targetOffset = storage.ComOffset(index);
+				if (!flags.HasFlag(.FreezeRotation))
+					targetOffset = targetOffset.Rotate(storage.targetRotations[index] - storage.rotations[index]);
+				storage.velocities[index] = (storage.targetPositions[index] + targetOffset - storage.Com(index)) * inverseRemaining;
 				storage.angularVelocities[index] = (storage.targetRotations[index] - storage.rotations[index]) * inverseRemaining;
 				storage.forces[index] = .Zero;
 				storage.torques[index] = 0.0f;
@@ -3074,7 +3077,7 @@ public class PhysicsWorld
 		}
 
 		if (!flags.HasFlag(.FreezeRotation))
-			storage.rotations[index] += storage.angularVelocities[index] * context.deltaTime;
+			storage.RotateAboutCom(index, storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime);
 
 		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{

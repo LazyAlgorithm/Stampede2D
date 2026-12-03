@@ -416,8 +416,8 @@ public class JointSolver
 			return;
 		}
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - storage.positions[indexB] : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -513,8 +513,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -687,8 +687,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		Vector2D d = worldB - worldA;
 
 		Vector2D axis = joint.localAxisA.Rotate(rotationA);
@@ -857,8 +857,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		Vector2D d = worldB - worldA;
 
 		Vector2D axis = joint.localAxisA.Rotate(rotationA);
@@ -970,7 +970,7 @@ public class JointSolver
 		Vector2D positionA = storage.positions[indexA];
 		float rotationA = storage.rotations[indexA];
 		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
-		Vector2D rA = worldA - positionA;
+		Vector2D rA = worldA - storage.Com(indexA);
 
 		Vector2D delta = joint.target - worldA;
 		float invMassA = storage.invMasses[indexA];
@@ -1222,8 +1222,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		Vector2D separation = worldB - worldA;
 
 		float invMassA = storage.invMasses[indexA];
@@ -1366,8 +1366,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -1466,11 +1466,12 @@ public class JointSolver
 		float rotationB = storage.rotations[indexB];
 
 		// rA points from body A's origin to the target point of body B's origin,
-		// so the linear error is the actual offset minus the requested one. The
-		// angular terms of body B vanish because its anchor is its own origin.
-		Vector2D rA = joint.linearOffset.Rotate(rotationA);
-		Vector2D rB = .Zero;
-		Vector2D error = positionB - positionA - rA;
+		// so the linear error is the actual offset minus the requested one.
+		// Levers run from each centre of mass.
+		Vector2D offset = joint.linearOffset.Rotate(rotationA);
+		Vector2D rA = offset - storage.ComOffset(indexA);
+		Vector2D rB = -storage.ComOffset(indexB);
+		Vector2D error = positionB - positionA - offset;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -1593,8 +1594,8 @@ public class JointSolver
 		joint.lengthA = lengthA;
 		joint.lengthB = lengthB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = worldB - positionB;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = worldB - storage.Com(indexB);
 		float ruA = Vector2D.Cross(rA, uA);
 		float ruB = Vector2D.Cross(rB, uB);
 
@@ -1737,12 +1738,12 @@ public class JointSolver
 			{
 				Vector2D positionB = storage.positions[indexB];
 				worldB = positionB + joint.localAnchorB.Rotate(storage.rotations[indexB]);
-				rB = worldB - positionB;
+				rB = worldB - storage.Com(indexB);
 			}
 			else
 				worldB = joint.worldAnchorB;
 
-			Vector2D rA = worldA - positionA;
+			Vector2D rA = worldA - storage.Com(indexA);
 			Vector2D d = worldB - worldA;
 			Vector2D axis = joint.localAxisA.Rotate(rotationA);
 
@@ -1796,8 +1797,8 @@ public class JointSolver
 		else
 			frame.worldB = worldAnchorB;
 
-		frame.rA = frame.worldA - frame.positionA;
-		frame.rB = hasBodyB ? frame.worldB - frame.positionB : .Zero;
+		frame.rA = frame.worldA - storage.Com(indexA);
+		frame.rB = hasBodyB ? frame.worldB - storage.Com(indexB) : .Zero;
 		frame.d = frame.worldB - frame.worldA;
 
 		frame.invMassA = storage.invMasses[indexA];
@@ -2390,8 +2391,8 @@ public class JointSolver
 
 			float corrected = c > 0.0f ? c - slop : c + slop;
 
-			Vector2D rA = worldA - positionA;
-			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - storage.Com(indexA);
+			Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 			float invMassA = storage.invMasses[indexA];
 			float invInertiaA = storage.invInertias[indexA];
 			float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
@@ -2410,14 +2411,14 @@ public class JointSolver
 			if (invMassA != 0.0f)
 				storage.positions[indexA] = positionA + axis * (correction * invMassA);
 			if (invInertiaA != 0.0f)
-				storage.rotations[indexA] = rotationA - angularA * correction * invInertiaA;
+				storage.RotateAboutCom(indexA, rotationA - angularA * correction * invInertiaA);
 
 			if (hasBodyB)
 			{
 				if (invMassB != 0.0f)
 					storage.positions[indexB] = positionB - axis * (correction * invMassB);
 				if (invInertiaB != 0.0f)
-					storage.rotations[indexB] = rotationB - angularB * correction * invInertiaB;
+					storage.RotateAboutCom(indexB, rotationB - angularB * correction * invInertiaB);
 			}
 		}
 	}
@@ -2456,8 +2457,8 @@ public class JointSolver
 		Vector2D uA = ropeA / lengthA;
 		Vector2D uB = ropeB / lengthB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = worldB - positionB;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = worldB - storage.Com(indexB);
 		float ruA = Vector2D.Cross(rA, uA);
 		float ruB = Vector2D.Cross(rB, uB);
 		float ratio = joint.ratio;
@@ -2487,11 +2488,11 @@ public class JointSolver
 		if (invMassA != 0.0f)
 			storage.positions[indexA] = positionA - uA * (correction * invMassA);
 		if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = storage.rotations[indexA] - ruA * correction * invInertiaA;
+			storage.RotateAboutCom(indexA, storage.rotations[indexA] - ruA * correction * invInertiaA);
 		if (invMassB != 0.0f)
 			storage.positions[indexB] = positionB - uB * (ratio * correction * invMassB);
 		if (invInertiaB != 0.0f)
-			storage.rotations[indexB] = storage.rotations[indexB] - ratio * ruB * correction * invInertiaB;
+			storage.RotateAboutCom(indexB, storage.rotations[indexB] - ratio * ruB * correction * invInertiaB);
 	}
 
 	// NGS correction for a Gear joint. Coordinate drift is what a pure velocity
@@ -2534,7 +2535,7 @@ public class JointSolver
 			if (invMass != 0.0f)
 				storage.positions[index] = storage.positions[index] - terms.linears[i] * (correction * invMass);
 			if (invInertia != 0.0f)
-				storage.rotations[index] = storage.rotations[index] - terms.angulars[i] * correction * invInertia;
+				storage.RotateAboutCom(index, storage.rotations[index] - terms.angulars[i] * correction * invInertia);
 		}
 	}
 
@@ -2580,13 +2581,13 @@ public class JointSolver
 				if (frame.invMassA != 0.0f)
 					storage.positions[frame.indexA] = frame.positionA + perp * (correction * frame.invMassA);
 				if (frame.invInertiaA != 0.0f)
-					storage.rotations[frame.indexA] = frame.rotationA + s1 * correction * frame.invInertiaA;
+					storage.RotateAboutCom(frame.indexA, frame.rotationA + s1 * correction * frame.invInertiaA);
 				if (frame.hasBodyB)
 				{
 					if (frame.invMassB != 0.0f)
 						storage.positions[frame.indexB] = frame.positionB - perp * (correction * frame.invMassB);
 					if (frame.invInertiaB != 0.0f)
-						storage.rotations[frame.indexB] = frame.rotationB - s2 * correction * frame.invInertiaB;
+						storage.RotateAboutCom(frame.indexB, frame.rotationB - s2 * correction * frame.invInertiaB);
 				}
 			}
 		}
@@ -2627,13 +2628,13 @@ public class JointSolver
 		if (frame.invMassA != 0.0f)
 			storage.positions[frame.indexA] = frame.positionA + axis * (axialCorrection * frame.invMassA);
 		if (frame.invInertiaA != 0.0f)
-			storage.rotations[frame.indexA] = frame.rotationA + a1 * axialCorrection * frame.invInertiaA;
+			storage.RotateAboutCom(frame.indexA, frame.rotationA + a1 * axialCorrection * frame.invInertiaA);
 		if (frame.hasBodyB)
 		{
 			if (frame.invMassB != 0.0f)
 				storage.positions[frame.indexB] = frame.positionB - axis * (axialCorrection * frame.invMassB);
 			if (frame.invInertiaB != 0.0f)
-				storage.rotations[frame.indexB] = frame.rotationB - a2 * axialCorrection * frame.invInertiaB;
+				storage.RotateAboutCom(frame.indexB, frame.rotationB - a2 * axialCorrection * frame.invInertiaB);
 		}
 	}
 
@@ -2675,9 +2676,9 @@ public class JointSolver
 
 		float lambda = limited / angularMass;
 		if (storage.invInertias[indexA] != 0.0f)
-			storage.rotations[indexA] = rotationA - lambda * storage.invInertias[indexA];
+			storage.RotateAboutCom(indexA, rotationA - lambda * storage.invInertias[indexA]);
 		if (hasBodyB && storage.invInertias[indexB] != 0.0f)
-			storage.rotations[indexB] = rotationB + lambda * storage.invInertias[indexB];
+			storage.RotateAboutCom(indexB, rotationB + lambda * storage.invInertias[indexB]);
 	}
 
 	// NGS correction for a Generic joint. Each locked or limited degree of freedom
@@ -2733,13 +2734,13 @@ public class JointSolver
 					if (frame.invMassA != 0.0f)
 						storage.positions[frame.indexA] = frame.positionA - impulseWorld * frame.invMassA;
 					if (frame.invInertiaA != 0.0f)
-						storage.rotations[frame.indexA] = frame.rotationA - Vector2D.Cross(frame.rA, impulse) * frame.invInertiaA;
+						storage.RotateAboutCom(frame.indexA, frame.rotationA - Vector2D.Cross(frame.rA, impulse) * frame.invInertiaA);
 					if (frame.hasBodyB)
 					{
 						if (frame.invMassB != 0.0f)
 							storage.positions[frame.indexB] = frame.positionB + impulseWorld * frame.invMassB;
 						if (frame.invInertiaB != 0.0f)
-							storage.rotations[frame.indexB] = frame.rotationB + Vector2D.Cross(frame.rB, impulse) * frame.invInertiaB;
+							storage.RotateAboutCom(frame.indexB, frame.rotationB + Vector2D.Cross(frame.rB, impulse) * frame.invInertiaB);
 					}
 				}
 			}
@@ -2833,13 +2834,13 @@ public class JointSolver
 		if (frame.invMassA != 0.0f)
 			storage.positions[frame.indexA] = frame.positionA + axis * (correction * frame.invMassA);
 		if (frame.invInertiaA != 0.0f)
-			storage.rotations[frame.indexA] = frame.rotationA + a1 * correction * frame.invInertiaA;
+			storage.RotateAboutCom(frame.indexA, frame.rotationA + a1 * correction * frame.invInertiaA);
 		if (frame.hasBodyB)
 		{
 			if (frame.invMassB != 0.0f)
 				storage.positions[frame.indexB] = frame.positionB - axis * (correction * frame.invMassB);
 			if (frame.invInertiaB != 0.0f)
-				storage.rotations[frame.indexB] = frame.rotationB - a2 * correction * frame.invInertiaB;
+				storage.RotateAboutCom(frame.indexB, frame.rotationB - a2 * correction * frame.invInertiaB);
 		}
 	}
 
@@ -2889,12 +2890,12 @@ public class JointSolver
 				return;
 			float lambda = positionDelta / angularMass;
 			if (storage.invInertias[indexA] != 0.0f)
-				storage.rotations[indexA] = rotationA - lambda * storage.invInertias[indexA];
+				storage.RotateAboutCom(indexA, rotationA - lambda * storage.invInertias[indexA]);
 			if (storage.invInertias[indexB] != 0.0f)
-				storage.rotations[indexB] = rotationB + lambda * storage.invInertias[indexB];
+				storage.RotateAboutCom(indexB, rotationB + lambda * storage.invInertias[indexB]);
 		}
 		else if (storage.invInertias[indexA] != 0.0f)
-			storage.rotations[indexA] = rotationA + positionDelta;
+			storage.RotateAboutCom(indexA, rotationA + positionDelta);
 	}
 
 	// NGS position correction for a Prismatic joint: remove the perpendicular
@@ -2934,8 +2935,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		Vector2D d = worldB - worldA;
 		Vector2D axis = joint.localAxisA.Rotate(rotationA);
 		Vector2D perp = .(axis.y, -axis.x);
@@ -2960,13 +2961,13 @@ public class JointSolver
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA + perp * (correction * invMassA);
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+					storage.RotateAboutCom(indexA, rotationA + s1 * correction * invInertiaA);
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB - perp * (correction * invMassB);
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+						storage.RotateAboutCom(indexB, rotationB - s2 * correction * invInertiaB);
 				}
 			}
 		}
@@ -2997,13 +2998,13 @@ public class JointSolver
 				{
 					float lambda = positionDelta / angularMass;
 					if (invInertiaA != 0.0f)
-						storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+						storage.RotateAboutCom(indexA, currentRotationA - lambda * invInertiaA);
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+						storage.RotateAboutCom(indexB, currentRotationB + lambda * invInertiaB);
 				}
 			}
 			else if (invInertiaA != 0.0f)
-				storage.rotations[indexA] = currentRotationA + positionDelta;
+				storage.RotateAboutCom(indexA, currentRotationA + positionDelta);
 		}
 
 		// --- Translation limits ---
@@ -3022,8 +3023,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		rA = worldA - positionA;
-		rB = hasBodyB ? worldB - positionB : .Zero;
+		rA = worldA - storage.Com(indexA);
+		rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		d = worldB - worldA;
 		axis = joint.localAxisA.Rotate(rotationA);
 
@@ -3050,13 +3051,13 @@ public class JointSolver
 		if (invMassA != 0.0f)
 			storage.positions[indexA] = positionA + axis * (axialCorrection * invMassA);
 		if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = rotationA + a1 * axialCorrection * invInertiaA;
+			storage.RotateAboutCom(indexA, rotationA + a1 * axialCorrection * invInertiaA);
 		if (hasBodyB)
 		{
 			if (invMassB != 0.0f)
 				storage.positions[indexB] = positionB - axis * (axialCorrection * invMassB);
 			if (invInertiaB != 0.0f)
-				storage.rotations[indexB] = rotationB - a2 * axialCorrection * invInertiaB;
+				storage.RotateAboutCom(indexB, rotationB - a2 * axialCorrection * invInertiaB);
 		}
 	}
 
@@ -3093,8 +3094,8 @@ public class JointSolver
 		else
 			worldB = joint.worldAnchorB;
 
-		Vector2D rA = worldA - positionA;
-		Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+		Vector2D rA = worldA - storage.Com(indexA);
+		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 		Vector2D d = worldB - worldA;
 		Vector2D axis = joint.localAxisA.Rotate(rotationA);
 		Vector2D perp = .(axis.y, -axis.x);
@@ -3120,13 +3121,13 @@ public class JointSolver
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA + perp * (correction * invMassA);
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA + s1 * correction * invInertiaA;
+					storage.RotateAboutCom(indexA, rotationA + s1 * correction * invInertiaA);
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB - perp * (correction * invMassB);
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB - s2 * correction * invInertiaB;
+						storage.RotateAboutCom(indexB, rotationB - s2 * correction * invInertiaB);
 				}
 			}
 		}
@@ -3146,8 +3147,8 @@ public class JointSolver
 			else
 				worldB = joint.worldAnchorB;
 
-			rA = worldA - positionA;
-			rB = hasBodyB ? worldB - positionB : .Zero;
+			rA = worldA - storage.Com(indexA);
+			rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 			d = worldB - worldA;
 			axis = joint.localAxisA.Rotate(rotationA);
 
@@ -3166,13 +3167,13 @@ public class JointSolver
 					if (invMassA != 0.0f)
 						storage.positions[indexA] = positionA + axis * (correction * invMassA);
 					if (invInertiaA != 0.0f)
-						storage.rotations[indexA] = rotationA + a1 * correction * invInertiaA;
+						storage.RotateAboutCom(indexA, rotationA + a1 * correction * invInertiaA);
 					if (hasBodyB)
 					{
 						if (invMassB != 0.0f)
 							storage.positions[indexB] = positionB - axis * (correction * invMassB);
 						if (invInertiaB != 0.0f)
-							storage.rotations[indexB] = rotationB - a2 * correction * invInertiaB;
+							storage.RotateAboutCom(indexB, rotationB - a2 * correction * invInertiaB);
 					}
 				}
 			}
@@ -3219,17 +3220,17 @@ public class JointSolver
 
 		Vector2D error = worldB - worldA;
 		float length = error.Length;
-		float slop = PhysicsSettings.JointLinearSlop;
-
-		if (length > slop)
+		// No slop: a weld is a two-sided equality, so correcting all of it cannot
+		// chatter, and a kept slop would show as permanent offset.
+		if (length > 0.0f)
 		{
-			float corrected = length - slop;
+			float corrected = length;
 			if (corrected > maxCorrection)
 				corrected = maxCorrection;
 			Vector2D correction = error * (corrected * jointRecovery / length);
 
-			Vector2D rA = worldA - positionA;
-			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - storage.Com(indexA);
+			Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
@@ -3245,14 +3246,14 @@ public class JointSolver
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA - impulse * invMassA;
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
+					storage.RotateAboutCom(indexA, rotationA - Vector2D.Cross(rA, impulse) * invInertiaA);
 
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB + impulse * invMassB;
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
+						storage.RotateAboutCom(indexB, rotationB + Vector2D.Cross(rB, impulse) * invInertiaB);
 				}
 			}
 		}
@@ -3264,14 +3265,9 @@ public class JointSolver
 			? currentRotationB - currentRotationA - joint.referenceAngle
 			: currentRotationA - joint.referenceAngle;
 
-		float angularSlop = PhysicsSettings.JointAngularSlop;
-		float positionDelta = 0.0f;
-		if (angle > angularSlop)
-			positionDelta = -((angle - angularSlop) * jointRecovery);
-		else if (angle < -angularSlop)
-			positionDelta = -((angle + angularSlop) * jointRecovery);
-		else
+		if (angle == 0.0f)
 			return;
+		float positionDelta = -(angle * jointRecovery);
 
 		if (positionDelta > maxCorrection)
 			positionDelta = maxCorrection;
@@ -3285,12 +3281,12 @@ public class JointSolver
 				return;
 			float lambda = positionDelta / angularMass;
 			if (invInertiaA != 0.0f)
-				storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+				storage.RotateAboutCom(indexA, currentRotationA - lambda * invInertiaA);
 			if (invInertiaB != 0.0f)
-				storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+				storage.RotateAboutCom(indexB, currentRotationB + lambda * invInertiaB);
 		}
 		else if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = currentRotationA + positionDelta;
+			storage.RotateAboutCom(indexA, currentRotationA + positionDelta);
 	}
 
 	// NGS position correction for a Revolute joint: one 2x2 point correction that
@@ -3342,8 +3338,8 @@ public class JointSolver
 				corrected = maxCorrection;
 			Vector2D correction = error * (corrected * jointRecovery / length);
 
-			Vector2D rA = worldA - positionA;
-			Vector2D rB = hasBodyB ? worldB - positionB : .Zero;
+			Vector2D rA = worldA - storage.Com(indexA);
+			Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
 
 			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
 			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
@@ -3359,14 +3355,14 @@ public class JointSolver
 				if (invMassA != 0.0f)
 					storage.positions[indexA] = positionA - impulse * invMassA;
 				if (invInertiaA != 0.0f)
-					storage.rotations[indexA] = rotationA - Vector2D.Cross(rA, impulse) * invInertiaA;
+					storage.RotateAboutCom(indexA, rotationA - Vector2D.Cross(rA, impulse) * invInertiaA);
 
 				if (hasBodyB)
 				{
 					if (invMassB != 0.0f)
 						storage.positions[indexB] = positionB + impulse * invMassB;
 					if (invInertiaB != 0.0f)
-						storage.rotations[indexB] = rotationB + Vector2D.Cross(rB, impulse) * invInertiaB;
+						storage.RotateAboutCom(indexB, rotationB + Vector2D.Cross(rB, impulse) * invInertiaB);
 				}
 			}
 		}
@@ -3401,12 +3397,12 @@ public class JointSolver
 				return;
 			float lambda = positionDelta / angularMass;
 			if (invInertiaA != 0.0f)
-				storage.rotations[indexA] = currentRotationA - lambda * invInertiaA;
+				storage.RotateAboutCom(indexA, currentRotationA - lambda * invInertiaA);
 			if (invInertiaB != 0.0f)
-				storage.rotations[indexB] = currentRotationB + lambda * invInertiaB;
+				storage.RotateAboutCom(indexB, currentRotationB + lambda * invInertiaB);
 		}
 		else if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = currentRotationA + positionDelta;
+			storage.RotateAboutCom(indexA, currentRotationA + positionDelta);
 	}
 
 	// NGS position correction for a RotaryLimit: remove the angle error beyond
@@ -3454,12 +3450,12 @@ public class JointSolver
 				return;
 			float lambda = positionDelta / angularMass;
 			if (storage.invInertias[indexA] != 0.0f)
-				storage.rotations[indexA] = currentRotationA - lambda * storage.invInertias[indexA];
+				storage.RotateAboutCom(indexA, currentRotationA - lambda * storage.invInertias[indexA]);
 			if (storage.invInertias[indexB] != 0.0f)
-				storage.rotations[indexB] = currentRotationB + lambda * storage.invInertias[indexB];
+				storage.RotateAboutCom(indexB, currentRotationB + lambda * storage.invInertias[indexB]);
 		}
 		else if (storage.invInertias[indexA] != 0.0f)
-			storage.rotations[indexA] = currentRotationA + positionDelta;
+			storage.RotateAboutCom(indexA, currentRotationA + positionDelta);
 	}
 
 	// Writes accumulated impulses back into the typed pools, evaluates reaction

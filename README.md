@@ -8,7 +8,7 @@ has no rendering or platform dependencies, so the same world can drive a game cl
 server, a lockstep netcode session or a test harness. The included `Example` project uses
 [raylib-beef](https://github.com/Starpelly/raylib-beef) for the interactive demo.
 
-> **Status: pre-1.0** (`Stampede2D.Version.Text` is `0.9.0`). See
+> **Status: pre-1.0** (`Stampede2D.Version.Text` is `0.10.0`). See
 > [API stability](docs/api-stability.md), [determinism](docs/determinism.md) and the
 > [Tallow provider mapping](docs/tallow-provider.md).
 
@@ -279,8 +279,13 @@ BodyTransform pose;
 ball.GetInterpolatedPose(clock.Alpha, out pose);
 ```
 
+Positions are the body origin; linear velocity is that of the center of mass. Dynamic bodies rotate
+about the center of mass (static and kinematic ones about the origin), so an offset collider's body
+origin orbits as it spins. Mass, density and center-of-mass edits keep the pose and both stored
+velocities. Inertia is reported and overridden about the body origin.
+
 `ApplyForceAtPoint` (lasts one step) and `ApplyImpulseAtPoint` take a world point; the lever arm is
-measured from the body origin. `SetKinematicTarget(position, rotation, ticks)` spreads a kinematic
+measured from the center of mass. `SetKinematicTarget(position, rotation, ticks)` spreads a kinematic
 move evenly over several steps, for targets that arrive less often than the world steps.
 
 ## Shapes and colliders
@@ -351,7 +356,9 @@ world.TryDestroyBody(found);             // false for a stale handle
 
 The default world is a solid 16 x 12 m box; set `useWorldBounds = false` or call
 `SetWorldBounds` for larger levels. CCD never lets a dynamic body translate through static or
-kinematic colliders, with or without the flag. Rotation is not swept (full guarantee and limits
+kinematic colliders, with or without the flag. `world.fixedOnlyAutomaticCcd = true` narrows
+that to static colliders (kinematic and dynamic partners then need exactly one flagged dynamic
+body; the setting is saved by `SaveState`). Rotation is not swept (full guarantee and limits
 at the top of `src/Queries/ContinuousCollision.bf`).
 
 ## Queries
@@ -704,13 +711,12 @@ and constrains contacts and joints with a deterministic greedy colouring pass.
 ### Cross-platform bit-exactness
 
 The same inputs give the same state hashes, and the same `SaveState` bytes, on these targets
-(measured 2026-12-02 with `tools/golden_matrix.sh`, Release builds; Linux x86-64 Debug also matches):
+(measured 2026-12-03 with `tools/golden_matrix.sh`, Release builds; Linux x86-64 Debug also matches):
 
 | Target | Run on |
 |--------|--------|
 | Linux x86-64 (reference) | native |
 | Windows x86-64 | Wine, not real Windows |
-| macOS x86-64 | Intel macOS virtual machine |
 | Android x86_64 | emulator |
 | Android arm64-v8a | the same emulator's ARM translation, not ARM hardware |
 | Web (wasm32) | Node, single-threaded runtime, `STAMPEDE_NO_THREADS` |
@@ -721,7 +727,7 @@ against single-thread.
 
 Not verified, so do not mix these in lockstep or rollback without running the script on them first:
 
-- macOS arm64 and iOS, Windows arm64, Linux arm64: not run.
+- macOS x86-64 (matched 0.9.0, not rerun since), macOS arm64 and iOS, Windows arm64, Linux arm64: not run.
 - Real Android arm64 hardware: only the translated run above.
 - Web with threads: only the runtime without pthreads was run.
 
@@ -852,9 +858,10 @@ Stampede2D.single.bf Whole library as one drop-in file (generated)
 
 - 2D only, and pre-1.0: the API may change.
 - Continuous collision does not sweep rotation, and target-driven (step motion) bodies are not
-  swept as movers.
-- Rotation pivots on the body origin; `ApplyForceAtPoint` and `ApplyImpulseAtPoint` measure the
-  lever arm from it, not from a shifted center of mass.
+  swept as movers. CCD sweeps and render interpolation move the body origin along a straight
+  chord, also when the centre of mass is off the origin.
+- At default solver settings a light body that carries a 100x heavier one through welds sags;
+  raise `subSteps`.
 - The core library ships no renderer; the `Example` shows one way to draw bodies with raylib, and
   `world.GetBodySlotCount()` / `world.GetBodyIdAtSlot(slot)` let any renderer iterate live bodies.
 

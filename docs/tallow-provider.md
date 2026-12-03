@@ -13,6 +13,8 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 ## Adapter setup and rules for every call
 
 - `world.useWorldBounds = false` (the default world is a solid 16 x 12 m box).
+- `world.fixedOnlyAutomaticCcd = true`: Tallow's CCD rules (flag-off sweeps against static only,
+  no bullet-vs-bullet).
 - `world.reportFixedPairs = true`: Tallow reports contacts and sensors between static and
   kinematic bodies. It is not saved state, so set it on every replaying world.
 - Raise `SolverSettings.restitutionThreshold` to 1.0: at the default 0.25, a resting body with
@@ -55,7 +57,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `SetMass` | `SetShapeDensity` on collider 0 | `world.SetMass` sets the total and leaves density mode. |
 | `SetGravityScale` | `SetGravityScale` | |
 | `SetLinearDamping` / `SetAngularDamping` | same names | |
-| `SetContinuous` | `SetContinuous` | Does not wake: add `WakeBody`. Fast dynamics are always swept against fixed colliders. **Difference:** two flagged bullets are swept against each other. Target-driven bodies and rotation are not swept. |
+| `SetContinuous` | `SetContinuous` | Does not wake: add `WakeBody`. With `fixedOnlyAutomaticCcd`, fast dynamics are always swept against static colliders; the flag adds kinematic and non-flagged dynamic partners. Target-driven bodies and rotation are not swept. |
 | `SetFreezeRotation` | `SetFreezeRotation` | **Difference:** stored spin is not cleared and `SetAngularVelocity` still stores a value; the adapter zeroes both. |
 | `SetAllowSleep` | `SetAllowSleep` | |
 | `SetMotion` | `SetMotion(body, motion)` | Same clearing rules. Joints that need a dynamic end are retired. |
@@ -70,7 +72,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 |---|---|---|
 | `GetVelocity` / `SetVelocity` | `TryGetVelocity`, `TryGetAngularVelocity` / `SetVelocity`, `SetAngularVelocity` | |
 | `Push` | `ApplyForce`, `ApplyImpulse`, `ApplyTorque`, `ApplyAngularImpulse` | Ignored for non-dynamic bodies; the adapter returns false. Forces last one step. |
-| `PushAtPoint` | `ApplyForceAtPoint`, `ApplyImpulseAtPoint` | **Known gap:** lever arm and rotation pivot are the body origin, not the center of mass. Results differ for offset or compound colliders. |
+| `PushAtPoint` | `ApplyForceAtPoint`, `ApplyImpulseAtPoint` | Lever arm and rotation pivot are the center of mass, as in Tallow. |
 | `SleepOperation` | `BodySleepOperation` | 0 sleep, 1 wake, 2 query. A refused sleep still returns true: answer 0 with `IsBodySleeping`. |
 | `WakeBody` | `WakeBody` | |
 | `SetKinematicTarget` | `SetKinematicTarget(body, position, angle)`; `SetStepTarget` for dynamic step motion | |
@@ -104,14 +106,12 @@ Queries use `mask` against collider category bits and `exclude` as a body token,
 | `JointStatus` | `JointStatus(joint, out bits)` | 1 live, 0 absent, -1 reserved. |
 | `DestroyJoint` | `TryDestroyJoint` | |
 
-## Differences the conformance suite pins
+## Fixed-joint accuracy
 
-- Point forces pivot on the body origin (see `PushAtPoint`): Tallow's offset-collider case in
-  `PhysicsPointForce2DTest` does not match.
-- Sensor pass-through against static/kinematic bodies is reported even with continuous collision
-  off; Tallow expects nothing then.
-- Rigid joints keep up to 0.005 m / 0.01 rad of slop (plus a tick of drift behind a moving
-  anchor); Tallow's fixed-joint test allows 0.003.
+Rigid welds (so `CreateFixedJoint`) correct their whole position error, without slop, and meet
+Tallow's 0.003 m / rad at 60 Hz with the default 8 velocity / 3 position iterations, one substep.
+Other rigid joints still keep up to 0.005 m / 0.01 rad of slop. A chain where a light link carries
+a 100x heavier one still sags at those settings; raise `subSteps` (16 holds it).
 
 ## Tallow data types
 

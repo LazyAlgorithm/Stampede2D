@@ -90,7 +90,7 @@ extension PhysicsWorld
 
 	private Vector2D VelocityAt(int index, Vector2D point)
 	{
-		return storage.velocities[index] + Vector2D.Cross(storage.angularVelocities[index], point - storage.positions[index]);
+		return storage.velocities[index] + Vector2D.Cross(storage.angularVelocities[index], point - storage.Com(index));
 	}
 
 	// Called after impulses are published into stepManifolds.

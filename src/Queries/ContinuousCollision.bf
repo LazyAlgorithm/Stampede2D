@@ -22,6 +22,9 @@ namespace Stampede2D;
 //    on their straight-line motions of this tick (one pass: a body cut short by
 //    a wall is not re-tested against dynamic bodies).
 // Sensors never cut travel (see PairEvents.bf for pass-through events).
+// With fixedOnlyAutomaticCcd set, the first rule covers static colliders only; a
+// kinematic or dynamic partner is swept only when exactly one of the pair is a
+// bullet (a flagged dynamic body), so never bullet against bullet.
 // Not covered: step-motion (target driven) bodies as movers, tunnelling
 // caused by rotation alone (not swept), and a shape whose centre is already past
 // a surface. Motion under half the shape's half-thickness per tick is not swept;
@@ -47,6 +50,10 @@ extension PhysicsWorld
 
 	private List<CcdBody> ccdBodies = new .() ~ delete _;
 	private List<int> ccdCandidates = new .() ~ delete _;
+
+	// Rapier-style (Tallow) CCD rules, see the top of this file. Off by default.
+	// Saved by SaveState.
+	public bool fixedOnlyAutomaticCcd;
 
 	public bool SetContinuous(BodyId id, bool continuous)
 	{
@@ -147,11 +154,16 @@ extension PhysicsWorld
 			if (body.toi >= 1.0f)
 				continue;
 
-			storage.positions[i] = body.start + body.move * body.toi;
+			// The pivot travels straight, not the origin: interpolate it and turn about it.
+			Vector2D endOffset = storage.ComOffset(i);
+			float endRotation = storage.rotations[i];
+			storage.rotations[i] = body.startRotation;
+			Vector2D startOffset = storage.ComOffset(i);
+			storage.rotations[i] = body.startRotation + (endRotation - body.startRotation) * body.toi;
+			storage.positions[i] = body.start + body.move * body.toi
+				+ (endOffset - startOffset) * body.toi + startOffset - storage.ComOffset(i);
 			if (!body.hitStatic)
 				storage.positions[i] += body.carry * (1.0f - body.toi);
-			// Turn only as far as the travel got, to stay near the swept orientation.
-			storage.rotations[i] = body.startRotation + (storage.rotations[i] - body.startRotation) * body.toi;
 		}
 
 		EmitSweptSensors();
@@ -163,7 +175,14 @@ extension PhysicsWorld
 			return;
 
 		bool dynamicB = storage.motions[indexB] == .Dynamic && !storage.flags[indexB].HasFlag(.IsStatic);
-		if (dynamicB && !storage.flags[indexA].HasFlag(.Continuous) && !storage.flags[indexB].HasFlag(.Continuous))
+		bool bulletA = storage.flags[indexA].HasFlag(.Continuous);
+		bool bulletB = storage.flags[indexB].HasFlag(.Continuous);
+		if (fixedOnlyAutomaticCcd)
+		{
+			if (!storage.flags[indexB].HasFlag(.IsStatic) && bulletA == (dynamicB && bulletB))
+				return;
+		}
+		else if (dynamicB && !bulletA && !bulletB)
 			return;
 		if (joints.SuppressesContact(indexA, indexB))
 			return;

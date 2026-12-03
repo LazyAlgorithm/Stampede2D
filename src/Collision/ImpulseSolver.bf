@@ -195,7 +195,7 @@ public class ImpulseSolver
 	{
 		Vector2D anchorA = constraint.anchorA.Rotate(storage.rotations[constraint.indexA] - constraint.startRotationA);
 		Vector2D anchorB = constraint.anchorB.Rotate(storage.rotations[constraint.indexB] - constraint.startRotationB);
-		Vector2D displacement = (storage.positions[constraint.indexA] - constraint.startPositionA) - (storage.positions[constraint.indexB] - constraint.startPositionB)
+		Vector2D displacement = (storage.Com(constraint.indexA) - constraint.startPositionA) - (storage.Com(constraint.indexB) - constraint.startPositionB)
 			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
 		return constraint.separation - Vector2D.Dot(displacement, constraint.normal);
 	}
@@ -229,8 +229,6 @@ public class ImpulseSolver
 		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
 			return;
 
-		Vector2D positionA = storage.positions[indexA];
-		Vector2D positionB = storage.positions[indexB];
 		float rotationA = storage.rotations[indexA];
 		float rotationB = storage.rotations[indexB];
 
@@ -270,10 +268,10 @@ public class ImpulseSolver
 			constraint.pointIndex = pointIndex;
 			constraint.normal = normal;
 			constraint.tangent = tangent;
-			constraint.anchorA = point.position - positionA;
-			constraint.anchorB = point.position - positionB;
-			constraint.startPositionA = positionA;
-			constraint.startPositionB = positionB;
+			constraint.anchorA = point.position - storage.Com(indexA);
+			constraint.anchorB = point.position - storage.Com(indexB);
+			constraint.startPositionA = storage.Com(indexA);
+			constraint.startPositionB = storage.Com(indexB);
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
 			constraint.separation = speculative ? point.penetration : Math.Max(0.0f, point.penetration);
@@ -448,7 +446,7 @@ public class ImpulseSolver
 			{
 				float rotation = storage.rotations[i];
 				rotation += storage.angularVelocities[i] * deltaTime;
-				storage.rotations[i] = rotation;
+				storage.RotateAboutCom(i, rotation);
 			}
 		}
 	}
@@ -504,7 +502,7 @@ public class ImpulseSolver
 		Vector2D anchorA = constraint.anchorA.Rotate(rotationA - constraint.startRotationA);
 		Vector2D anchorB = constraint.anchorB.Rotate(rotationB - constraint.startRotationB);
 
-		Vector2D displacement = (positionA - constraint.startPositionA) - (positionB - constraint.startPositionB)
+		Vector2D displacement = (storage.Com(indexA) - constraint.startPositionA) - (storage.Com(indexB) - constraint.startPositionB)
 			+ (anchorA - constraint.anchorA) - (anchorB - constraint.anchorB);
 
 		float penetration = constraint.separation - Vector2D.Dot(displacement, constraint.normal) - PhysicsSettings.LinearSlop;
@@ -525,11 +523,11 @@ public class ImpulseSolver
 		if (invMassA != 0.0f)
 			storage.positions[indexA] = positionA + constraint.normal * (correction * invMassA);
 		if (invInertiaA != 0.0f)
-			storage.rotations[indexA] = rotationA + rnA * correction * invInertiaA;
+			storage.RotateAboutCom(indexA, rotationA + rnA * correction * invInertiaA);
 		if (invMassB != 0.0f)
 			storage.positions[indexB] = positionB - constraint.normal * (correction * invMassB);
 		if (invInertiaB != 0.0f)
-			storage.rotations[indexB] = rotationB - rnB * correction * invInertiaB;
+			storage.RotateAboutCom(indexB, rotationB - rnB * correction * invInertiaB);
 	}
 
 	private void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
@@ -715,7 +713,7 @@ public class ImpulseSolver
 	private static int CollectBoundaryContacts(BodyStorage storage, int index, Vector2D outward, Vector2D inward, int axis, float boundary, Span<Vector2D> support, Span<BoundaryContact> contacts, int count, float restitutionThreshold)
 	{
 		int written = count;
-		Vector2D position = storage.positions[index];
+		Vector2D position = storage.Com(index);
 		Vector2D velocity = storage.velocities[index];
 		float angularVelocity = storage.angularVelocities[index];
 		float invMass = storage.invMasses[index];
@@ -763,7 +761,7 @@ public class ImpulseSolver
 
 	private static void SolveBoundaryContacts(BodyStorage storage, int index, Span<BoundaryContact> contacts, int count, int iterations)
 	{
-		Vector2D position = storage.positions[index];
+		Vector2D position = storage.Com(index);
 		Vector2D velocity = storage.velocities[index];
 		float angularVelocity = storage.angularVelocities[index];
 		float invMass = storage.invMasses[index];

@@ -28,6 +28,7 @@ public static class JointWeldFrictionMotorTests
 
 		TestWeldRigidUnderImpactAndLoad();
 		TestSoftWeldDeflectsAndRecovers();
+		TestWeldHighMassRatio();
 		TestFrictionStopsSlideAndSpin();
 		TestMotorDrivesToPoseAndCaps();
 		TestQueuedCreationAndSetters();
@@ -97,6 +98,40 @@ public static class JointWeldFrictionMotorTests
 			scope $"the impact cannot rotate the welded pair (max angle {impactMaxAngle} rad)");
 		Check(Math.Abs(body.position.x - 1.2f) < 0.03f && Math.Abs(body.position.y - 4.0f) < 0.03f,
 			scope $"the impact does not displace the welded body (pos {body.position.x}, {body.position.y})");
+	}
+
+	// A heavy link carrying a 100x lighter one off a static anchor must end up
+	// coincident and still. The reverse order sags (sequential-impulse limit).
+	private static void TestWeldHighMassRatio()
+	{
+		PhysicsWorld world = scope .(0);
+		world.useWorldBounds = false;
+
+		Rigidbody anchor = world.AddBody(.(0.0f, 4.0f), 1.0f, true, 0.0f);
+		anchor.SetBoxShape(0.2f, 0.2f, 0.0f, 0.5f);
+		Rigidbody inner = world.AddBody(.(0.5f, 4.0f), 10.0f, false, 1.0f);
+		inner.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		Rigidbody outer = world.AddBody(.(1.0f, 4.0f), 0.1f, false, 1.0f);
+		outer.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		JointId first = world.AddWeldJoint(anchor.id, inner.id, .(0.25f, 4.0f));
+		JointId second = world.AddWeldJoint(inner.id, outer.id, .(0.75f, 4.0f));
+
+		float peak = 0.0f;
+		for (int tick = 0; tick < 600; tick++)
+		{
+			world.Step(PhysicsSettings.DeltaTime);
+			peak = Math.Max(peak, Math.Max(AnchorSeparation(world, first), AnchorSeparation(world, second)));
+		}
+		Vector2D rest = outer.position;
+		float jitter = 0.0f;
+		for (int tick = 0; tick < 120; tick++)
+		{
+			world.Step(PhysicsSettings.DeltaTime);
+			jitter = Math.Max(jitter, (outer.position - rest).Length);
+		}
+		float separation = Math.Max(AnchorSeparation(world, first), AnchorSeparation(world, second));
+		Console.WriteLine(scope $"weld 1:100 peak {peak} m, final {separation} m, jitter {jitter} m, angle {outer.rotation} rad");
+		Check(separation < 0.003f && jitter < 0.0005f, "a high mass ratio weld chain settles accurately without jitter");
 	}
 
 	// A soft weld sags under gravity, then returns to its sag after an extra

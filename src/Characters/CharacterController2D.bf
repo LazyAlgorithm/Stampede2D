@@ -347,9 +347,7 @@ public struct CharacterController2D
 
 		float bodyMass;
 		Vector2D bodyVelocity = .Zero;
-		Vector2D bodyPosition = .Zero;
-		if (!world.TryGetMass(id, out bodyMass) || !world.TryGetVelocityAtPoint(id, hit.point, out bodyVelocity)
-			|| !world.TryGetPosition(id, out bodyPosition) || !(bodyMass > 0.0f && mass > 0.0f))
+		if (!world.TryGetMass(id, out bodyMass) || !world.TryGetVelocityAtPoint(id, hit.point, out bodyVelocity) || !(bodyMass > 0.0f && mass > 0.0f))
 			return;
 
 		float closing = Vector2D.Dot(velocity - bodyVelocity, direction);
@@ -357,7 +355,6 @@ public struct CharacterController2D
 			return;
 
 		Vector2D impulse = direction * (closing * mass * bodyMass / (mass + bodyMass));
-		world.ApplyImpulse(id, impulse);
-		world.ApplyAngularImpulse(id, Vector2D.Cross(hit.point - bodyPosition, impulse));
+		world.ApplyImpulseAtPoint(id, impulse, hit.point);
 	}
 }
