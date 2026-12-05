@@ -17,12 +17,13 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
 
 ## Highlights
 
-- **Deterministic by design** — identical state hashes regardless of how many worker threads run
-  the step. A single-thread inline mode (`workerCount: 0`) is available for parity checks and
-  debugging.
-- **Parallel `Step()`** — velocity integration, AABB refresh, broadphase, narrowphase,
-  warm start, velocity iterations, position integration, NGS position correction, sleep update and
-  bookkeeping all run through a persistent worker pool.
+- **Deterministic by design** — identical state hashes across worker counts for the same build,
+  world settings and ordered inputs. A single-thread inline mode (`workerCount: 0`) is available
+  for parity checks and debugging. See the [platform matrix](docs/determinism.md#platform-matrix)
+  for cross-platform evidence.
+- **Parallel `Step()`** — body integration, AABB refresh, narrowphase, per-colour solver passes
+  and rest-timer updates can use the built-in worker pool or a host scheduler. The AABB-tree
+  broadphase, warm start, CCD and island sleep decisions run serially.
 - **Reusable solver buffers** — the warmed live-contact fixture steps without heap calls or
   buffer growth. Scenes that exceed their warmed capacities can allocate.
 - **Shapes** — circle, box (OBB), capsule, convex polygon, segment and chain, plus **compound
@@ -32,7 +33,8 @@ server, a lockstep netcode session or a test harness. The included `Example` pro
 - **Mass properties** — explicit body mass or per-collider density (area × density), compound
   center of mass with parallel-axis inertia, and per-body gravity multipliers.
 - **Queries and CCD** — raycasts, shape casts, overlap, closest-point and distance queries over a
-  dynamic AABB tree; swept continuous collision against tunnelling.
+  dynamic AABB tree. Continuous collision detection (CCD) sweeps relative translation and
+  rotation, accounts for prescribed targets, and can resolve multiple impacts in one tick.
 - **Sleeping** — union-find sleep islands with wake-on-touch, so settled piles stay asleep and a
   single moving body does not keep waking its neighbours.
 - **16 joint types** — distance/rope/spring, revolute, prismatic, wheel, weld, friction, motor,
@@ -259,7 +261,7 @@ disposing the world. `Simulate()` is meant for the demo; embedded hosts call `St
   nothing else touches the world until it returns. If that job belongs to the installed executor,
   the executor must support nested dispatch.
 
-Results are identical for every worker count and executor (`--test-hosting`).
+Use `--test-mt-parity` and `--test-hosting` to check worker and host-executor parity for a build.
 
 Positions and rotations are interpolated between the last two physics ticks for smooth rendering:
 
@@ -355,7 +357,7 @@ world.SetLinearDamping(body.id, 0.1f);
 world.SetAngularDamping(body.id, 0.0f);  // the default is 0.5
 world.SetSpeedLimits(body.id, 50.0f, 20.0f);
 world.SetFreezeRotation(body.id, true);
-world.SetContinuous(body.id, true);      // also sweep against other dynamic bodies
+world.SetContinuous(body.id, true);      // enable CCD eligibility for dynamic pairs
 
 world.SetAllowSleep(body.id, false);
 world.SetAllowSleep(body.id, true);
@@ -461,7 +463,10 @@ uint32[8] peers = default;
 int peerCount = world.ProbeBodyContacts(token, .(&peers[0], peers.Count));
 ```
 
-`PairEvents` are replaced by the next `Step`; there are no stay events.
+`PairEvents` report started and stopped transitions. `Step` replaces the event buffer, and
+`RefreshContacts` can append transitions at the current poses without integrating or solving.
+Refresh returns false before the first step or while a new body is waiting for its first step.
+`ProbeBodyContacts` includes sleeping bodies in its current-pose results.
 
 ## Mass, density and gravity
 
@@ -958,7 +963,9 @@ int written = world.SaveState(state);       // -1 if the span is too small
 world.RestoreState(.(state, 0, written));   // exact bytes only; false leaves the world unchanged
 ```
 
-It also carries gravity, fixed timestep, world bounds and solver settings. The contact filter
+The current byte state uses version 6 with rigid snapshot format 26. Checkpoints use version 7.
+Readers require matching format versions. See the [snapshot format policy](docs/api-stability.md#snapshot-format-policy).
+Byte state also carries gravity, fixed timestep, world bounds and solver settings. The contact filter
 delegate and queued, not yet applied commands are not included. Tokens are never reused, so objects
 spawned after a restore get new ones (ids repeat). `RestoreState` refuses input over
 `maxStateBytes` (64 MiB), counts the bytes cannot hold, and broken indices or lists, leaving the
@@ -1061,7 +1068,9 @@ The step pipeline is laid out for cache locality and deterministic parallelism:
 4. Serial wake propagation, contact/sensor event collection and greedy constraint-graph colouring.
 5. Colour-major constraints: serial warm start, parallel per-colour velocity iterations, parallel
    position integration and parallel NGS position correction.
-6. Parallel rest-timer updates, serial island sleep and the cache/render swap.
+6. Serial CCD on the resulting motion paths, then any enabled soft-body and fluid solvers.
+7. Publish contacts and caches, update rest timers in parallel, resolve island sleep serially and
+   publish render state.
 
 Supporting pieces:
 
@@ -1071,8 +1080,8 @@ Supporting pieces:
 - `ConstraintGraph` — deterministic greedy colouring across contacts *and* joints.
 - `JobSystem` — persistent worker pool with chunked range claiming and an inline fallback.
 - `PhysicsSnapshot` / `StateHasher` — flat serialization and FNV-based state hashes.
-- `PhysicsSettings` — gravity, fixed delta, iteration counts, slop and sleep tolerances. These are
-  compile-time constants in `src/Globals/PhysicsSettings.bf`.
+- `PhysicsSettings` — constants for default gravity, timestep, iteration counts, slop and sleep
+  tolerances. Each world can override gravity, timestep and supported solver settings at runtime.
 
 ## Project layout
 
