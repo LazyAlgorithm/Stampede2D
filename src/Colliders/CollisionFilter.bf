@@ -1,3 +1,5 @@
+using System;
+
 namespace Stampede2D.Colliders;
 
 // Box2D-style filtering: a pair collides when each side's category is present in
@@ -22,8 +24,10 @@ public struct CollisionFilter
 	// Default so shapes created without an explicit filter still collide.
 	public bool IsUnset => categoryBits == 0 && maskBits == 0 && groupIndex == 0;
 
+	[Inline]
 	public CollisionFilter Normalized => IsUnset ? Default : this;
 
+	[Inline]
 	public bool ShouldCollide(CollisionFilter other)
 	{
 		if (groupIndex != 0 && groupIndex == other.groupIndex)

@@ -5,7 +5,8 @@ namespace Stampede2D;
 
 // Per-world solver tunables. The defaults reproduce the built-in behaviour bit
 // for bit. Like gravity, they are world configuration: not part of snapshots or
-// the hash, so lockstep peers must set the same values (SaveState carries them).
+// the hash, so lockstep peers must set the same values (SaveState carries them;
+// ComputeConfigFingerprint compares them).
 public struct SolverSettings
 {
 	public int velocityIterations = PhysicsSettings.VelocityIterations;
@@ -33,6 +34,9 @@ public struct SolverSettings
 	// Ignore the covered faces of adjacent static box / polygon colliders, so
 	// bodies do not catch on tile seams.
 	public bool internalEdgeRemoval = false;
+
+	// Four substeps at the default iteration counts for tighter stacks and joints.
+	public static SolverSettings HighQuality => .() { subSteps = 4 };
 
 	// NaN fails every comparison, so the checks are written positively.
 	public bool IsValid => velocityIterations >= 1 && velocityIterations <= 256

@@ -33,7 +33,8 @@ public static class MTParityTests
 		Console.WriteLine(scope $"mt-parity test: {logicalCpus} logical CPUs, {JobSystem.ComputeAutomaticWorkerCount()} automatic workers, {TickCount} ticks");
 
 		TestWorkerConfiguration();
-		TestParity();
+		TestParity(.());
+		TestParity(SolverSettings.HighQuality);
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
@@ -41,19 +42,26 @@ public static class MTParityTests
 
 	private static void TestWorkerConfiguration()
 	{
+#if STAMPEDE_NO_THREADS
+		const int32 expectedQuad = 0;
+		const int32 expectedMax = 0;
+#else
+		const int32 expectedQuad = 4;
+		const int32 expectedMax = JobSystem.MaxWorkers;
+#endif
 		PhysicsWorld single = scope .(0);
 		Check(single.WorkerCount == 0, "workerCount 0 selects the inline parity pool");
 
 		PhysicsWorld quad = scope .(4);
-		Check(quad.WorkerCount == 4, scope $"workerCount 4 creates 4 workers (got {quad.WorkerCount})");
+		Check(quad.WorkerCount == expectedQuad, scope $"workerCount 4 selects {expectedQuad} workers (got {quad.WorkerCount})");
 
 		PhysicsWorld automatic = scope .(-1);
 		Check(automatic.WorkerCount == JobSystem.ComputeAutomaticWorkerCount(),
 			scope $"workerCount -1 uses the automatic maximum ({automatic.WorkerCount} workers)");
 
 		PhysicsWorld clamped = scope .(100000);
-		Check(clamped.WorkerCount == JobSystem.MaxWorkers,
-			scope $"implausible worker counts clamp to {JobSystem.MaxWorkers} (got {clamped.WorkerCount})");
+		Check(clamped.WorkerCount == expectedMax,
+			scope $"implausible worker counts clamp to {expectedMax} (got {clamped.WorkerCount})");
 
 		// Replacing the pool must preserve simulation state and keep stepping.
 		Rigidbody body = single.AddBody(.(0.0f, 1.0f));
@@ -69,7 +77,7 @@ public static class MTParityTests
 		}
 
 		single.SetWorkerCount(4);
-		Check(single.WorkerCount == 4, "SetWorkerCount replaces the pool");
+		Check(single.WorkerCount == expectedQuad, scope $"SetWorkerCount selects {expectedQuad} workers");
 
 		bool identical = true;
 		for (int tick = 0; tick < 30; tick++)
@@ -83,11 +91,19 @@ public static class MTParityTests
 		Check(identical, "a world switched from parity mode to 4 workers matches a 4-worker world");
 	}
 
-	private static void TestParity()
+	private static void TestParity(SolverSettings settings)
 	{
 		PhysicsWorld single = scope .(0);
 		PhysicsWorld quad = scope .(4);
 		PhysicsWorld automatic = scope .(-1);
+		if (settings.subSteps != 1)
+		{
+			bool singleApplied = single.SetSolverSettings(settings);
+			bool quadApplied = quad.SetSolverSettings(settings);
+			bool automaticApplied = automatic.SetSolverSettings(settings);
+			Check(singleApplied && quadApplied && automaticApplied, "all workers accept the higher-quality solver profile");
+		}
+		Console.WriteLine(scope $"  substeps={settings.subSteps}");
 
 		BuildScene(single);
 		BuildScene(quad);

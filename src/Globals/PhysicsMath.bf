@@ -53,6 +53,7 @@ public static class PhysicsMath
 	}
 
 	// IEEE-754 correctly rounded square root (hardware/LLVM intrinsic).
+	[Inline]
 	public static Scalar Sqrt(Scalar value) => Math.Sqrt(value);
 
 	public static Scalar SafeDiv(Scalar numerator, Scalar denominator)
@@ -67,6 +68,7 @@ public static class PhysicsMath
 		return 0.0f;
 	}
 
+	[Inline]
 	public static Scalar Sin(Scalar radians)
 	{
 		Scalar reduced;
@@ -81,6 +83,7 @@ public static class PhysicsMath
 		}
 	}
 
+	[Inline]
 	public static Scalar Cos(Scalar radians)
 	{
 		Scalar reduced;
@@ -134,6 +137,7 @@ public static class PhysicsMath
 	}
 
 	// n = round(radians / (pi/2)), reduced = radians - n * (pi/2), returned n.
+	[Inline]
 	private static int32 ReduceByHalfPi(Scalar radians, out Scalar reduced)
 	{
 		Scalar scaled = radians * TwoOverPi;
@@ -148,6 +152,7 @@ public static class PhysicsMath
 	}
 
 	// sin(x) on [-pi/4, pi/4]
+	[Inline]
 	private static Scalar SinPoly(Scalar value)
 	{
 		Scalar z = value * value;
@@ -159,6 +164,7 @@ public static class PhysicsMath
 	}
 
 	// cos(x) on [-pi/4, pi/4]
+	[Inline]
 	private static Scalar CosPoly(Scalar value)
 	{
 		Scalar z = value * value;

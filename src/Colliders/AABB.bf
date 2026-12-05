@@ -1,3 +1,5 @@
+using System;
+
 namespace Stampede2D.Colliders;
 
 public struct AABB
@@ -28,6 +30,7 @@ public struct AABB
 
 	public bool IsValid => min.x <= max.x && min.y <= max.y;
 
+	[Inline]
 	public bool Overlaps(AABB other)
 	{
 		return min.x <= other.max.x && max.x >= other.min.x
@@ -40,6 +43,7 @@ public struct AABB
 			&& point.y >= min.y && point.y <= max.y;
 	}
 
+	[Inline]
 	public bool Contains(AABB other)
 	{
 		return other.min.x >= min.x && other.max.x <= max.x

@@ -3,7 +3,7 @@ using Stampede2D.Globals;
 
 namespace Example;
 
-// Cross-target invariants behind the golden matrix (tools/golden_matrix.sh).
+// Cross-target invariants behind the golden matrix (tools/platform_evidence.py).
 class PortabilityTests
 {
 	public static int Run()

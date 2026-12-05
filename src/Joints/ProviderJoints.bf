@@ -8,6 +8,7 @@ namespace Stampede2D.Joints
 	// Live hinge (radians, rad/s, Nm) or slider (metres, m/s, N) controls. The motor
 	// is force based: stiffness toward targetPosition plus damping toward
 	// targetVelocity, capped by maxForce; both coefficients zero means no force.
+	[System.Reflect(.NonStaticFields)]
 	public struct JointControls
 	{
 		public bool limitEnabled;

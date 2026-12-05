@@ -1,0 +1,55 @@
+{
+ "target": "android-x64",
+ "date": "2026-12-03",
+ "commit": "e2d635d1f1c1b14d7fbb9d2bfc025a5576512616",
+ "dirty_tree": true,
+ "source_sha256": "d4702d2b039819c8f0149b377a06e6844fe5ea4db257476ceedc7cbcd27f80f2",
+ "compiler": "BeefBuild 0.43.6; Android (16134705, +pgo, +bolt, +lto, +mlgo, based on r574158c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 9f872551d3c681d06fd303b36f16ed5c274735eb)",
+ "project_toml": "FileVersion = 1\n[Project]\nName = \"Golden\"\nStartupObject = \"Example.Program\"\n[Dependencies]\ncorlib = \"*\"\nStampede2D = \"*\"\n[Configs.Release.Linux64]\nCLibType = \"Dynamic\"\n",
+ "method": "emulator",
+ "host": {
+  "os": "Android 16 (API 36)",
+  "arch": "x86_64",
+  "cpu": "sdk_gphone64_x86_64 ranchu",
+  "virtualization": "emulator"
+ },
+ "steps": [
+  {
+   "step": "build",
+   "command": "~/Beef/IDE/dist/BeefBuild -workspace=<work> -config=Release -platform=x86_64-linux-android -verbosity=quiet",
+   "exit": 0
+  },
+  {
+   "step": "link",
+   "command": "~/Android/Sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android29-clang++ -o <work>/golden-x86_64 -x c <work>/main.c -x none @<work>/objects.rsp -Wl,--start-group ~/GitWorktrees/tallow-dev/build/android/beefrt-x86_64/Release/bin/libBeefRT.a ~/GitWorktrees/tallow-dev/build/android/ffi-x86_64/.libs/libffi.a -Wl,--end-group -static-libstdc++ -llog -lm -ldl",
+   "exit": 0
+  },
+  {
+   "step": "push",
+   "command": "~/Android/Sdk/platform-tools/adb push <work>/golden-x86_64 <work>/Example.golden /data/local/tmp/",
+   "exit": 0
+  },
+  {
+   "step": "golden-check",
+   "command": "~/Android/Sdk/platform-tools/adb shell 'cd /data/local/tmp && ./golden-x86_64 Example.golden'",
+   "exit": 0
+  },
+  {
+   "step": "run",
+   "command": "~/Android/Sdk/platform-tools/adb shell 'cd /data/local/tmp && ./golden-x86_64'",
+   "exit": 0
+  }
+ ],
+ "suites": {
+  "portability": 0,
+  "hosting": 0,
+  "mt-parity": 0,
+  "ccd": 0,
+  "solver-fixtures": 0,
+  "checkpoint": 0
+ },
+ "hash_lines": 25,
+ "hashes_sha256": "329d9e950cbc845cdd980a0ecfdb462c92b0685c005e4df21897379ca549cdaa",
+ "log": "~/TallowPlans/stampede-roadmap/run/artifacts/platforms-logs/platform-android-x64.log",
+ "problems": []
+}

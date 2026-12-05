@@ -150,7 +150,8 @@ public class JobSystem
 			return;
 		}
 
-		if (workerCount == 0)
+		// A range of one chunk has nothing to share, so waking workers only adds latency.
+		if (workerCount == 0 || count <= RangeClaimSize)
 		{
 			for (int32 i = 0; i < count; i++)
 				body(context, start + i);
@@ -165,9 +166,11 @@ public class JobSystem
 		rangeBody = body;
 		rangeContext = context;
 		Interlocked.Exchange(ref nextIndex, 0);
-		Interlocked.Exchange(ref remainingWorkers, workerCount);
+		// The caller takes one chunk; wake no more workers than the rest can use.
+		int32 helpers = Math.Min(workerCount, (count - 1) / RangeClaimSize);
+		Interlocked.Exchange(ref remainingWorkers, helpers);
 
-		for (int32 i = 0; i < workerCount; i++)
+		for (int32 i = 0; i < helpers; i++)
 			wakeEvents[i].Set();
 
 		// The calling thread participates instead of idling while the workers run.

@@ -9,10 +9,27 @@ Same state plus same calls in the same order gives the same bytes and the same
 - Every peer and replay creates, destroys and edits objects in the same order, between the same
   steps. Over a network, use `QueueCommand` / `CommandLog` with `(targetTick, sequenceId)`.
 - World configuration (gravity, `fixedDeltaTime`, world bounds, `solverSettings`) is not hashed.
-  `SaveState` carries it; `SaveSnapshot` does not. Peers must set the same values.
+  `RestoreState` applies the saved rigid settings. `RestoreSnapshot` retains the current rigid settings.
+  Peers must set the same values.
+- Compare `ComputeConfigFingerprint()` between peers, and with the value stored next to a replay.
+  It covers the configuration above, `fixedOnlyAutomaticCcd`, `reportFixedPairs`, soft-body and fluid enablement,
+  reservations and coupling settings, the library and
+  format versions, the id given to `SetContactFilter` and `hostBehaviorId`. `reportFixedPairs`,
+  the filter and both ids are host-owned: no save carries them. It cannot see a filter's logic, a
+  changed source tree under the same version, compiler float flags or the timestep passed to
+  `Step(float)`; put what matters into `hostBehaviorId`.
 - The contact filter must be pure and is not part of the state. Wake bodies when its data changes.
-- Queued, not yet applied commands are not part of the state.
-- A `CharacterController2D` is a plain struct: save and restore it next to the world.
+- `SaveCheckpoint` carries queued rigid commands. Soft topology and fluid mutations are immediate
+  between ticks. Repeat them in the same order during replay. Pending soft forces travel with particle
+  state. Soft and fluid handles are runtime-local. Resolve persistent pool-local tokens after restore.
+- Byte state v6 adds a fluid section and section length. Checkpoint v6 embeds that envelope and stores
+  pending fracture commands and their slot limits. Fracture debug events are transient. Save a
+  replay capture before the cut to reproduce them.
+  Config fingerprint v5 includes the fluid settings and reservation. Restore requires matching
+  byte-state and checkpoint format versions. The rigid snapshot payload retains its own format version.
+  Fluid neighbor scratch, last-tick status and contacts are rebuilt on the next tick.
+- A `CharacterController2D` is a plain struct: save and restore it next to the world, or give
+  `SaveCheckpoint` a `CharacterCheckpoint` hook.
 - Do not build with `FloatingPointMode = "Fast"` or `AllowFMA`.
 - Keep body angles below about 3e9 radians.
 - Do not load state from untrusted peers: the checksum catches corruption, not crafted data.
@@ -27,48 +44,51 @@ Same state plus same calls in the same order gives the same bytes and the same
 
 ## Platform matrix
 
-Measured 2026-12-03 (0.10.0) with `tools/golden_matrix.sh` (Release). Outputs: `Example/golden/matrix/`.
+`python3 tools/platform_evidence.py [target...]` (or `tools/golden_matrix.sh`) builds a headless
+Release runner per target. It checks the golden scene, the jointed scene, `SaveState` bytes, the
+checkpoint replay digest, and the portability, hosting, worker parity, CCD, solver and checkpoint
+suites. The no-thread build exercises the inline worker path.
 
-| Target | Run on | Result |
-|--------|--------|--------|
-| Linux x86-64 (reference) | native, Release and Debug | match |
-| Linux x86-64, `STAMPEDE_NO_THREADS` | native | match |
-| Windows x86-64 | Wine, not real Windows | match |
-| Android x86_64 | emulator | match |
-| Android arm64-v8a | the emulator's ARM translation, not ARM hardware | match |
-| Web (wasm32) | Node, single-threaded, `STAMPEDE_NO_THREADS` | match |
-| macOS x86-64 (matched 0.9.0, not rerun), macOS arm64, iOS, Windows arm64, Linux arm64, real Android arm64, Web with threads | | **not run** |
+| Target argument | Required execution |
+|-----------------|--------------------|
+| `linux-x64`, `linux-nothreads` | Native Linux x86-64 hardware |
+| `linux-arm64` | Native Linux ARM64 hardware |
+| `windows-x64` | Native Windows x86-64 hardware |
+| `macos-x64`, `macos-arm64` | Native hardware of each architecture |
+| `android-arm64` | An ARM64 Android device connected through adb |
+| `web-browser`, `web-browser-threads` | Chromium running wasm, with cross-origin isolation and shared memory for threads |
+| `android-x64`, `web-node` | Informational emulator and Node runs |
 
-Run the script on an unverified target before mixing it with others.
+iOS and Windows ARM64 have no declared support. Wine, emulation, translation, containers and
+compile-only runs are recorded separately. Linux x86-64 container output can serve as a comparison
+reference, while the native Linux gate still requires a native record.
+
+The 0.10.0 release gate exercises the local Linux x86-64 profiles. Tasks 20 and 21 and native target
+certification remain pending. Treat the stored target records as historical evidence for the source
+recorded in each file.
+
+```sh
+python3 tools/platform_evidence.py linux-x64 linux-nothreads --records evidence/records --logs evidence/logs --matrix evidence/platforms.json
+python3 tools/platform_evidence.py --report --records evidence/records --matrix evidence/platforms.json
+```
+
+Run the first command with each remaining target argument on its host, using the setup in the script
+header. Collect the per-target `.json`, `.txt` and logs into the shared evidence directory before
+running `--report`. By default, per-target records go in `Example/golden/matrix/`. Each record holds
+the commit, staged source hash, compiler, project flags, host, execution method, commands and exits.
+Changes to the staged source or project configuration make existing records stale. `--report`
+exits 2 while any required target lacks qualifying evidence. `--require-all` applies that same gate
+after a build and run. Use `--compile-only` with explicit targets and a separate `--records` directory
+to collect build evidence. A threaded web build uses `Enable Threads`, a `PTHREAD_POOL_SIZE` covering
+the workers under test, and COOP `same-origin` and COEP `require-corp` headers. The browser records
+whether the running wasm heap uses shared memory and checks that it matches the target.
 
 ## Golden hashes
 
 `Example/golden/linux-x64.txt` holds `ComputeStateHash()` every 100 ticks of the 512-body stress
-scene (`DeterminismTests`, 1800 ticks):
-
-| Tick | Hash | Tick | Hash |
-|-----:|------|-----:|------|
-| 100 | `0x9E5A42DF98FA1BD0` | 1000 | `0x84706C7215F6A2CE` |
-| 200 | `0xDC8ED8734C2F1119` | 1100 | `0xE789B918ED282D05` |
-| 300 | `0x52C7F14EFCC99B82` | 1200 | `0xF22ACD01A715F6B9` |
-| 400 | `0x3D39A771FD9663E8` | 1300 | `0x2C27898962044668` |
-| 500 | `0x7B6CADC687518CD2` | 1400 | `0x04D987C615A4AF0C` |
-| 600 | `0xF1F582CB5276D7E7` | 1500 | `0x0E9BA3A261659E00` |
-| 700 | `0xEB1E5DDAF8656A6F` | 1600 | `0x4F1888F578CB5C27` |
-| 800 | `0x98768EEF5A6D93BA` | 1700 | `0xE38FEF8775FAC89B` |
-| 900 | `0x6357FBAE3DE856DB` | 1800 | `0xB0885B51872CDB42` |
-
-The matrix adds a jointed scene (600 ticks) and a hash of its `SaveState` bytes:
-
-```text
-joints 100 0x2741806E2B6A87C1
-joints 200 0x2AEE6AC3F741BE13
-joints 300 0x1CF6E6B0A9DDDC37
-joints 400 0x51EC337C87ECE790
-joints 500 0x9A2453951F06AAC2
-joints 600 0x7BBB68976F79785D
-state bytes 314360 0xAC20411E63354F2E
-```
+scene (`DeterminismTests`, 1800 ticks) and mixed-extension digests at ticks 0, 60, 120 and 180.
+The mixed trace checks ordered topology events and checkpoint continuation. The headless target
+matrix also checks a jointed scene (600 ticks) and a hash of its `SaveState` bytes.
 
 Check with `Example --golden-hash --check` (from the repository root). A change that alters these
 values is a simulation change: it must be intentional, explained in its commit, and followed by

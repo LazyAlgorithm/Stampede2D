@@ -130,6 +130,47 @@ public class BodyStorage
 
 	public List<int> freeSlots = new .() ~ delete _;
 
+	// Bumped when slot membership, or a static body's pose or shapes, changes.
+	// While it is unchanged, per-step passes only visit MovingSlots.
+	public int staticRevision = 1;
+	private List<int> movingSlots = new .() ~ delete _;
+	private int movingRevision;
+	private int aabbRevision;
+	private int publishRevision;
+
+	// Active non-static slots, ascending.
+	public List<int> MovingSlots
+	{
+		get
+		{
+			if (movingRevision != staticRevision)
+			{
+				movingSlots.Clear();
+				for (int i = 0; i < generations.Count; i++)
+				{
+					if (active[i] && !flags[i].HasFlag(.IsStatic))
+						movingSlots.Add(i);
+				}
+				movingRevision = staticRevision;
+			}
+			return movingSlots;
+		}
+	}
+
+	public bool StaticAABBsStale => aabbRevision != staticRevision;
+
+	// Call after every active slot's AABB was recomputed.
+	public void MarkAABBsCurrent()
+	{
+		aabbRevision = staticRevision;
+	}
+
+	private void TouchStatic(int index)
+	{
+		if (flags[index].HasFlag(.IsStatic))
+			staticRevision++;
+	}
+
 	public this(ShapeStorage shapes)
 	{
 		this.shapes = shapes;
@@ -138,9 +179,14 @@ public class BodyStorage
 	// Set by Create, cleared by Step; RefreshContacts refuses while true. Not snapshotted.
 	public bool hasNewBodies;
 
-	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation, bool computeMassFromDensity = false)
+	public BodyId Create(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation,
+		bool computeMassFromDensity = false)
+		=> CreateWithToken(position, mass, isStatic, gravityScale, freezeRotation, computeMassFromDensity, 0);
+
+	private BodyId CreateWithToken(Vector2D position, float mass, bool isStatic, float gravityScale, bool freezeRotation,
+		bool computeMassFromDensity, uint32 reservedToken)
 	{
-		int index = AllocateSlot();
+		int index = AllocateSlot(reservedToken);
 		hasNewBodies = true;
 
 		shapes.RemoveShapesOfBody(index);
@@ -178,6 +224,7 @@ public class BodyStorage
 		frontBuffer[index] = .(position, 0.0f);
 		backBuffer[index] = .(position, 0.0f);
 		teleported[index] = true;
+		staticRevision++;
 
 		RecalculateMassData(index);
 		return .((uint32)index, generations[index]);
@@ -193,6 +240,7 @@ public class BodyStorage
 		colliderTypes[index] = .None;
 		firstJointIndices[index] = -1;
 		active[index] = false;
+		staticRevision++;
 		generations[index]++;
 		if (generations[index] == 0)
 			generations[index] = 1;
@@ -555,6 +603,7 @@ public class BodyStorage
 		teleported[index] = true;
 		frontBuffer[index] = .(positions[index], rotation);
 		backBuffer[index] = .(positions[index], rotation);
+		TouchStatic(index);
 		ResetSleepTimer(index);
 	}
 
@@ -569,6 +618,7 @@ public class BodyStorage
 		teleported[index] = true;
 		frontBuffer[index] = .(position, rotations[index]);
 		backBuffer[index] = .(position, rotations[index]);
+		TouchStatic(index);
 		ResetSleepTimer(index);
 	}
 
@@ -713,9 +763,17 @@ public class BodyStorage
 		return true;
 	}
 
+	// CCD and render intervals use the origin for prescribed poses.
+	public Vector2D MotionLocalPivot(int index)
+	{
+		return (motions[index] == .Dynamic && !flags[index].HasFlag(.IsStatic) && !hasTargets[index])
+			? centersOfMass[index] : .Zero;
+	}
+
 	// Frame convention: positions are the body origin, velocities the linear velocity
 	// of the centre of mass. Dynamic bodies turn about the centre of mass; static and
 	// kinematic ones about the origin. This is the world vector from origin to pivot.
+	[Inline]
 	public Vector2D ComOffset(int index)
 	{
 		Vector2D local = centersOfMass[index];
@@ -724,9 +782,11 @@ public class BodyStorage
 		return local.Rotate(rotations[index]);
 	}
 
+	[Inline]
 	public Vector2D Com(int index) => positions[index] + ComOffset(index);
 
 	// Every rotation made by the simulation goes through here, so the origin orbits the pivot.
+	[Inline]
 	public void RotateAboutCom(int index, float rotation)
 	{
 		Vector2D before = ComOffset(index);
@@ -1003,11 +1063,13 @@ public class BodyStorage
 
 	// A sleeping body is frozen, so contacts treat it as immovable: an awake
 	// neighbour must not sink into it or leak impulse into its stored velocity.
+	[Inline]
 	public float SolverInvMass(int index)
 	{
 		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invMasses[index];
 	}
 
+	[Inline]
 	public float SolverInvInertia(int index)
 	{
 		return flags[index].HasFlag(.IsSleeping) ? 0.0f : invInertias[index];
@@ -1151,6 +1213,7 @@ public class BodyStorage
 
 		motions[index] = motion;
 		SetFlags(index, motion == .Static, flags[index].HasFlag(.FreezeRotation));
+		staticRevision++;
 		velocities[index] = .Zero;
 		angularVelocities[index] = 0.0f;
 		forces[index] = .Zero;
@@ -1330,11 +1393,23 @@ public class BodyStorage
 			outPos = current.position;
 			outRotation = current.rotation;
 		}
+		else if (!(alpha > 0.0f) || (previous.position == current.position && previous.rotation == current.rotation))
+		{
+			outPos = previous.position;
+			outRotation = previous.rotation;
+		}
 		else
 		{
-			float t = alpha > 0.0f ? alpha : 0.0f;
-			outPos = Vector2D.Lerp(previous.position, current.position, t);
-			outRotation = Math.Lerp(previous.rotation, current.rotation, t);
+			outRotation = (float)((double)previous.rotation + ((double)current.rotation - previous.rotation) * alpha);
+			Vector2D pivot = MotionLocalPivot(index);
+			if (pivot == .Zero || previous.rotation == current.rotation)
+				outPos = Vector2D.Lerp(previous.position, current.position, alpha);
+			else
+			{
+				Vector2D previousCom = previous.position + pivot.Rotate(previous.rotation);
+				Vector2D currentCom = current.position + pivot.Rotate(current.rotation);
+				outPos = Vector2D.Lerp(previousCom, currentCom, alpha) - pivot.Rotate(outRotation);
+			}
 		}
 		return true;
 	}
@@ -1358,6 +1433,7 @@ public class BodyStorage
 	// Broadphase-level filter: the body collides with a body-level filter derived
 	// from its first shape. Per-shape filters still apply inside narrowphase;
 	// this is the conservative body gate the SAP sweep uses.
+	[Inline]
 	public CollisionFilter GetCollisionFilter(int index)
 	{
 		int shapeIndex = shapes.GetFirstShapeIndex(index);
@@ -1368,6 +1444,7 @@ public class BodyStorage
 
 	// Union of every shape's world AABB. Circle offsets rotate with the body, so
 	// rotated bodies report the true swept position of offset colliders.
+	[Inline]
 	public AABB ComputeAABB(int index)
 	{
 		Vector2D position = positions[index];
@@ -1389,34 +1466,57 @@ public class BodyStorage
 
 	public void UpdateAABBs()
 	{
-		for (int i = 0; i < generations.Count; i++)
+		if (StaticAABBsStale)
 		{
-			if (!active[i])
-				continue;
-			bodyAABBs[i] = ComputeAABB(i);
+			for (int i = 0; i < generations.Count; i++)
+			{
+				if (active[i])
+					bodyAABBs[i] = ComputeAABB(i);
+			}
+			MarkAABBsCurrent();
+			return;
 		}
+		for (int i in MovingSlots)
+			bodyAABBs[i] = ComputeAABB(i);
 	}
 
 	// Writes the current simulation state into the back buffer and swaps it to the
 	// front, leaving front = current step and back = previous step for interpolation.
+	// An unchanged static holds the same pose in both buffers and is skipped.
 	public void PublishRenderState()
 	{
-		for (int i = 0; i < generations.Count; i++)
+		if (publishRevision != staticRevision)
 		{
-			if (!active[i])
-				continue;
-			backBuffer[i] = .(positions[i], rotations[i]);
-			if (teleported[i])
+			for (int i = 0; i < generations.Count; i++)
 			{
-				// The swap below makes this the previous pose, so both ends match.
-				frontBuffer[i] = backBuffer[i];
-				teleported[i] = false;
+				if (!active[i])
+					continue;
+				PublishSlot(i);
+				if (flags[i].HasFlag(.IsStatic))
+					frontBuffer[i] = backBuffer[i];
 			}
+			publishRevision = staticRevision;
+		}
+		else
+		{
+			for (int i in MovingSlots)
+				PublishSlot(i);
 		}
 
 		var previousFront = frontBuffer;
 		frontBuffer = backBuffer;
 		backBuffer = previousFront;
+	}
+
+	private void PublishSlot(int i)
+	{
+		backBuffer[i] = .(positions[i], rotations[i]);
+		if (teleported[i])
+		{
+			// The swap makes this the previous pose, so both ends match.
+			frontBuffer[i] = backBuffer[i];
+			teleported[i] = false;
+		}
 	}
 
 	private void SetFlags(int index, bool isStatic, bool freezeRotation)
@@ -1510,9 +1610,35 @@ public class BodyStorage
 		invInertias[index] = 1.0f / central;
 	}
 
+	// Fill a preflighted child after all its shapes are linked. The child uses
+	// the parent's origin so copied colliders keep their authored local frames.
+	public void FinishFractureChild(int source, BodyId body, Vector2D velocity, float mass, float centralInertia)
+	{
+		int index = (int)body.index;
+		float rotation = rotations[source];
+		rotations[index] = rotation;
+		prevRotations[index] = rotation;
+		frontBuffer[index] = .(positions[index], rotation);
+		backBuffer[index] = frontBuffer[index];
+		linearDampings[index] = linearDampings[source];
+		angularDampings[index] = angularDampings[source];
+		flags[index] = flags[source] & ~BodyFlags.IsSleeping;
+		BodyExtras extra = extras[source];
+		extra.platform = .Invalid;
+		extra.platformVelocity = .Zero;
+		extras[index] = extra;
+		AfterShapesChanged(index);
+		velocities[index] = velocity;
+		angularVelocities[index] = angularVelocities[source];
+		forces[index] = forces[source] * (mass / masses[source]);
+		float sourceCentral = inertias[source] - masses[source] * centersOfMass[source].LengthSquared;
+		torques[index] = torques[source] * (centralInertia / sourceCentral);
+	}
+
 	private void AfterShapesChanged(int index)
 	{
 		colliderTypes[index] = shapes.GetFirstShapeType(index);
+		TouchStatic(index);
 		RecalculateMassData(index);
 		ResetSleepTimer(index);
 	}
@@ -1522,6 +1648,7 @@ public class BodyStorage
 	public void ResizeSlotCount(int slotCount)
 	{
 		int count = slotCount < 0 ? 0 : slotCount;
+		staticRevision++;
 
 		positions.Resize(count);
 		prevPositions.Resize(count);
@@ -1559,7 +1686,7 @@ public class BodyStorage
 		shapes.EnsureBodyCapacity(count);
 	}
 
-	private int AllocateSlot()
+	private int AllocateSlot(uint32 reservedToken)
 	{
 		int index;
 		if (freeSlots.Count > 0)
@@ -1571,7 +1698,7 @@ public class BodyStorage
 		generations[index]++;
 		if (generations[index] == 0)
 			generations[index] = 1;
-		tokens[index] = TokenSource.Next();
+		tokens[index] = reservedToken != 0 ? reservedToken : TokenSource.Next();
 		return index;
 	}
 

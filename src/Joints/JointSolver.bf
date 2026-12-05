@@ -157,7 +157,7 @@ public class JointSolver
 	// Body slots of a joint's first row. The coloring pass uses these instead of
 	// the meta bodies so a Gear joint (whose row can weigh four bodies) blocks
 	// every body it actually writes. Returns false when the joint produced no
-	// rows this tick.
+	// rows this tick or it's the second weld in an anchored block.
 	public bool TryGetRowBodySlots(int jointIndex, out int indexA, out int indexB, out int indexC, out int indexD)
 	{
 		indexA = -1;
@@ -168,8 +168,9 @@ public class JointSolver
 		if (jointIndex < 0 || jointIndex >= rowStarts.Count)
 			return false;
 
+		int partner = WeldPartner(jointIndex);
 		int start = rowStarts[jointIndex];
-		if (start < 0 || start >= rows.Count)
+		if (partner < 0 || start < 0 || start >= rows.Count)
 			return false;
 
 		ConstraintRow row = rows[start];
@@ -177,6 +178,11 @@ public class JointSolver
 		indexB = row.indexB;
 		indexC = row.indexC;
 		indexD = row.indexD;
+		if (partner > 0)
+		{
+			ConstraintRow leaf = rows[rowStarts[partner - 1]];
+			indexC = leaf.indexA == indexA || leaf.indexA == indexB ? leaf.indexB : leaf.indexA;
+		}
 		return true;
 	}
 
@@ -1195,41 +1201,24 @@ public class JointSolver
 
 		var joint = ref joints.weldJoints[poolIndex];
 
-		int indexA;
-		if (!storage.TryGetIndex(meta.bodyA, out indexA))
+		JointFrame frame;
+		if (!BuildJointFrame(meta, joint.localAnchorA, joint.localAnchorB, joint.worldAnchorB, out frame))
 		{
 			joint.pointImpulse = .Zero;
 			joint.angularImpulse = 0.0f;
 			return;
 		}
 
-		int indexB = -1;
-		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
-
-		Vector2D positionA = storage.positions[indexA];
-		float rotationA = storage.rotations[indexA];
-		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
-
-		Vector2D positionB = .Zero;
-		float rotationB = 0.0f;
-		Vector2D worldB;
-		if (hasBodyB)
-		{
-			positionB = storage.positions[indexB];
-			rotationB = storage.rotations[indexB];
-			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
-		}
-		else
-			worldB = joint.worldAnchorB;
-
-		Vector2D rA = worldA - storage.Com(indexA);
-		Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
-		Vector2D separation = worldB - worldA;
-
-		float invMassA = storage.invMasses[indexA];
-		float invInertiaA = storage.invInertias[indexA];
-		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
-		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
+		int indexA = frame.indexA;
+		int indexB = frame.indexB;
+		bool hasBodyB = frame.hasBodyB;
+		Vector2D rA = frame.rA;
+		Vector2D rB = frame.rB;
+		Vector2D separation = frame.d;
+		float invMassA = storage.SolverInvMass(indexA);
+		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invMassB = hasBodyB ? storage.SolverInvMass(indexB) : 0.0f;
+		float invInertiaB = hasBodyB ? storage.SolverInvInertia(indexB) : 0.0f;
 
 		bool soft = joint.stiffness > 0.0f;
 
@@ -1299,8 +1288,8 @@ public class JointSolver
 		// anchored) is held at referenceAngle.
 		float angularMass = invInertiaA + invInertiaB;
 		float angle = hasBodyB
-			? rotationB - rotationA - joint.referenceAngle
-			: rotationA - joint.referenceAngle;
+			? frame.rotationB - frame.rotationA - joint.referenceAngle
+			: frame.rotationA - joint.referenceAngle;
 		if (angularMass > Epsilon)
 		{
 			float gamma = 0.0f;
@@ -2161,6 +2150,16 @@ public class JointSolver
 
 	public void SolveVelocityRows(BodyStorage storage, int start, int count)
 	{
+		if (count == 3 && IsFullRigidWeld(rowInfos[start].jointIndex))
+		{
+			int joint = rowInfos[start].jointIndex;
+			int partner = WeldPartner(joint);
+			if (partner > 0)
+				SolveWeldPair(joint, partner - 1, false);
+			else
+				SolveRigidWeldVelocity(start);
+			return;
+		}
 		int end = start + count;
 		if (end > rows.Count)
 			end = rows.Count;
@@ -2291,7 +2290,11 @@ public class JointSolver
 				// this branch.
 				if (i != rowStarts[info.jointIndex])
 					continue;
-				SolveWeldPosition(storage, meta);
+				int partner = WeldPartner(info.jointIndex);
+				if (partner > 0)
+					SolveWeldPair(info.jointIndex, partner - 1, true);
+				else
+					SolveWeldPosition(info.jointIndex);
 				continue;
 			}
 
@@ -3180,115 +3183,6 @@ public class JointSolver
 		}
 	}
 
-	// NGS position correction for a rigid Weld joint: one 2x2 point correction
-	// that makes the anchors coincident, followed by an angular-equality
-	// correction that restores referenceAngle. Soft welds never reach this pass.
-	private void SolveWeldPosition(BodyStorage storage, JointMeta meta)
-	{
-		if (meta.poolIndex < 0 || meta.poolIndex >= joints.weldJoints.Count)
-			return;
-
-		var joint = ref joints.weldJoints[meta.poolIndex];
-
-		int indexA;
-		if (!storage.TryGetIndex(meta.bodyA, out indexA))
-			return;
-
-		int indexB = -1;
-		bool hasBodyB = storage.TryGetIndex(meta.bodyB, out indexB);
-
-		Vector2D positionA = storage.positions[indexA];
-		float rotationA = storage.rotations[indexA];
-		Vector2D worldA = positionA + joint.localAnchorA.Rotate(rotationA);
-
-		Vector2D positionB = .Zero;
-		float rotationB = 0.0f;
-		Vector2D worldB;
-		if (hasBodyB)
-		{
-			positionB = storage.positions[indexB];
-			rotationB = storage.rotations[indexB];
-			worldB = positionB + joint.localAnchorB.Rotate(rotationB);
-		}
-		else
-			worldB = joint.worldAnchorB;
-
-		float invMassA = storage.invMasses[indexA];
-		float invInertiaA = storage.invInertias[indexA];
-		float invMassB = hasBodyB ? storage.invMasses[indexB] : 0.0f;
-		float invInertiaB = hasBodyB ? storage.invInertias[indexB] : 0.0f;
-
-		Vector2D error = worldB - worldA;
-		float length = error.Length;
-		// No slop: a weld is a two-sided equality, so correcting all of it cannot
-		// chatter, and a kept slop would show as permanent offset.
-		if (length > 0.0f)
-		{
-			float corrected = length;
-			if (corrected > maxCorrection)
-				corrected = maxCorrection;
-			Vector2D correction = error * (corrected * jointRecovery / length);
-
-			Vector2D rA = worldA - storage.Com(indexA);
-			Vector2D rB = hasBodyB ? worldB - storage.Com(indexB) : .Zero;
-
-			float k11 = invMassA + invMassB + invInertiaA * rA.y * rA.y + invInertiaB * rB.y * rB.y;
-			float k22 = invMassA + invMassB + invInertiaA * rA.x * rA.x + invInertiaB * rB.x * rB.x;
-			float k12 = -invInertiaA * rA.x * rA.y - invInertiaB * rB.x * rB.y;
-			float det = k11 * k22 - k12 * k12;
-
-			if (Math.Abs(det) > Epsilon)
-			{
-				float impulseX = -(k22 * correction.x - k12 * correction.y) / det;
-				float impulseY = -(-k12 * correction.x + k11 * correction.y) / det;
-				Vector2D impulse = .(impulseX, impulseY);
-
-				if (invMassA != 0.0f)
-					storage.positions[indexA] = positionA - impulse * invMassA;
-				if (invInertiaA != 0.0f)
-					storage.RotateAboutCom(indexA, rotationA - Vector2D.Cross(rA, impulse) * invInertiaA);
-
-				if (hasBodyB)
-				{
-					if (invMassB != 0.0f)
-						storage.positions[indexB] = positionB + impulse * invMassB;
-					if (invInertiaB != 0.0f)
-						storage.RotateAboutCom(indexB, rotationB + Vector2D.Cross(rB, impulse) * invInertiaB);
-				}
-			}
-		}
-
-		// Angular equality at referenceAngle.
-		float currentRotationA = storage.rotations[indexA];
-		float currentRotationB = hasBodyB ? storage.rotations[indexB] : 0.0f;
-		float angle = hasBodyB
-			? currentRotationB - currentRotationA - joint.referenceAngle
-			: currentRotationA - joint.referenceAngle;
-
-		if (angle == 0.0f)
-			return;
-		float positionDelta = -(angle * jointRecovery);
-
-		if (positionDelta > maxCorrection)
-			positionDelta = maxCorrection;
-		else if (positionDelta < -maxCorrection)
-			positionDelta = -maxCorrection;
-
-		if (hasBodyB)
-		{
-			float angularMass = invInertiaA + invInertiaB;
-			if (angularMass <= Epsilon)
-				return;
-			float lambda = positionDelta / angularMass;
-			if (invInertiaA != 0.0f)
-				storage.RotateAboutCom(indexA, currentRotationA - lambda * invInertiaA);
-			if (invInertiaB != 0.0f)
-				storage.RotateAboutCom(indexB, currentRotationB + lambda * invInertiaB);
-		}
-		else if (invInertiaA != 0.0f)
-			storage.RotateAboutCom(indexA, currentRotationA + positionDelta);
-	}
-
 	// NGS position correction for a Revolute joint: one 2x2 point correction that
 	// makes the anchors coincident, followed by a hard angle-limit correction.
 	// Soft limits are velocity-only and therefore skip this pass.
@@ -3916,6 +3810,6 @@ public class JointSolver
 	public int GetBufferCapacity()
 	{
 		return rows.Capacity + rowInfos.Capacity + rowStarts.Capacity
-			+ rowCounts.Capacity + assemblyOrder.Capacity;
+			+ rowCounts.Capacity + assemblyOrder.Capacity + weldPartners.Capacity + weldRootsByBody.Capacity;
 	}
 }

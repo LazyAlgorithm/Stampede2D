@@ -45,12 +45,18 @@ extension PhysicsWorld
 	private const float OneWaySeparatingSpeed = 0.01f;
 
 	private ContactFilterFunc contactFilter;
+	private uint64 contactFilterId;
 
-	// The caller keeps ownership of the delegate; null removes it.
-	public void SetContactFilter(ContactFilterFunc filter)
+	// The caller keeps ownership of the delegate; null removes it. filterId is the
+	// caller's stable name for the filter's logic and captured data, used by
+	// ComputeConfigFingerprint; with 0, different filters look alike there.
+	public void SetContactFilter(ContactFilterFunc filter, uint64 filterId = 0)
 	{
 		using (syncMonitor.Enter())
+		{
 			contactFilter = filter;
+			contactFilterId = filterId;
+		}
 	}
 
 	// direction (collider frame) is the solid face: the other body collides only
@@ -63,7 +69,7 @@ extension PhysicsWorld
 			int metaIndex;
 			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(arc >= 0.0f && arc <= PhysicsMath.Pi)
 				|| !(direction.LengthSquared < float.MaxValue))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 			var meta = ref shapes.metas[metaIndex];
 			meta.oneWayDirection = direction == .Zero ? .Zero : direction.Normalized;
 			meta.oneWayCos = direction == .Zero ? 0.0f : PhysicsMath.Cos(arc);
@@ -98,7 +104,7 @@ extension PhysicsWorld
 		{
 			int metaIndex;
 			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(speed > float.MinValue && speed < float.MaxValue))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 			shapes.metas[metaIndex].surfaceSpeed = speed;
 			WakeAround(shapes.metas[metaIndex].bodyIndex);
 			return true;
@@ -122,9 +128,11 @@ extension PhysicsWorld
 	{
 		ShapeMeta metaA = shapes.metas[manifold.shapeA];
 		ShapeMeta metaB = shapes.metas[manifold.shapeB];
-		manifold.friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
-		manifold.restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
-		manifold.tangentSpeed = metaA.surfaceSpeed + metaB.surfaceSpeed;
+		ContactModification material = .();
+		FillContactMaterial(metaA, metaB, ref material);
+		manifold.friction = material.friction;
+		manifold.restitution = material.restitution;
+		manifold.tangentSpeed = material.tangentSpeed;
 
 		int indexA;
 		int indexB;
@@ -195,16 +203,20 @@ extension PhysicsWorld
 	}
 
 	// Whether the continuous sweep may cut travel at this impact. A one-way
-	// collider only stops motion against its direction that starts outside it;
+	// collider stops approaches to its solid face from outside or shallow overlap;
 	// the filter is asked as for a discrete contact.
-	private bool SweepStops(int indexA, int shapeA, int partA, int indexB, int shapeB, int partB, float time)
+	private bool SweepStops(int indexA, int shapeA, int partA, int indexB, int shapeB, int partB, float time, out ContactModification modification)
 	{
+		modification = .();
 		ShapeMeta metaA = shapes.metas[shapeA];
 		ShapeMeta metaB = shapes.metas[shapeB];
 		bool oneWayA = metaA.oneWayDirection != .Zero;
 		bool oneWayB = metaB.oneWayDirection != .Zero;
 		if (!oneWayA && !oneWayB && contactFilter == null)
+		{
+			FillContactMaterial(metaA, metaB, ref modification);
 			return true;
+		}
 
 		CcdBody a = ccdBodies[indexA];
 		CcdBody b = ccdBodies[indexB];
@@ -213,12 +225,11 @@ extension PhysicsWorld
 		Vector2D frontA, frontB;
 		BuildShapeProxyAt(shapeA, partA, .Zero, a.startRotation, ref proxyA, out frontA);
 		BuildShapeProxyAt(shapeB, partB, b.start - a.start, b.startRotation, ref proxyB, out frontB);
-		Vector2D relative = a.move - b.move;
+		Vector2D relative = a.motion.move - b.motion.move;
 		ProxyDistance hit = ConvexDistance.Compute(&proxyA, relative * time, &proxyB);
 
-		// shortcut: a body already resting on a one-way collider is left to the
-		// discrete phase, however hard it was just pushed.
-		if ((oneWayA || oneWayB) && ConvexDistance.Compute(&proxyA, .Zero, &proxyB).distance <= 0.0f)
+		// Deep overlap lacks evidence that the path started on the solid side.
+		if ((oneWayA || oneWayB) && ConvexDistance.Compute(&proxyA, .Zero, &proxyB).distance < -OneWaySlop)
 			return false;
 
 		Vector2D direction;
@@ -227,16 +238,24 @@ extension PhysicsWorld
 		if (oneWayB && (!WithinOneWayArc(metaB, b.startRotation, hit.normal, out direction) || Vector2D.Dot(relative, direction) >= 0.0f))
 			return false;
 
-		if (contactFilter == null)
-			return true;
-
 		// Proxies are relative to A's start; B's motion up to the hit is added back.
-		ContactModification modification = MakeModification(indexA, shapeA, indexB, shapeB, hit.normal,
-			a.start + hit.pointB + b.move * time);
+		modification = MakeModification(indexA, shapeA, indexB, shapeB, hit.normal,
+			a.start + hit.pointB + b.motion.move * time);
+		return SweepFilter(metaA, metaB, ref modification);
+	}
+
+	private bool SweepFilter(ShapeMeta metaA, ShapeMeta metaB, ref ContactModification modification)
+	{
+		FillContactMaterial(metaA, metaB, ref modification);
+		if (contactFilter != null)
+			contactFilter(ref modification);
+		return modification.enabled;
+	}
+
+	private static void FillContactMaterial(ShapeMeta metaA, ShapeMeta metaB, ref ContactModification modification)
+	{
 		modification.friction = CombineRules.Combine(metaA.friction, metaA.frictionCombine, metaB.friction, metaB.frictionCombine);
 		modification.restitution = CombineRules.Combine(metaA.restitution, metaA.restitutionCombine, metaB.restitution, metaB.restitutionCombine);
 		modification.tangentSpeed = metaA.surfaceSpeed + metaB.surfaceSpeed;
-		contactFilter(ref modification);
-		return modification.enabled;
 	}
 }

@@ -1,0 +1,44 @@
+{
+ "target": "web-browser-threads",
+ "date": "2026-12-03",
+ "commit": "e2d635d1f1c1b14d7fbb9d2bfc025a5576512616",
+ "dirty_tree": true,
+ "source_sha256": "d4702d2b039819c8f0149b377a06e6844fe5ea4db257476ceedc7cbcd27f80f2",
+ "compiler": "BeefBuild 0.43.6",
+ "project_toml": "FileVersion = 1\n[Project]\nName = \"Golden\"\nStartupObject = \"Example.Program\"\n[Dependencies]\ncorlib = \"*\"\nStampede2D = \"*\"\n[Configs.Release.Linux64]\nCLibType = \"Dynamic\"\n[Configs.Release.wasm32]\nOtherLinkFlags = \"$(LinkFlags) -s ALLOW_MEMORY_GROWTH=1 -s EXIT_RUNTIME=1 -s PTHREAD_POOL_SIZE=300\"\n[Platform.Wasm]\nEnableThreads = true\n",
+ "method": "browser",
+ "host": {
+  "os": "Linux 7.3.4-202.nobara.fc44.x86_64",
+  "arch": "x86_64",
+  "cpu": "AMD Ryzen 9 7900X 12-Core Processor",
+  "logical_cpus": 24,
+  "virtualization": "none",
+  "runtime": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "cross_origin_isolated": true,
+  "hardware_concurrency": 24
+ },
+ "steps": [
+  {
+   "step": "build",
+   "command": "~/Beef/IDE/dist/BeefBuild -workspace=<work> -config=Release -platform=wasm32 -verbosity=quiet",
+   "exit": 0
+  },
+  {
+   "step": "run",
+   "command": "flatpak run com.google.Chrome --headless=new --no-first-run --user-data-dir=/tmp/stampede-evidence-_9cujkkh/profile http://127.0.0.1:34725/index.html",
+   "exit": 0
+  }
+ ],
+ "suites": {
+  "portability": 0,
+  "hosting": 0,
+  "mt-parity": 0,
+  "ccd": 0,
+  "solver-fixtures": 0,
+  "checkpoint": 0
+ },
+ "hash_lines": 25,
+ "hashes_sha256": "329d9e950cbc845cdd980a0ecfdb462c92b0685c005e4df21897379ca549cdaa",
+ "log": "~/TallowPlans/stampede-roadmap/run/artifacts/platforms-logs/platform-web-browser-threads.log",
+ "problems": []
+}

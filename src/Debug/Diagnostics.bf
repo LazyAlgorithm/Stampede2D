@@ -96,13 +96,18 @@ public struct PhysicsMemoryStats
 	public int contactBytes;
 	public int solverBytes;
 	public int otherBytes;
+	public int softBodyBytes;
+	public int fluidBytes;
+	public int fractureBytes;
 
-	public int TotalBytes => bodyBytes + shapeBytes + jointBytes + broadphaseBytes + contactBytes + solverBytes + otherBytes;
+	public int ExtensionBytes => softBodyBytes + fluidBytes + fractureBytes;
+	public int TotalBytes => bodyBytes + shapeBytes + jointBytes + broadphaseBytes + contactBytes + solverBytes + otherBytes + ExtensionBytes;
 }
 
 static class MemorySize
 {
 	public static int Of<T>(List<T> list) => list.Capacity * strideof(T);
+	public static int Of<T>(T[] array) => array.Count * strideof(T);
 }
 
 extension PhysicsWorld
@@ -215,6 +220,29 @@ extension PhysicsWorld
 		return true;
 	}
 
+	// Same dimension rules as the per-shape calls; polygon shape itself is left to TryCreate.
+	private bool CheckDesc(BodyId id, ColliderDesc desc)
+	{
+		bool valid = true;
+		switch (desc.type)
+		{
+		case .Circle: valid = IsPositive(desc.radius);
+		case .Box: valid = IsPositive(desc.halfExtents.x) && IsPositive(desc.halfExtents.y);
+		case .Capsule: valid = IsPositive(desc.radius) && IsNonNegative(desc.halfLength);
+		case .Polygon:
+			if (desc.vertexCount >= 0 && desc.vertexCount <= PolygonShape.MaxVertices)
+			{
+				var vertices = desc.vertices;
+				return CheckVertices(id, .(&vertices[0], desc.vertexCount));
+			}
+			valid = false;
+		default:
+		}
+		if (!valid)
+			Report(.InvalidDimension, "collider not added: size must be positive and finite", id);
+		return valid;
+	}
+
 	private ShapeId CheckGeometry(ShapeId shape, BodyId id)
 	{
 		if (!shape.IsValid)
@@ -265,7 +293,7 @@ extension PhysicsWorld
 		case .SetPosition, .SetRotation, .SetPose, .SetVelocity, .SetAngularVelocity, .SetMass, .SetMassProperties,
 			.SetCentreOfMass, .SetAdditionalMass, .SetGravityScale, .SetLinearDamping, .SetAngularDamping,
 			.SetShapeDensity, .SetKinematicTarget, .SetStepTarget, .ApplyForce, .ApplyTorque, .ApplyForceAtPoint,
-			.ApplyImpulse, .ApplyImpulseAtPoint, .ApplyAngularImpulse, .SetJointTarget:
+			.ApplyImpulse, .ApplyImpulseAtPoint, .ApplyAngularImpulse, .SetJointTarget, .Fracture:
 			strict = true;
 		default:
 		}
@@ -295,6 +323,11 @@ extension PhysicsWorld
 					Report(.InvalidJoint, "command ignored: stale or invalid joint");
 				return false;
 			}
+			if (!SupportsSetting(command.type, joints.metas[index].type))
+			{
+				Report(.InvalidJointSettings, "command ignored: joint type has no such setting");
+				return false;
+			}
 		default:
 			if (!storage.IsValid(command.body))
 			{
@@ -313,12 +346,64 @@ extension PhysicsWorld
 			}
 		}
 
+		// Values that feed the solver; the remaining joint scalars are caps and bounds.
+		bool finite = true;
+		switch (command.type)
+		{
+		case .SetJointMotor:
+			finite = IsFinite(command.scalar);
+		case .SetJointSuspension, .SetJointWeldSoftness:
+			finite = IsFinite(command.scalar) && IsFinite(command.scalar2);
+		case .SetJointMotorTarget:
+			finite = IsFinite(command.vector.x) && IsFinite(command.vector.y) && IsFinite(command.scalar);
+		default:
+		}
+		if (!finite)
+		{
+			Report(.NonFiniteValue, "command ignored: non-finite value");
+			return false;
+		}
+
+		if (command.type == .SetJointSuspension && command.scalar2 < 0.0f)
+		{
+			Report(.NegativeValue, "command ignored: negative damping ratio");
+			return false;
+		}
+		if (command.type == .SetMotion && !(command.scalar >= 0.0f && command.scalar <= (float)BodyMotion.Dynamic))
+		{
+			Report(.InvalidSettings, "command ignored: unknown body motion", command.body);
+			return false;
+		}
+
 		if ((command.type == .SetMass || command.type == .SetShapeDensity || command.type == .SetMassProperties) && command.scalar < 0.0f)
 		{
 			Report(.NegativeValue, "command ignored: negative mass or density", command.body);
 			return false;
 		}
 		return true;
+	}
+
+	private static bool SupportsSetting(PhysicsCommandType command, JointType joint)
+	{
+		switch (command)
+		{
+		case .SetJointMotor:
+			return joint == .Revolute || joint == .Prismatic || joint == .Wheel || joint == .SimpleMotor;
+		case .SetJointLimits:
+			return joint == .Revolute || joint == .Prismatic || joint == .RotaryLimit;
+		case .SetJointSuspension:
+			return joint == .Wheel;
+		case .SetJointWeldSoftness:
+			return joint == .Weld;
+		case .SetJointFrictionLimits:
+			return joint == .Friction;
+		case .SetJointMotorTarget, .SetJointMotorLimits:
+			return joint == .Motor;
+		case .SetJointTarget:
+			return joint == .Mouse;
+		default:
+			return true;
+		}
 	}
 
 	private void BeginTimings()
@@ -411,7 +496,12 @@ extension PhysicsWorld
 				+ MemorySize.Of(sleepRootTimers) + MemorySize.Of(sleepPinnedRoots) + MemorySize.Of(awakeAtMerge);
 			stats.otherBytes = commands.MemoryBytes() + MemorySize.Of(snapshotBuffer) + MemorySize.Of(stateBuffer) + MemorySize.Of(staticNeighbors)
 				+ MemorySize.Of(ccdBodies) + MemorySize.Of(ccdCandidates) + MemorySize.Of(probeManifolds)
-				+ MemorySize.Of(probeTokens) + MemorySize.Of(carriedBodies);
+				+ MemorySize.Of(probeTokens) + MemorySize.Of(carriedBodies)
+				+ (ccdWitnesses?.Count ?? 0) * strideof(CcdWitness);
+			stats.fractureBytes = (fractureEvents?.Capacity ?? 0) * strideof(FractureEvent)
+				+ (fractureJointBreaks?.Capacity ?? 0) * strideof(FractureJointBreak);
+			stats.softBodyBytes = softBodies?.ReservedBytes ?? 0;
+			stats.fluidBytes = fluids?.ReservedBytes ?? 0;
 			return stats;
 		}
 	}

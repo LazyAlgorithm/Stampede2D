@@ -45,7 +45,7 @@ public static class JobSystemTests
 		TestAutomaticWorkerCount();
 		TestSingleThreadParity();
 		TestExplicitWorkerCounts();
-		TestWorkersRunConcurrently();
+		TestDispatchParticipants();
 		TestEmptyAndNegativeRanges();
 		TestThousandDispatches();
 		TestVariedRangeSizes();
@@ -61,10 +61,14 @@ public static class JobSystemTests
 	private static void TestAutomaticWorkerCount()
 	{
 		int32 cpus = Platform.BfpSystem_GetNumLogicalCPUs(null);
+#if STAMPEDE_NO_THREADS
+		const int32 expectedWorkers = 0;
+#else
 		int32 expectedWorkers = cpus <= 1 ? 0 : Math.Clamp(cpus - 1, 0, JobSystem.MaxWorkers);
+#endif
 
 		Check(JobSystem.ComputeAutomaticWorkerCount() == expectedWorkers,
-			scope $"automatic worker count is logical CPUs - 1 (cpus {cpus}, workers {JobSystem.ComputeAutomaticWorkerCount()})");
+			scope $"automatic worker count matches this build (cpus {cpus}, expected {expectedWorkers}, got {JobSystem.ComputeAutomaticWorkerCount()})");
 
 		JobSystem jobs = new .();
 		Check(jobs.WorkerCount == expectedWorkers, scope $"default JobSystem spawns {expectedWorkers} workers");
@@ -72,8 +76,8 @@ public static class JobSystemTests
 		Check(jobs.IsRunning, "a new JobSystem is running");
 
 		int32 expectedThreads = baselineThreads + expectedWorkers;
-		bool spawned = expectedWorkers == 0 || WaitForThreadCount(expectedThreads, 2000);
-		Check(spawned, scope $"all workers are live OS threads ({CountProcessThreads()} seen, expected {expectedThreads})");
+		Check(WaitForThreadCount(expectedThreads, 2000),
+			scope $"process has the expected OS thread count ({CountProcessThreads()} seen, expected {expectedThreads})");
 
 		jobs.Stop();
 		Check(!jobs.IsRunning, "Stop marks the pool as stopped");
@@ -129,14 +133,19 @@ public static class JobSystemTests
 		for (int32 slot = 0; slot < 5; slot++)
 		{
 			int32 requestedWorkers = workerCounts[slot];
+#if STAMPEDE_NO_THREADS
+			const int32 expectedWorkers = 0;
+#else
+			int32 expectedWorkers = requestedWorkers;
+#endif
 			JobSystem jobs = new .(requestedWorkers);
-			if (jobs.WorkerCount != requestedWorkers)
+			if (jobs.WorkerCount != expectedWorkers)
 			{
 				allCountsOk = false;
 				firstBadCount = requestedWorkers;
 			}
 
-			if (!WaitForThreadCount(baselineThreads + requestedWorkers, 2000))
+			if (!WaitForThreadCount(baselineThreads + expectedWorkers, 2000))
 				allThreadChecksOk = false;
 
 			int32 count = 97 + slot * 89;
@@ -149,6 +158,16 @@ public static class JobSystemTests
 			if (visit.outOfRange != 0 || visit.total != count || !AllVisitedOnce(counts, count, out badIndex, out badCount))
 				allDispatchesOk = false;
 
+			// Around the inline limit and the wake-only-needed-workers limit.
+			for (int32 small in int32[5](1, 16, 17, 32, 33))
+			{
+				ClearCounts(counts, small);
+				RangeVisit smallVisit = .(counts, small, 0);
+				jobs.DispatchRange(0, small, => VisitRange, &smallVisit);
+				if (smallVisit.outOfRange != 0 || smallVisit.total != small || !AllVisitedOnce(counts, small, out badIndex, out badCount))
+					allDispatchesOk = false;
+			}
+
 			jobs.Stop();
 			delete jobs;
 
@@ -156,29 +175,32 @@ public static class JobSystemTests
 				allCleanupsOk = false;
 		}
 
-		Check(allCountsOk, scope $"explicit worker counts are honoured (first mismatch {firstBadCount})");
+		Check(allCountsOk, scope $"explicit worker counts match this build (first mismatched request {firstBadCount})");
 		Check(allThreadChecksOk, "each explicit pool spawns exactly its worker count");
 		Check(allDispatchesOk, "every explicit pool visits each index exactly once");
 		Check(allCleanupsOk, "every explicit pool joins all workers on shutdown");
 	}
 
-	// A rendezvous body proves that the calling thread and the workers execute
-	// range elements at the same time: every participant blocks until all
-	// TotalThreadCount threads have entered the body.
-	private static void TestWorkersRunConcurrently()
+	// Each participant waits until every expected dispatch thread enters the body.
+	private static void TestDispatchParticipants()
 	{
 		const int32 concurrentWorkers = 3;
 		const int32 rangeCount = 256;
+#if STAMPEDE_NO_THREADS
+		const int32 expectedParticipants = 1;
+#else
+		const int32 expectedParticipants = concurrentWorkers + 1;
+#endif
 
 		JobSystem jobs = new .(concurrentWorkers);
-		Check(jobs.TotalThreadCount == concurrentWorkers + 1, "rendezvous pool has the expected thread count");
+		Check(jobs.TotalThreadCount == expectedParticipants, "rendezvous pool has the expected thread count");
 
 		int* threadIds = new int[rangeCount]*;
 		defer delete threadIds;
 
 		RendezvousContext context = .();
 		context.threadIds = threadIds;
-		context.required = jobs.TotalThreadCount;
+		context.required = expectedParticipants;
 		context.arrived = 0;
 		context.timeouts = 0;
 		context.deadline = Platform.BfpSystem_GetCPUTick() + Platform.BfpSystem_GetCPUTickFreq() * 2;
@@ -189,8 +211,8 @@ public static class JobSystemTests
 		Check(context.arrived == rangeCount, scope $"the rendezvous range completed ({context.arrived}/{rangeCount})");
 
 		int32 distinctThreads = CountDistinct(threadIds, rangeCount);
-		Check(distinctThreads == jobs.TotalThreadCount,
-			scope $"worker threads really execute range elements ({distinctThreads} distinct threads, expected {jobs.TotalThreadCount})");
+		Check(distinctThreads == expectedParticipants,
+			scope $"expected threads execute range elements ({distinctThreads} distinct threads, expected {expectedParticipants})");
 
 		jobs.Stop();
 		delete jobs;

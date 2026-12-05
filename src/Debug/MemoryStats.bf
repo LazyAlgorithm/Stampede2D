@@ -18,7 +18,8 @@ namespace Stampede2D.Bodies
 				+ MemorySize.Of(massModes) + MemorySize.Of(motions) + MemorySize.Of(hasTargets) + MemorySize.Of(targetPositions)
 				+ MemorySize.Of(targetRotations) + MemorySize.Of(colliderTypes) + MemorySize.Of(generations) + MemorySize.Of(tokens)
 				+ MemorySize.Of(active) + MemorySize.Of(firstJointIndices) + MemorySize.Of(frontBuffer) + MemorySize.Of(backBuffer)
-				+ MemorySize.Of(teleported) + MemorySize.Of(freeSlots);
+				+ MemorySize.Of(teleported) + MemorySize.Of(freeSlots)
+				+ MemorySize.Of(movingSlots);
 		}
 
 		public void Reserve(int count)
@@ -56,6 +57,7 @@ namespace Stampede2D.Bodies
 			frontBuffer.Reserve(count);
 			backBuffer.Reserve(count);
 			teleported.Reserve(count);
+			movingSlots.Reserve(count);
 		}
 	}
 
@@ -102,7 +104,7 @@ namespace Stampede2D.Joints
 	extension JointSolver
 	{
 		public int MemoryBytes() => MemorySize.Of(rows) + MemorySize.Of(rowInfos) + MemorySize.Of(rowStarts)
-			+ MemorySize.Of(rowCounts) + MemorySize.Of(assemblyOrder);
+			+ MemorySize.Of(rowCounts) + MemorySize.Of(assemblyOrder) + MemorySize.Of(weldPartners) + MemorySize.Of(weldRootsByBody);
 	}
 }
 
@@ -140,5 +142,29 @@ namespace Stampede2D.Collision
 
 		public int MemoryBytes() => MemorySize.Of(nodeBounds) + MemorySize.Of(parents) + MemorySize.Of(children1)
 			+ MemorySize.Of(children2) + MemorySize.Of(heights) + MemorySize.Of(userValues) + MemorySize.Of(stack);
+	}
+}
+
+namespace Stampede2D.Deformables
+{
+	extension ParticleStorage
+	{
+		public ParticleStorageStats GetStats()
+		{
+			using (syncMonitor.Enter())
+			{
+				ParticleStorageStats stats = .();
+				stats.count = activeSlots.Count;
+				stats.capacity = capacity;
+				stats.reservedCapacity = positions.Count;
+				stats.reservedBytes = MemorySize.Of(positions) + MemorySize.Of(previousPositions)
+					+ MemorySize.Of(velocities) + MemorySize.Of(forces) + MemorySize.Of(radii)
+					+ MemorySize.Of(inverseMasses) + MemorySize.Of(generations) + MemorySize.Of(tokens)
+					+ MemorySize.Of(nextPositions) + MemorySize.Of(nextVelocities)
+					+ MemorySize.Of(activeSlots) + MemorySize.Of(freeSlots);
+				stats.capacityRejections = capacityRejections;
+				return stats;
+			}
+		}
 	}
 }

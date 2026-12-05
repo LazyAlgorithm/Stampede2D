@@ -19,7 +19,7 @@ extension PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsValid(id))
-				return false;
+				return CheckBodySetting(false, id);
 			var extra = ref storage.extras[(int)id.index];
 			extra.snapToPlatform = snap;
 			if (!snap)
@@ -57,9 +57,9 @@ extension PhysicsWorld
 		&& storage.motions[index] == .Dynamic && !storage.flags[index].HasFlag(.IsStatic);
 
 	// Serial, after velocity integration (kinematic velocities are final there).
-	private void ApplyPlatformSnap(int count)
+	private void ApplyPlatformSnap()
 	{
-		for (int i < count)
+		for (int i in storage.MovingSlots)
 		{
 			var extra = ref storage.extras[i];
 			int platform = -1;
@@ -77,10 +77,10 @@ extension PhysicsWorld
 	}
 
 	// Serial, after impulses are published. Sleeping riders keep what they had.
-	private void RecordPlatforms(int count)
+	private void RecordPlatforms()
 	{
 		bool any = false;
-		for (int i < count)
+		for (int i in storage.MovingSlots)
 		{
 			if (!IsSnapRider(i) || storage.flags[i].HasFlag(.IsSleeping))
 				continue;

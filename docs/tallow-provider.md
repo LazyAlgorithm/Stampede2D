@@ -57,7 +57,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `SetMass` | `SetShapeDensity` on collider 0 | `world.SetMass` sets the total and leaves density mode. |
 | `SetGravityScale` | `SetGravityScale` | |
 | `SetLinearDamping` / `SetAngularDamping` | same names | |
-| `SetContinuous` | `SetContinuous` | Does not wake: add `WakeBody`. With `fixedOnlyAutomaticCcd`, fast dynamics are always swept against static colliders; the flag adds kinematic and non-flagged dynamic partners. Target-driven bodies and rotation are not swept. |
+| `SetContinuous` | `SetContinuous` | Call `WakeBody` after a changed flag to match the facade's wake behavior. With `fixedOnlyAutomaticCcd`, fast free dynamics qualify against static colliders automatically. The flag adds kinematic and unflagged dynamic partners. CCD includes relative translation and rotation, including eligible prescribed motion. |
 | `SetFreezeRotation` | `SetFreezeRotation` | **Difference:** stored spin is not cleared and `SetAngularVelocity` still stores a value; the adapter zeroes both. |
 | `SetAllowSleep` | `SetAllowSleep` | |
 | `SetMotion` | `SetMotion(body, motion)` | Same clearing rules. Joints are kept, even with no dynamic end. |
@@ -75,7 +75,7 @@ token-to-handle map in the adapter (`TryGetBodyId` / `TryGetJointId` are linear 
 | `PushAtPoint` | `ApplyForceAtPoint`, `ApplyImpulseAtPoint` | Lever arm and rotation pivot are the center of mass, as in Tallow. |
 | `SleepOperation` | `BodySleepOperation` | 0 sleep, 1 wake, 2 query. A refused sleep still returns true: answer 0 with `IsBodySleeping`. |
 | `WakeBody` | `WakeBody` | |
-| `SetKinematicTarget` | `SetKinematicTarget(body, position, angle)`; `SetStepTarget` for dynamic step motion | |
+| `SetKinematicTarget` | `SetKinematicTarget(body, position, angle)`; `SetStepTarget` for dynamic step motion | The target prescribes the body-origin endpoint. Eligible free dynamics respond to the moving surface and eligible sensors receive swept transits. |
 
 ## Queries and contacts
 
@@ -108,10 +108,14 @@ Queries use `mask` against collider category bits and `exclude` as a body token,
 
 ## Fixed-joint accuracy
 
-Rigid welds (so `CreateFixedJoint`) correct their whole position error, without slop, and meet
-Tallow's 0.003 m / rad at 60 Hz with the default 8 velocity / 3 position iterations, one substep.
-Other rigid joints still keep up to 0.005 m / 0.01 rad of slop. A chain where a light link carries
-a 100x heavier one still sags at those settings; raise `subSteps` (16 holds it).
+Rigid welds (`CreateFixedJoint`) correct pose error without slop. The fixed-joint
+contract and the anchored two-weld span with a 100:1 downstream load meet the
+0.003 m and 0.003 rad targets at 60 Hz with 8 velocity iterations, 3 position
+iterations and one substep. Two rigid welds with an immovable or kinematic
+anchor and two fully mobile links can share a solver block. Each joint keeps
+its own reaction and break thresholds. Longer spans and floating assemblies
+still iterate between weld blocks. Other rigid joints retain their existing
+linear and angular slop.
 
 ## Tallow data types
 

@@ -149,10 +149,8 @@ public static class SolverQualityTests
 	static void Stacks()
 	{
 		Stack("pyramid40", true, .());
-		// A recorded limit: 8 iterations at one substep cannot hold 20 crates.
-		Stack("column20 (default, not checked)", false, .(), false);
-		SolverSettings settings = .();
-		settings.subSteps = 4;
+		Stack("column20 (default)", false, .());
+		SolverSettings settings = SolverSettings.HighQuality;
 		Stack("pyramid40 subSteps=4", true, settings);
 		Stack("column20 subSteps=4", false, settings);
 	}

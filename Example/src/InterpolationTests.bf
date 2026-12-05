@@ -18,6 +18,7 @@ public static class InterpolationTests
 		failures = 0;
 
 		Endpoints();
+		OffsetMotion();
 		Teleports();
 		PointForces();
 		KinematicSmoothing();
@@ -92,6 +93,41 @@ public static class InterpolationTests
 
 		BodyTransform missing;
 		Check(!world.GetInterpolatedPose(BodyId.Invalid, 0.5f, out missing), "invalid body is refused");
+	}
+
+	private static void OffsetMotion()
+	{
+		for (int mode < 3)
+		{
+			PhysicsWorld world = NewWorld();
+			defer delete world;
+			Rigidbody body = world.AddBody(.(-2.0f, 0.0f));
+			body.AddCircleShape(0.1f, offset: .(2.0f, 0.0f));
+			if (mode == 1)
+				world.SetMotion(body.id, .Kinematic);
+			body.angularDamping = 0.0f;
+			world.Step(Dt);
+			float turn = 2.5f * Math.PI_f;
+			if (mode == 0)
+			{
+				body.velocity = .(60.0f, 0.0f);
+				body.angularVelocity = turn / Dt;
+			}
+			else if (mode == 1)
+				body.SetKinematicTarget(.(-1.0f, 0.0f), turn);
+			else
+				body.SetStepTarget(.(-1.0f, 0.0f), turn);
+
+			world.Step(Dt);
+			BodyTransform pose;
+			Check(world.GetInterpolatedPose(body.id, 0.5f, out pose), "offset render pose is available");
+			Near(pose.rotation, turn * 0.5f, 0.00001f, "render angle follows a turn above two pi");
+			Vector2D measured = mode == 0 ? pose.position + Vector2D(2.0f, 0.0f).Rotate(pose.rotation) : pose.position;
+			Near(measured.x, mode == 0 ? 0.5f : -1.5f, 0.00001f, "interpolation follows the motion pivot on x");
+			Near(measured.y, 0.0f, 0.00001f, "interpolation follows the motion pivot on y");
+			Check(PoseIs(world, body.id, 0.0f, .(-2.0f, 0.0f), 0.0f)
+				&& PoseIs(world, body.id, 1.0f, body.position, body.rotation), "offset render endpoints are exact origins");
+		}
 	}
 
 	private static void CheckStill(PhysicsWorld world, Rigidbody body, StringView message)

@@ -4,52 +4,74 @@ using Stampede2D.Bodies;
 using Stampede2D.Colliders;
 using Stampede2D.Collision;
 using Stampede2D.Globals;
+using Stampede2D.Joints;
 
 namespace Stampede2D;
 
-// Continuous collision. Runs once per step after the position solver: each moving
-// dynamic body's start-to-end translation is swept (at its start orientation) by
-// conservative advancement and cut at the first time of impact, leaving it
-// slightly overlapping so the next tick's discrete phase sees the contact.
-// Velocities are untouched, so no energy is added; the rest of that tick's travel
-// and turn is dropped.
-//
-// Minimum guarantee:
-//  - Always (flag or not): the translation of a dynamic body cannot carry it
-//    through a solid collider of a static or kinematic body (one-sided segments
-//    and chains: from the front only).
-//  - With the flag on either body: the same between two dynamic bodies, judged
-//    on their straight-line motions of this tick (one pass: a body cut short by
-//    a wall is not re-tested against dynamic bodies).
-// Sensors never cut travel (see PairEvents.bf for pass-through events).
-// With fixedOnlyAutomaticCcd set, the first rule covers static colliders only; a
-// kinematic or dynamic partner is swept only when exactly one of the pair is a
-// bullet (a flagged dynamic body), so never bullet against bullet.
-// Not covered: step-motion (target driven) bodies as movers, tunnelling
-// caused by rotation alone (not swept), and a shape whose centre is already past
-// a surface. Motion under half the shape's half-thickness per tick is not swept;
-// it cannot carry the centre across.
-//
-// Serial and in slot order, so it is independent of the worker count.
+// Shared impact times along the planned trajectories, after the position solver.
+// Free dynamic bodies sweep automatically against fixed and kinematic shapes.
+// Dynamic pairs require a bullet. The Tallow policy restricts automatic CCD to
+// fixed geometry and requires exactly one dynamic bullet for all other pairs.
+// Prescribed bodies also sweep for sensor transits. Their poses remain
+// authoritative, and only free dynamics receive impact impulses.
 extension PhysicsWorld
 {
-	// shortcut: an unconverged sweep stops the body where it got to (safe, but
-	// it loses travel); raise this if fast grazing motion looks sticky.
+	// Work is bounded per part cast and per tick. The tick budget also bounds
+	// unresolved casts and zero-progress contacts that require a safe stop.
 	private const int MaxToiIterations = 32;
+	public const int MaxCcdImpactsPerTick = 8;
 
 	private struct CcdBody
 	{
 		public Vector2D start;
 		public float startRotation;
-		public Vector2D move;
-		public float toi;
-		// Kinematic partner's motion at the impact, ridden for the rest of the tick.
-		public Vector2D carry;
-		public bool hitStatic;
+		public BodyTransform end;
+		public ConvexSweepMotion motion;
+		public AABB swept;
+		public float angularTravel;
+		public bool unbounded;
+		public bool frozen;
+		public bool pendingStop;
+		public bool redirected;
+		public bool jointed;
+		public int stamp;
+	}
+
+	private struct CcdHit
+	{
+		public double time;
+		public PairState pair;
+		public int shapeA;
+		public int shapeB;
+		public int partA;
+		public int partB;
+		public bool confirmed;
+		public bool angular;
+		public ContactModification material;
 	}
 
 	private List<CcdBody> ccdBodies = new .() ~ delete _;
+	private int ccdStamp;
 	private List<int> ccdCandidates = new .() ~ delete _;
+	private List<int> ccdTileCandidates = new .() ~ delete _;
+	private ImpulseSolver ccdSolver = new .() ~ delete _;
+	private CcdHit ccdHit;
+	private int ccdImpacts;
+	private int ccdUnresolved;
+	private bool ccdExhausted;
+	private double ccdFirstImpactFraction;
+
+	// Diagnostics for the last completed Step, including safe stops with no impulse.
+	public void GetCcdDiagnostics(out int impacts, out int unresolved, out bool exhausted, out double firstImpactFraction)
+	{
+		using (syncMonitor.Enter())
+		{
+			impacts = ccdImpacts;
+			unresolved = ccdUnresolved;
+			exhausted = ccdExhausted;
+			firstImpactFraction = ccdFirstImpactFraction;
+		}
+	}
 
 	// Rapier-style (Tallow) CCD rules, see the top of this file. Off by default.
 	// Saved by SaveState.
@@ -60,7 +82,7 @@ extension PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsValid(id))
-				return false;
+				return CheckBodySetting(false, id);
 			int i = (int)id.index;
 			storage.flags[i] = continuous ? (storage.flags[i] | .Continuous) : (BodyFlags)((uint8)storage.flags[i] & ~(uint8)BodyFlags.Continuous);
 			return true;
@@ -75,117 +97,294 @@ extension PhysicsWorld
 	}
 
 	// Poses before position integration; contacts were detected on these.
-	private void CaptureContinuousStart(int count)
+	private void CaptureContinuousStart()
 	{
-		ccdBodies.Resize(count);
-		for (int i = 0; i < count; i++)
+		ccdBodies.Resize(storage.generations.Count);
+		ccdStamp++;
+		for (int i in storage.MovingSlots)
 		{
 			CcdBody body = default;
 			body.start = storage.positions[i];
 			body.startRotation = storage.rotations[i];
-			body.toi = 1.0f;
 			ccdBodies[i] = body;
 		}
 	}
 
-	private bool IsCcdMover(int index)
+	// Static targets are filled on first use in a tick, so untouched ones cost nothing.
+	private void PrepareStaticCcdBody(int index)
 	{
-		return IsAwakeDynamic(index) && !storage.hasTargets[index]
-			&& !storage.flags[index].HasFlag(.OutOfWorld) && storage.colliderTypes[index] != .None;
+		if (!storage.flags[index].HasFlag(.IsStatic) || ccdBodies[index].stamp == ccdStamp)
+			return;
+		CcdBody body = default;
+		body.stamp = ccdStamp;
+		body.start = storage.positions[index];
+		body.startRotation = storage.rotations[index];
+		body.end = .(body.start, body.startRotation);
+		body.motion = .(.Zero, body.start, .Zero, body.startRotation, 0.0f);
+		body.swept = storage.bodyAABBs[index];
+		ccdBodies[index] = body;
 	}
 
-	private void SolveContinuous()
+	private bool IsCcdMover(int index)
 	{
-		int count = ccdBodies.Count;
-		float maxKinematicMove = 0.0f;
-		float maxDynamicMove = 0.0f;
-		bool anyContinuous = false;
-		for (int i = 0; i < count; i++)
+		return storage.active[index] && storage.motions[index] == .Dynamic && !storage.hasTargets[index]
+			&& !storage.flags[index].HasFlag(.IsStatic) && !storage.flags[index].HasFlag(.OutOfWorld)
+			&& storage.colliderTypes[index] != .None;
+	}
+
+	private void SolveContinuous(float deltaTime, SolverSettings settings)
+	{
+		ccdImpacts = 0;
+		ccdUnresolved = 0;
+		ccdExhausted = false;
+		ccdFirstImpactFraction = 1.0;
+		for (int i in storage.MovingSlots)
+			ccdBodies[i].end = .(storage.positions[i], storage.rotations[i]);
+		MarkCcdJointedBodies();
+
+		bool treeSynced = broadphaseKind == .Tree;
+		double elapsed = 0.0;
+		double remainingFraction = 1.0;
+		int passes = 0;
+		while (true)
 		{
-			if (!storage.active[i])
-				continue;
-			var body = ref ccdBodies[i];
-			body.move = storage.positions[i] - body.start;
-			anyContinuous |= storage.flags[i].HasFlag(.Continuous);
-			if (storage.motions[i] == .Kinematic)
-				maxKinematicMove = Math.Max(maxKinematicMove, body.move.Length);
-			else if (storage.motions[i] == .Dynamic)
-				maxDynamicMove = Math.Max(maxDynamicMove, body.move.Length);
+			int firstSensor = sweptSensors.Count;
+			ccdHit = .();
+			ccdHit.time = 1.0;
+			FindContinuousHits(passes != 0, false, ref treeSynced);
+			if (ccdHit.time >= 1.0)
+				break;
+
+			int witness = NoteCcdWitness(elapsed + remainingFraction * ccdHit.time, passes == MaxCcdImpactsPerTick);
+			if (passes == MaxCcdImpactsPerTick)
+			{
+				ccdExhausted = true;
+				StopCcdAtBudget(firstSensor, ref treeSynced);
+				break;
+			}
+
+			KeepSweptSensorPrefix(firstSensor, ccdHit.time);
+			AdvanceCcdPaths(ccdHit.time);
+			float duration = (float)(remainingFraction * deltaTime);
+			elapsed += remainingFraction * ccdHit.time;
+			remainingFraction *= 1.0 - ccdHit.time;
+			int impacts = ccdImpacts;
+			ResolveCcdHit(duration, (float)(remainingFraction * deltaTime), settings.restitutionThreshold);
+			if (ccdImpacts != impacts)
+			{
+				if (impacts == 0)
+					ccdFirstImpactFraction = elapsed;
+				if (witness >= 0)
+					ccdWitnesses[witness].appliedImpact = true;
+			}
+			passes++;
 		}
 
-		float reach = maxKinematicMove + (anyContinuous ? maxDynamicMove : 0.0f);
-		bool treeSynced = broadphaseKind == .Tree;
-		for (int i = 0; i < count; i++)
+		for (int i in storage.MovingSlots)
 		{
 			if (!IsCcdMover(i))
 				continue;
+			BodyTransform end = ccdBodies[i].end;
+			storage.positions[i] = end.position;
+			storage.rotations[i] = end.rotation;
+			CheckCoordinateLimit(storage, i, maxCoordinate);
+		}
+		EmitSweptSensors();
+	}
 
-			float halfWidth = float.MaxValue;
-			ConvexProxy proxy = default;
-			for (int shape = shapes.GetFirstShapeIndex(i); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
-				halfWidth = Math.Min(halfWidth, HalfWidth(shape, ref proxy));
+	private void MarkCcdJointedBodies()
+	{
+		for (JointMeta meta in joints.metas)
+		{
+			if (!meta.active || !meta.flags.HasFlag(.Enabled))
+				continue;
+			if (storage.TryGetIndex(meta.bodyA, let indexA) && storage.motions[indexA] == .Dynamic)
+				ccdBodies[indexA].jointed = true;
+			if (storage.TryGetIndex(meta.bodyB, let indexB) && storage.motions[indexB] == .Dynamic)
+				ccdBodies[indexB].jointed = true;
+		}
+	}
 
-			// Too slow to get past any centre line: the discrete phase handles it.
-			if (ccdBodies[i].move.Length + reach <= halfWidth * 0.5f)
+	private void StopCcdAtBudget(int firstSensor, ref bool treeSynced)
+	{
+		// A held path can create new encounters, so check the resulting
+		// trajectories again before allowing other bodies to finish the tick.
+		for (int pass < MaxCcdImpactsPerTick)
+		{
+			KeepSweptSensorPrefix(firstSensor, -1.0);
+			for (int i in storage.MovingSlots)
+			{
+				if (ccdBodies[i].pendingStop && IsCcdMover(i))
+					FreezeCcdBody(i);
+			}
+			ccdHit.time = 1.0;
+			FindContinuousHits(true, false, ref treeSynced);
+			if (ccdHit.time >= 1.0)
+				return;
+		}
+
+		KeepSweptSensorPrefix(firstSensor, -1.0);
+		for (int i in storage.MovingSlots)
+		{
+			if (IsCcdMover(i))
+				FreezeCcdBody(i);
+		}
+		FindContinuousHits(true, true, ref treeSynced);
+	}
+
+	private void AdvanceCcdPaths(double time)
+	{
+		if (time == 0.0)
+			return;
+		for (int i in storage.MovingSlots)
+		{
+			var body = ref ccdBodies[i];
+			if (!storage.active[i] || storage.flags[i].HasFlag(.OutOfWorld) || storage.colliderTypes[i] == .None)
+				continue;
+			BodyTransform pose = SweepPose(body.motion, time);
+			body.start = pose.position;
+			body.startRotation = pose.rotation;
+		}
+	}
+
+	private void FreezeCcdBody(int index)
+	{
+		var body = ref ccdBodies[index];
+		body.end = .(body.start, body.startRotation);
+		body.frozen = true;
+		body.redirected = true;
+	}
+
+	private void FindContinuousHits(bool residual, bool sensorsOnly, ref bool treeSynced)
+	{
+		float maxKinematicMove = 0.0f;
+		float maxDynamicMove = 0.0f;
+		bool anyContinuous = false;
+		for (int i in storage.MovingSlots)
+		{
+			if (!storage.active[i] || storage.flags[i].HasFlag(.OutOfWorld) || storage.colliderTypes[i] == .None)
 				continue;
 
-			// Under SAP the tree is only synced on demand. Bounds are still
-			// those of the start poses.
+			var body = ref ccdBodies[i];
+			body.pendingStop = false;
+			Vector2D pivot = storage.MotionLocalPivot(i);
+			Vector2D startOffset = pivot == .Zero ? .Zero : pivot.Rotate(body.startRotation);
+			Vector2D endOffset = pivot == .Zero ? .Zero : pivot.Rotate(body.end.rotation);
+			body.motion = .(pivot, body.start + startOffset, (body.end.position - body.start) + (endOffset - startOffset),
+				body.startRotation, body.end.rotation - body.startRotation);
+			AABB original = storage.bodyAABBs[i];
+			AABB bounds = original;
+			if (residual && !storage.flags[i].HasFlag(.IsStatic) && !storage.IsSleeping(i))
+			{
+				Vector2D position = storage.positions[i];
+				float rotation = storage.rotations[i];
+				storage.positions[i] = body.start;
+				storage.rotations[i] = body.startRotation;
+				bounds = storage.ComputeAABB(i);
+				storage.positions[i] = position;
+				storage.rotations[i] = rotation;
+			}
+
+			Vector2D travel = body.motion.move;
+			body.swept = bounds.Combined(.(bounds.min + travel, bounds.max + travel));
+			body.angularTravel = 0.0f;
+			body.unbounded = false;
+			if (body.motion.turn != 0.0f)
+			{
+				AABB linear = body.swept;
+				BuildAngularBounds(i, ref body);
+				AABB reachable = linear.Expanded(body.angularTravel + TouchTolerance);
+				body.swept = .(Vector2D.Max(body.swept.min, reachable.min), Vector2D.Min(body.swept.max, reachable.max));
+			}
+
+			anyContinuous |= storage.flags[i].HasFlag(.Continuous);
+			float reach = body.unbounded ? float.MaxValue : travel.Length + body.angularTravel;
+			if (residual && !body.unbounded)
+			{
+				// The tree still indexes tick-start boxes.
+				reach += Math.Max((bounds.min - original.min).Length, (bounds.max - original.max).Length);
+			}
+			if (storage.motions[i] == .Kinematic)
+				maxKinematicMove = Math.Max(maxKinematicMove, reach);
+			else if (storage.motions[i] == .Dynamic)
+				maxDynamicMove = Math.Max(maxDynamicMove, reach);
+		}
+
+		float reach = Math.Max(maxKinematicMove, anyContinuous ? maxDynamicMove : 0.0f);
+		for (int i in storage.MovingSlots)
+		{
+			bool freeMover = IsCcdMover(i);
+			if (!freeMover && (!storage.active[i] || !storage.hasTargets[i]
+				|| storage.flags[i].HasFlag(.OutOfWorld) || storage.colliderTypes[i] == .None))
+				continue;
+
+			var body = ref ccdBodies[i];
+			float travel = body.motion.move.Length + body.angularTravel;
+			if (!body.unbounded && travel + reach <= (residual ? 0.0f : PhysicsSettings.LinearSlop * 0.5f))
+				continue;
+
+			if (freeMover && !residual)
+			{
+				float halfWidth = float.MaxValue;
+				ConvexProxy proxy = default;
+				for (int shape = shapes.GetFirstShapeIndex(i); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
+					halfWidth = Math.Min(halfWidth, HalfWidth(shape, ref proxy));
+				if (!body.unbounded && travel + reach <= halfWidth * 0.5f)
+					continue;
+			}
+
 			if (!treeSynced)
 			{
 				treeBroadphase.Sync(storage);
 				treeSynced = true;
 			}
 
-			AABB bounds = storage.bodyAABBs[i];
-			Vector2D move = ccdBodies[i].move;
-			AABB swept = bounds.Combined(.(bounds.min + move, bounds.max + move)).Expanded(reach);
+			AABB swept = body.unbounded ? .(.(float.MinValue, float.MinValue), .(float.MaxValue, float.MaxValue))
+				: body.swept.Expanded(reach + TouchTolerance);
 			treeBroadphase.QueryAABB(swept, ccdCandidates);
 			for (int other in ccdCandidates)
-				SweepBodyPair(i, other);
+				SweepBodyPair(i, other, freeMover, sensorsOnly);
 		}
-
-
-		for (int i = 0; i < count; i++)
-		{
-			if (!IsCcdMover(i))
-				continue;
-			CcdBody body = ccdBodies[i];
-			if (body.toi >= 1.0f)
-				continue;
-
-			// The pivot travels straight, not the origin: interpolate it and turn about it.
-			Vector2D endOffset = storage.ComOffset(i);
-			float endRotation = storage.rotations[i];
-			storage.rotations[i] = body.startRotation;
-			Vector2D startOffset = storage.ComOffset(i);
-			storage.rotations[i] = body.startRotation + (endRotation - body.startRotation) * body.toi;
-			storage.positions[i] = body.start + body.move * body.toi
-				+ (endOffset - startOffset) * body.toi + startOffset - storage.ComOffset(i);
-			if (!body.hitStatic)
-				storage.positions[i] += body.carry * (1.0f - body.toi);
-		}
-
-		EmitSweptSensors();
 	}
 
-	private void SweepBodyPair(int indexA, int indexB)
+	private void SweepBodyPair(int indexA, int indexB, bool freeA, bool sensorsOnly)
 	{
 		if (indexA == indexB || storage.flags[indexB].HasFlag(.OutOfWorld))
 			return;
 
+		// A free mover owns the sweep against a target. Between two targets,
+		// visit the sensor pair once in slot order.
+		if (!freeA && (IsCcdMover(indexB) || (storage.hasTargets[indexB] && indexB < indexA)))
+			return;
+
+		bool dynamicA = storage.motions[indexA] == .Dynamic;
 		bool dynamicB = storage.motions[indexB] == .Dynamic && !storage.flags[indexB].HasFlag(.IsStatic);
-		bool bulletA = storage.flags[indexA].HasFlag(.Continuous);
-		bool bulletB = storage.flags[indexB].HasFlag(.Continuous);
+		bool bulletA = dynamicA && storage.flags[indexA].HasFlag(.Continuous);
+		bool bulletB = dynamicB && storage.flags[indexB].HasFlag(.Continuous);
 		if (fixedOnlyAutomaticCcd)
 		{
-			if (!storage.flags[indexB].HasFlag(.IsStatic) && bulletA == (dynamicB && bulletB))
+			if (!storage.flags[indexB].HasFlag(.IsStatic) && bulletA == bulletB)
 				return;
 		}
-		else if (dynamicB && !bulletA && !bulletB)
+		else if (dynamicA && dynamicB && !bulletA && !bulletB)
 			return;
 		if (joints.SuppressesContact(indexA, indexB))
 			return;
+
+		PrepareStaticCcdBody(indexB);
+		CcdBody a = ccdBodies[indexA];
+		CcdBody b = ccdBodies[indexB];
+		// Sub-slop turns are handled by the established translation allowance.
+		bool angular = a.angularTravel + b.angularTravel > PhysicsSettings.LinearSlop || a.unbounded || b.unbounded;
+		if (!a.unbounded && !b.unbounded && !a.swept.Expanded(TouchTolerance).Overlaps(b.swept))
+			return;
+		bool redirected = a.redirected || b.redirected;
+		float linearTravel = (a.motion.move - b.motion.move).Length;
+		float travel = linearTravel + a.angularTravel + b.angularTravel;
+		// A jointed limb already touching fixed geometry whose centre cannot reach the
+		// target's mid-plane this tick stays with the discrete solver, which pushes it
+		// back out the same side. Stopping it tears joints and spends the impact budget.
+		bool jointedRest = a.jointed && !dynamicB && !bulletA && !redirected;
 
 		ConvexProxy extent = default;
 		for (int shapeA = shapes.GetFirstShapeIndex(indexA); shapeA >= 0; shapeA = shapes.GetNextShapeIndex(shapeA))
@@ -197,40 +396,86 @@ extension PhysicsWorld
 				if (!shapes.metas[shapeA].filter.Normalized.ShouldCollide(shapes.metas[shapeB].filter.Normalized))
 					continue;
 
-				CcdBody a = ccdBodies[indexA];
-				CcdBody b = ccdBodies[indexB];
-				float thinnest = dynamicB ? Math.Min(halfWidthA, HalfWidth(shapeB, ref extent)) : halfWidthA;
-				if ((a.move - b.move).Length <= thinnest * 0.5f)
+				bool sensor = shapes.metas[shapeA].isSensor || shapes.metas[shapeB].isSensor;
+				if (!sensor && (!freeA || sensorsOnly || (a.frozen && (!IsCcdMover(indexB) || b.frozen))))
 					continue;
 
-				if (shapes.metas[shapeA].isSensor || shapes.metas[shapeB].isSensor)
+				float thinnest = dynamicB || !freeA ? Math.Min(halfWidthA, HalfWidth(shapeB, ref extent)) : halfWidthA;
+				if (!a.unbounded && !b.unbounded && travel <= (redirected ? 0.0f : thinnest * 0.5f))
+					continue;
+
+				if (sensor && !angular)
 				{
-					SweepSensorPair(indexA, shapeA, indexB, shapeB, halfWidthA);
+					SweepSensorPair(indexA, shapeA, indexB, shapeB, freeA ? halfWidthA : thinnest);
 					continue;
 				}
 
+				PairState pair = MakePair(indexA, shapeA, indexB, shapeB, sensor);
+				double sensorTime = 1.0;
 				for (int partA = 0; partA < PartCount(shapeA); partA++)
 				{
 					for (int partB = 0; partB < PartCount(shapeB); partB++)
 					{
-						float time;
-						if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time)
-							|| !SweepStops(indexA, shapeA, partA, indexB, shapeB, partB, time))
+						double time;
+						bool confirmed = true;
+						ContactModification material = .();
+						if (angular)
+						{
+							if (!AngularTimeOfImpact(indexA, shapeA, partA, indexB, shapeB, partB,
+									sensor, redirected || linearTravel > thinnest * 0.5f, halfWidthA, out time, out confirmed, out material))
+								continue;
+						}
+						else
+						{
+							float linearTime;
+							if (!TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, false, out linearTime, out confirmed)
+								|| !SweepStops(indexA, shapeA, partA, indexB, shapeB, partB, linearTime, out material))
+								continue;
+							time = linearTime;
+						}
+
+						if (sensor)
+						{
+							sensorTime = Math.Min(sensorTime, time);
+							continue;
+						}
+
+						if (jointedRest && confirmed && time == 0.0 && travel <= halfWidthA + Math.Min(halfWidthA, HalfWidth(shapeB, ref extent)))
 							continue;
 
-						if (time < ccdBodies[indexA].toi)
-						{
-							ccdBodies[indexA].toi = time;
-							ccdBodies[indexA].carry = storage.motions[indexB] == .Kinematic ? b.move : .Zero;
-						}
-						ccdBodies[indexA].hitStatic |= storage.flags[indexB].HasFlag(.IsStatic);
-						// Ignored for bodies that are not movers.
-						if (dynamicB)
-							ccdBodies[indexB].toi = Math.Min(ccdBodies[indexB].toi, time);
+						if (confirmed && solverTunables.internalEdgeRemoval
+							&& !CcdPassesInternalEdges(indexA, indexB, shapeA, partA, shapeB, partB, time))
+							continue;
+
+						KeepCcdHit(time, pair, indexA < indexB, shapeA, shapeB, partA, partB, confirmed, angular, material);
 					}
 				}
+				if (sensorTime < 1.0 && !SweepShapesOverlap(shapeA, a.start, a.startRotation, shapeB, b.start, b.startRotation))
+					NoteSweptSensor(pair, shapeA, shapeB, sensorTime);
 			}
 		}
+	}
+
+	private void KeepCcdHit(double time, PairState pair, bool ordered, int shapeA, int shapeB, int partA, int partB, bool confirmed, bool angular, ContactModification material)
+	{
+		ccdBodies[(int)pair.slotA].pendingStop = true;
+		ccdBodies[(int)pair.slotB].pendingStop = true;
+		int firstPart = ordered ? partA : partB;
+		int secondPart = ordered ? partB : partA;
+		if (!ConvexSweep.Precedes(time, pair, firstPart, secondPart, ccdHit.time, ccdHit.pair, ccdHit.partA, ccdHit.partB))
+			return;
+		ccdHit = .()
+		{
+			time = time,
+			pair = pair,
+			shapeA = ordered ? shapeA : shapeB,
+			shapeB = ordered ? shapeB : shapeA,
+			partA = firstPart,
+			partB = secondPart,
+			confirmed = confirmed,
+			angular = angular,
+			material = material
+		};
 	}
 
 	// Smallest half-thickness, never below LinearSlop.
@@ -256,22 +501,20 @@ extension PhysicsWorld
 	private static Vector2D Centroid(ConvexProxy proxy)
 	{
 		Vector2D sum = .Zero;
-		for (int i = 0; i < proxy.count; i++)
+		for (int i < proxy.count)
 			sum += proxy.points[i];
-		return sum / (float)proxy.count;
+		return proxy.count > 0 ? sum / proxy.count : .Zero;
 	}
 
-	// Conservative advancement over t in [0, 1). Impact means the separation fell
-	// slightly below zero (or below where it started, for already touching pairs).
-	// A pair already overlapping by half of A's thickness sweeps only A's centre
-	// point, so it can slide and leave but not cross.
-	// shortcut: while that centre keeps approaching, the whole tick's travel is
-	// dropped, tangential part included; slide instead if bodies ever look stuck.
 	private bool TimeOfImpact(int shapeA, int partA, CcdBody a, int shapeB, int partB, CcdBody b,
-		float halfWidth, out float time)
+		float halfWidth, bool sensor, out float time, out bool confirmed)
 	{
 		time = 0.0f;
-		Vector2D relative = a.move - b.move;
+		confirmed = true;
+		int evaluations = 0;
+		bool iterationLimit = false;
+		defer { NoteToiWork(evaluations, iterationLimit); }
+		Vector2D relative = a.motion.move - b.motion.move;
 		ConvexProxy proxyA = default;
 		ConvexProxy proxyB = default;
 		Vector2D frontA, frontB;
@@ -283,37 +526,56 @@ extension PhysicsWorld
 			return false;
 
 		ProxyDistance contact = ConvexDistance.Compute(&proxyA, .Zero, &proxyB);
+		evaluations++;
 		float allowance = Math.Min(PhysicsSettings.LinearSlop * 2.0f, halfWidth * 0.25f);
-		float target = Math.Min(contact.distance, 0.0f) - allowance;
-		if (target < -halfWidth * 0.5f)
+		// A grazing sensor can overlap without reaching the solid penetration
+		// allowance. Require a shallow overlap beyond the cast's tolerance.
+		float target = sensor ? -2.0f * TouchTolerance : -allowance;
+		if (contact.distance <= 0.0f)
 		{
-			Vector2D centre = Centroid(proxyA);
-			proxyA.count = 0;
-			proxyA.radius = 0.0f;
-			proxyA.Add(centre);
-			contact = ConvexDistance.Compute(&proxyA, .Zero, &proxyB);
-			target = 0.0f;
+			// An existing overlap gets an impact only for renewed approach.
+			// Its penetration correction belongs to the discrete phase.
+			// Slow contacts are already handled by the discrete solver. A fast
+			// glancing path still needs the normal response before the next seam.
+			float normalTravel = -Vector2D.Dot(relative, contact.normal);
+			float tangentTravel = Math.Abs(Vector2D.Cross(relative, contact.normal));
+			bool glancing = tangentTravel > Math.Max(2.0f * halfWidth, 4.0f * normalTravel);
+			float approach = (glancing || a.redirected || b.redirected) ? TouchTolerance : Math.Min(allowance, PhysicsSettings.LinearSlop);
+			return !sensor && normalTravel > approach
+				&& CcdHitsFront(contact.normal, frontA, frontB);
 		}
 
 		float t = 0.0f;
-		for (int iteration = 0; iteration < MaxToiIterations; iteration++)
+		int iteration = 0;
+		for (; iteration < MaxToiIterations; iteration++)
 		{
-			// Signed distance is convex under translation, so this step cannot
-			// pass the first time it reaches the target.
 			float closing = -Vector2D.Dot(relative, contact.normal);
+			if (!(Math.Abs(contact.distance) < float.MaxValue && Math.Abs(closing) < float.MaxValue))
+				break;
 			if (closing <= 0.0f)
 				return false;
 			if (contact.distance <= target + TouchTolerance)
 			{
 				time = t;
-				return true;
+				return CcdHitsFront(contact.normal, frontA, frontB);
 			}
-			t += (contact.distance - target) / closing;
-			if (!(t < 1.0f))
+			if (contact.distance > 0.0f)
+				time = t;
+			float next = t + (contact.distance - target) / closing;
+			if (next >= 1.0f)
 				return false;
+			if (!(next > t))
+				break;
+			t = next;
 			contact = ConvexDistance.Compute(&proxyA, relative * t, &proxyB);
+			evaluations++;
 		}
-		time = t;
-		return true;
+		iterationLimit = iteration == MaxToiIterations;
+		confirmed = false;
+		return !sensor;
 	}
+
+	private static bool CcdHitsFront(Vector2D normal, Vector2D frontA, Vector2D frontB)
+		=> (frontA == .Zero || Vector2D.Dot(normal, frontA) < 0.0f)
+			&& (frontB == .Zero || Vector2D.Dot(normal, frontB) > 0.0f);
 }

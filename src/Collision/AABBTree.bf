@@ -118,26 +118,40 @@ public class AABBTree
 	// Appends the user value of every leaf whose fat bounds overlap region.
 	public void QueryAABB(AABB region, List<int> results)
 	{
-		if (root == -1)
+		if (root == -1 || !nodeBounds[root].Overlaps(region))
 			return;
 
+		// Test children before pushing them, so misses never touch the stack.
 		stack.Clear();
-		stack.Add(root);
-		while (stack.Count > 0)
+		int node = root;
+		while (true)
 		{
-			int node = stack.PopBack();
-			if (!nodeBounds[node].Overlaps(region))
-				continue;
-
-			if (children1[node] == -1)
+			int first = children1[node];
+			if (first == -1)
 			{
 				results.Add(userValues[node]);
 			}
 			else
 			{
-				stack.Add(children2[node]);
-				stack.Add(children1[node]);
+				int second = children2[node];
+				bool hitFirst = nodeBounds[first].Overlaps(region);
+				bool hitSecond = nodeBounds[second].Overlaps(region);
+				if (hitFirst)
+				{
+					if (hitSecond)
+						stack.Add(second);
+					node = first;
+					continue;
+				}
+				if (hitSecond)
+				{
+					node = second;
+					continue;
+				}
 			}
+			if (stack.Count == 0)
+				return;
+			node = stack.PopBack();
 		}
 	}
 

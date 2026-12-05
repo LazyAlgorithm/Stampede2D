@@ -1,0 +1,14 @@
+# Minimized geometry regressions: <polygon|hull|decompose> <accept|reject> x y ...
+# Pentagram: all left turns, winds twice.
+polygon reject 1 0 -0.809017 0.587785 0.309017 -0.951057 0.309017 0.951057 -0.809017 -0.587785
+polygon reject nan 0 1 0 0 1
+polygon reject 0 0 inf 0 0 1
+# Finite but overflows the area products.
+polygon reject 0 0 1e30 0 0 1e30
+hull reject nan 0 1 0 0 1
+hull reject 0 0 1 0 0 1 nan nan
+# Far from the origin the mass properties must stay accurate.
+polygon accept 1000 -500 1001 -500 1001 -499 1000 -499
+decompose reject 0 0 3 2 3 0 0 3
+decompose reject 0 0 nan 0 1 1 0 1
+decompose accept 1000 1000 1002 1000 1002 1001 1001 1001 1001 1002 1000 1002

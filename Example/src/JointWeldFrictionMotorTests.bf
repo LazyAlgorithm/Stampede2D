@@ -29,6 +29,8 @@ public static class JointWeldFrictionMotorTests
 		TestWeldRigidUnderImpactAndLoad();
 		TestSoftWeldDeflectsAndRecovers();
 		TestWeldHighMassRatio();
+		TestAnchoredWeldReactions();
+		TestWeldMovingAnchorAndEdits();
 		TestFrictionStopsSlideAndSpin();
 		TestMotorDrivesToPoseAndCaps();
 		TestQueuedCreationAndSetters();
@@ -101,7 +103,7 @@ public static class JointWeldFrictionMotorTests
 	}
 
 	// A heavy link carrying a 100x lighter one off a static anchor must end up
-	// coincident and still. The reverse order sags (sequential-impulse limit).
+	// coincident and still. The frozen baseline tests exercise the reverse load.
 	private static void TestWeldHighMassRatio()
 	{
 		PhysicsWorld world = scope .(0);
@@ -132,6 +134,90 @@ public static class JointWeldFrictionMotorTests
 		float separation = Math.Max(AnchorSeparation(world, first), AnchorSeparation(world, second));
 		Console.WriteLine(scope $"weld 1:100 peak {peak} m, final {separation} m, jitter {jitter} m, angle {outer.rotation} rad");
 		Check(separation < 0.003f && jitter < 0.0005f, "a high mass ratio weld chain settles accurately without jitter");
+	}
+
+	private static void TestAnchoredWeldReactions()
+	{
+		PhysicsWorld world = scope .(0);
+		world.useWorldBounds = false;
+		Rigidbody inner = world.AddBody(.(0.5f, 4.0f), 0.1f);
+		Rigidbody outer = world.AddBody(.(1.0f, 4.0f), 10.0f);
+		inner.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		outer.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		inner.SetMassProperties(0.1f, .(0.05f, 0.03f), 0.003f);
+		outer.SetMassProperties(10.0f, .(0.07f, -0.04f), 0.25f);
+		JointId leaf = world.AddWeldJoint(outer.id, inner.id, .(0.75f, 4.0f));
+		JointId root = world.AddWeldJoint(inner.id, .(0.25f, 4.0f));
+
+		// At rest, the joint pairs carry their downstream weights and moments
+		// about their own anchors. Both COMs are offset from their body origins.
+		world.Step(PhysicsSettings.DeltaTime);
+		float g = Math.Abs(world.gravity.y);
+		Check(world.TryGetJointReaction(leaf, let leafForce, let leafTorque)
+			&& Math.Abs(leafForce - 10.0f * g) < 0.01f && Math.Abs(leafTorque - 3.2f * g) < 0.01f,
+			"the reversed leaf weld reports its weight and moment about the anchor");
+		Check(world.TryGetJointReaction(root, let rootForce, let rootTorque)
+			&& Math.Abs(rootForce - 10.1f * g) < 0.01f && Math.Abs(rootTorque - 8.23f * g) < 0.01f,
+			"the fixed world weld reports both downstream weights and moments");
+
+		world.SetJointBreakThresholds(root, force: 20.0f * g, torque: 8.0f * g);
+		world.Step(PhysicsSettings.DeltaTime);
+		Check(world.TryGetJointBreakEvent(0, let broken) && world.GetJointBreakEventCount() == 1
+			&& broken.joint == root, "the root breaks on its combined angular reaction");
+		world.Step(PhysicsSettings.DeltaTime);
+		Check(!world.IsJointValid(root) && world.IsJointValid(leaf), "the paired welds retain independent lifetimes");
+	}
+
+	private static void TestWeldMovingAnchorAndEdits()
+	{
+		PhysicsWorld world = scope .(0);
+		world.useWorldBounds = false;
+		world.gravity = .Zero;
+		SolverSettings settings = .();
+		settings.subSteps = 4;
+		Check(world.SetSolverSettings(settings), "the moving anchor fixture accepts four substeps");
+		Rigidbody pivot = world.AddBody(.(0.0f, 4.0f), isStatic: true);
+		Rigidbody inner = world.AddBody(.(0.5f, 4.0f), 0.1f);
+		Rigidbody outer = world.AddBody(.(1.0f, 4.0f), 10.0f);
+		pivot.SetBoxShape(0.2f, 0.2f, 0.0f, 0.5f);
+		inner.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		outer.SetBoxShape(0.4f, 0.2f, 0.0f, 0.5f);
+		JointId root = world.AddWeldJoint(inner.id, pivot.id, .(0.25f, 4.0f));
+		JointId leaf = world.AddWeldJoint(inner.id, outer.id, .(0.75f, 4.0f));
+
+		for (int tick = 0; tick < 120; tick++)
+			world.Step(PhysicsSettings.DeltaTime);
+		Check(inner.IsSleeping && outer.IsSleeping, "the anchored weld links sleep together");
+
+		pivot.motion = .Kinematic;
+		pivot.SetKinematicTarget(.(1.0f, 4.6f), 0.5f, 60);
+		world.Step(PhysicsSettings.DeltaTime);
+		Check(!inner.IsSleeping && !outer.IsSleeping, "a moving weld anchor wakes both sleeping links");
+		float peakGap = 0.0f;
+		float peakAngle = 0.0f;
+		for (int tick = 0; tick < 59; tick++)
+		{
+			world.Step(PhysicsSettings.DeltaTime);
+			peakGap = Math.Max(peakGap, Math.Max(AnchorSeparation(world, root), AnchorSeparation(world, leaf)));
+			peakAngle = Math.Max(peakAngle, Math.Abs(outer.rotation - pivot.rotation));
+		}
+		Check(peakGap < 0.003f && peakAngle < 0.003f, "both links follow a translating and rotating anchor");
+
+		inner.motion = .Kinematic;
+		world.Step(PhysicsSettings.DeltaTime);
+		inner.motion = .Dynamic;
+		inner.SetMassProperties(0.2f, .(-0.04f, 0.02f), 0.004f);
+		world.SetJointWeldSoftness(leaf, 40.0f, 6.0f);
+		world.ApplyImpulse(outer.id, .(0.0f, -2.0f));
+		for (int tick = 0; tick < 12; tick++)
+			world.Step(PhysicsSettings.DeltaTime);
+		Check(AnchorSeparation(world, leaf) > 0.003f, "editing a paired weld to soft allows deflection");
+		world.SetJointWeldSoftness(leaf, 0.0f, 0.0f);
+		for (int tick = 0; tick < 30; tick++)
+			world.Step(PhysicsSettings.DeltaTime);
+		Check(AnchorSeparation(world, root) < 0.003f && AnchorSeparation(world, leaf) < 0.003f
+			&& Math.Abs(outer.rotation - pivot.rotation) < 0.003f,
+			"the rigid span recovers after a motion change and live mass and softness edits");
 	}
 
 	// A soft weld sags under gravity, then returns to its sag after an extra
@@ -549,11 +635,12 @@ public static class JointWeldFrictionMotorTests
 			}
 		}
 
+		Check(quad.ValidateConstraintColoring(), "the combined weld span colors its leaf constraints");
 		Check(identical, scope $"0-vs-4 worker weld/friction/motor hash parity for 300 ticks (first divergence {firstDivergence})");
 		Check(single.GetJointCount() == quad.GetJointCount(), "both worker modes keep the same joint count");
 	}
 
-	// Deterministic mixed scene: a rigid weld, a soft weld, a friction-damped
+	// Deterministic mixed scene: a rigid weld span, a soft weld, a friction-damped
 	// slider and a motor-driven body, all with live rows.
 	private static void BuildMixedScene(PhysicsWorld world)
 	{
@@ -564,6 +651,11 @@ public static class JointWeldFrictionMotorTests
 		Rigidbody welded = world.AddBody(.(1.0f, 4.0f), 1.5f, false, 1.0f);
 		welded.SetBoxShape(0.3f, 0.2f, 0.0f, 0.5f);
 		world.AddWeldJoint(weldAnchor.id, welded.id, .(0.5f, 4.0f));
+		Rigidbody weldedLeaf = world.AddBody(.(1.6f, 4.0f), 150.0f);
+		weldedLeaf.SetBoxShape(0.3f, 0.2f, 0.0f, 0.5f);
+		world.AddWeldJoint(welded.id, weldedLeaf.id, .(1.3f, 4.0f));
+		world.AddFrictionJoint(weldAnchor.id, weldedLeaf.id, .(1.6f, 4.0f), 15.0f, 4.0f);
+		world.ApplyImpulse(weldedLeaf.id, .(20.0f, -100.0f));
 
 		Rigidbody softAnchor = world.AddBody(.(4.0f, 4.0f), 1.0f, true, 0.0f);
 		softAnchor.SetBoxShape(0.2f, 0.2f, 0.0f, 0.5f);

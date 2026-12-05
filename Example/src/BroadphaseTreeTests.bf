@@ -32,6 +32,7 @@ public static class BroadphaseTreeTests
 		TestPairParity();
 		TestWorkerParity();
 		TestQueries();
+		TestStaticEdits();
 		TestLargeScene();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
@@ -147,6 +148,58 @@ public static class BroadphaseTreeTests
 	}
 
 	// 100 000 static tile boxes + 2 000 dynamic circles.
+	// Unchanged statics are skipped by the per-step passes, so every kind of edit
+	// made after they were cached must still reach the AABBs and the tree.
+	private static void TestStaticEdits()
+	{
+		PhysicsWorld world = scope .(0);
+		world.gravity = .Zero;
+		BodyId tile = world.CreateBody(.(10, 0), 1, true);
+		world.SetBoxShape(tile, 1, 1);
+		BodyId probe = world.CreateBody(.(0, 0));
+		world.SetCircleShape(probe, 0.5f);
+		world.SetMotion(probe, .Kinematic);
+		List<uint64> pairs = scope .();
+
+		void Expect(int count, String edit)
+		{
+			// The first step applies the edit, the later ones run on the cached statics.
+			for (int i < 3)
+				world.Step();
+			RayHit[4] hits = default;
+			int found = world.OverlapAABB(.(.(-0.25f, -0.25f), .(0.25f, 0.25f)), hits);
+			world.ComputeBroadphasePairs(pairs);
+			Check(pairs.Count == count && found == count + 1, scope $"static edit '{edit}': {pairs.Count} pairs, {found} overlaps");
+		}
+
+		Expect(0, "none");
+		world.SetPosition(tile, .(0.5f, 0));
+		Expect(1, "move in");
+		world.SetPosition(tile, .(10, 0));
+		Expect(0, "move out");
+		ShapeId arm = world.AddCircleShape(tile, 0.5f, offset: .(-10, 0));
+		Expect(1, "add shape");
+		world.SetRotation(tile, Math.PI_f);
+		Expect(0, "rotate");
+		world.SetRotation(tile, 0);
+		Expect(1, "rotate back");
+		world.SaveSnapshot();
+		world.RemoveShape(arm);
+		Expect(0, "remove shape");
+		Check(world.RestoreSnapshot(), "static edit snapshot restores");
+		Expect(1, "restore");
+		// Kinematic rather than dynamic, so the probe cannot push it away.
+		world.SetMotion(tile, .Kinematic);
+		Expect(1, "static to kinematic");
+		world.SetStatic(tile, true);
+		Expect(1, "kinematic to static");
+		world.DestroyBody(tile);
+		Expect(0, "destroy");
+		BodyId reused = world.CreateBody(.(0.5f, 0), 1, true);
+		world.SetBoxShape(reused, 1, 1);
+		Expect(1, "reuse slot");
+	}
+
 	private static void TestLargeScene()
 	{
 		PhysicsWorld world = scope .(0);

@@ -254,6 +254,36 @@ public static class CollisionDetector
 		return DetectColliders(storage, bodyA, bodyB, manifolds, ref best, ref found);
 	}
 
+	// Refresh one convex part pair at its shared impact pose.
+	private static bool DetectImpact(BodyStorage storage, int shapeA, int partA, int shapeB, int partB,
+		out ContactManifold manifold)
+	{
+		Part a = .();
+		a.body = storage.shapes.metas[shapeA].bodyIndex;
+		a.shape = shapeA;
+		Part b = .();
+		b.body = storage.shapes.metas[shapeB].bodyIndex;
+		b.shape = shapeB;
+		CanonicalPair pair = Canonicalize(storage, storage.GetId(a.body), storage.GetId(b.body), a, b);
+		manifold = .();
+		int segmentIndex = -1;
+		if (pair.typeB == .Chain)
+		{
+			ChainShape chain = .();
+			if (pair.typeA == .Chain || !storage.shapes.TryGetChainAt(pair.b.shape, out chain))
+				return false;
+			segmentIndex = pair.swapped ? partA : partB;
+			SegmentShape segment = BuildChainSegment(chain, segmentIndex, storage.positions[pair.b.body], storage.rotations[pair.b.body]);
+			if (!DispatchSegmentPair(storage, pair.a, pair.typeA, segment, out manifold))
+				return false;
+		}
+		else if (!DispatchSingle(storage, pair, out manifold))
+			return false;
+
+		FinalizeManifold(storage, pair, ref manifold, segmentIndex);
+		return true;
+	}
+
 	// World-support query used by the world-bounds resolver. Fills `points` with
 	// one collider's world-space extreme points along `direction` (a unit vector): the
 	// single deepest corner of a tilted body, or the two corners of a face lying

@@ -35,6 +35,12 @@ public struct PolygonShape
 		shape = default;
 		if (points.Length < MinVertices)
 			return false;
+		// A NaN would corrupt the sort and could silently drop out of the hull.
+		for (let point in points)
+		{
+			if (!(Math.Abs(point.x) <= float.MaxValue && Math.Abs(point.y) <= float.MaxValue))
+				return false;
+		}
 
 		List<Vector2D> sorted = scope .(points.Length);
 		for (let point in points)
@@ -71,14 +77,15 @@ public struct PolygonShape
 	}
 
 	// Validates and copies the caller's vertices. Returns false (and leaves shape
-	// at its default) for degenerate, non-convex, duplicated or oversized input;
-	// clockwise input is accepted and rewound to CCW.
+	// at its default) for degenerate, non-convex, self-winding, duplicated,
+	// oversized, non-finite or float-overflowing input; clockwise input is
+	// accepted and rewound to CCW. Comparisons are written so NaN fails them.
 	public static bool TryCreate(Span<Vector2D> input, out PolygonShape shape, float restitution = 0.5f, float friction = 0.4f, float radius = 0.0f)
 	{
 		shape = default;
 
 		int inputCount = input.Length;
-		if (inputCount < MinVertices || inputCount > MaxVertices)
+		if (inputCount < MinVertices || inputCount > MaxVertices || !(Math.Abs(radius) <= float.MaxValue))
 			return false;
 
 		// Duplicated adjacent vertices create zero-length edges and make the
@@ -86,7 +93,8 @@ public struct PolygonShape
 		for (int i = 0; i < inputCount; i++)
 		{
 			int next = (i + 1) % inputCount;
-			if ((input[next] - input[i]).LengthSquared <= PhysicsMath.Epsilon)
+			float lengthSquared = (input[next] - input[i]).LengthSquared;
+			if (!(lengthSquared > PhysicsMath.Epsilon && lengthSquared <= float.MaxValue))
 				return false;
 		}
 
@@ -95,10 +103,10 @@ public struct PolygonShape
 		for (int i = 0; i < inputCount; i++)
 		{
 			int next = (i + 1) % inputCount;
-			doubleArea += Vector2D.Cross(input[i], input[next]);
+			doubleArea += Vector2D.Cross(input[i] - input[0], input[next] - input[0]);
 		}
 
-		if (Math.Abs(doubleArea) <= PhysicsMath.Epsilon)
+		if (!(Math.Abs(doubleArea) > PhysicsMath.Epsilon && Math.Abs(doubleArea) <= float.MaxValue))
 			return false;
 
 		bool reverse = doubleArea < 0.0f;
@@ -109,14 +117,32 @@ public struct PolygonShape
 
 		// Strict convexity: once wound CCW, every turn must be a left turn with a
 		// strictly positive cross product. Zero is a collinear vertex and a
-		// negative cross is a reflex vertex.
+		// negative cross is a reflex vertex. A star also turns only left, so the
+		// edge directions must additionally wrap around exactly once.
+		int wraps = 0;
+		Vector2D previousEdge = shape.vertices[0] - shape.vertices[inputCount - 1];
+		bool previousUpper = previousEdge.y > 0.0f || (previousEdge.y == 0.0f && previousEdge.x > 0.0f);
+		for (int i = 0; i < inputCount; i++)
+		{
+			Vector2D edge = shape.vertices[(i + 1) % inputCount] - shape.vertices[i];
+			bool upper = edge.y > 0.0f || (edge.y == 0.0f && edge.x > 0.0f);
+			if (upper && !previousUpper)
+				wraps++;
+			previousUpper = upper;
+		}
+		if (wraps != 1)
+		{
+			shape = default;
+			return false;
+		}
 		for (int i = 0; i < inputCount; i++)
 		{
 			int next = (i + 1) % inputCount;
 			int nextNext = (i + 2) % inputCount;
 			Vector2D firstEdge = shape.vertices[next] - shape.vertices[i];
 			Vector2D secondEdge = shape.vertices[nextNext] - shape.vertices[next];
-			if (Vector2D.Cross(firstEdge, secondEdge) <= WindingEpsilon)
+			float turn = Vector2D.Cross(firstEdge, secondEdge);
+			if (!(turn > WindingEpsilon && turn <= float.MaxValue))
 			{
 				// Leave the output at its default so a failed call never hands back
 				// a partially copied (and still "valid" looking) polygon.
@@ -151,16 +177,21 @@ public struct PolygonShape
 		return normals[index];
 	}
 
+	// Origin of the area sums. Products about a distant origin cancel, so use a
+	// vertex then; nearby shapes keep the body origin and their exact old results.
+	private Vector2D MassReference => vertices[0].LengthSquared > 4.0f * (vertices[count / 2] - vertices[0]).LengthSquared ? vertices[0] : .Zero;
+
 	public float ComputeArea()
 	{
 		if (!IsValid())
 			return 0.0f;
 
+		Vector2D reference = MassReference;
 		float doubleArea = 0.0f;
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			doubleArea += Vector2D.Cross(vertices[i], vertices[next]);
+			doubleArea += Vector2D.Cross(vertices[i] - reference, vertices[next] - reference);
 		}
 
 		return 0.5f * doubleArea;
@@ -171,6 +202,7 @@ public struct PolygonShape
 		if (!IsValid())
 			return .Zero;
 
+		Vector2D reference = MassReference;
 		float doubleArea = 0.0f;
 		float weightedX = 0.0f;
 		float weightedY = 0.0f;
@@ -178,8 +210,8 @@ public struct PolygonShape
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			Vector2D current = vertices[i];
-			Vector2D following = vertices[next];
+			Vector2D current = vertices[i] - reference;
+			Vector2D following = vertices[next] - reference;
 			float cross = Vector2D.Cross(current, following);
 
 			doubleArea += cross;
@@ -192,24 +224,25 @@ public struct PolygonShape
 
 		// 1 / (6 * area), with area = doubleArea / 2.
 		float inverse = 1.0f / (3.0f * doubleArea);
-		return .(weightedX * inverse, weightedY * inverse);
+		return reference + Vector2D(weightedX * inverse, weightedY * inverse);
 	}
 
-	// Inertia about the polygon's own centroid. computed about the body origin
+	// Inertia about the polygon's own centroid, computed about a reference point
 	// first, then shifted with the parallel axis theorem.
 	public float ComputeInertia(float mass)
 	{
 		if (mass <= 0.0f || !IsValid())
 			return 0.0f;
 
+		Vector2D reference = MassReference;
 		float doubleArea = 0.0f;
 		float secondMoment = 0.0f;
 
 		for (int i = 0; i < count; i++)
 		{
 			int next = (i + 1) % count;
-			Vector2D current = vertices[i];
-			Vector2D following = vertices[next];
+			Vector2D current = vertices[i] - reference;
+			Vector2D following = vertices[next] - reference;
 			float cross = Vector2D.Cross(current, following);
 
 			doubleArea += cross;
@@ -221,10 +254,10 @@ public struct PolygonShape
 		if (doubleArea <= PhysicsMath.Epsilon)
 			return 0.0f;
 
-		// I_origin = m / (12 * area) * sum, and 12 * area = 6 * doubleArea.
-		float aboutOrigin = mass * secondMoment / (6.0f * doubleArea);
-		Vector2D centroid = ComputeCentroid();
-		return Math.Max(aboutOrigin - mass * centroid.LengthSquared, 0.0f);
+		// I_reference = m / (12 * area) * sum, and 12 * area = 6 * doubleArea.
+		float aboutReference = mass * secondMoment / (6.0f * doubleArea);
+		Vector2D toCentroid = ComputeCentroid() - reference;
+		return Math.Max(aboutReference - mass * toCentroid.LengthSquared, 0.0f);
 	}
 
 	public AABB ComputeAABB(Vector2D bodyPosition, float rotation)

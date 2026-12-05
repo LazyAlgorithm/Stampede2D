@@ -12,13 +12,13 @@ namespace Stampede2D;
 // result against them. A pair the broadphase skips because nothing in it is
 // awake stays touching. A fast body that enters and leaves a sensor within one
 // tick gives a start and a stop (found by the continuous sweep, so under its
-// rules; shortcut: at the start-of-tick orientation, rotation is not swept).
+// rules).
 extension PhysicsWorld
 {
 	private struct SweptSensor
 	{
 		public PairState pair;
-		public float time;
+		public double time;
 		public int shapeA; // On the sweeping body
 		public int shapeB;
 
@@ -92,7 +92,15 @@ extension PhysicsWorld
 					observedPairs.Add(MakePair(indexA, manifold.shapeA, indexB, manifold.shapeB, manifold.isSensor));
 			}
 		}
-		BroadphaseTree.HeapSort<PairState>(observedPairs);
+		// Manifolds arrive in pair-key order, which is often already this order.
+		for (int i = 1; i < observedPairs.Count; i++)
+		{
+			if (observedPairs[i] < observedPairs[i - 1])
+			{
+				BroadphaseTree.HeapSort<PairState>(observedPairs);
+				break;
+			}
+		}
 
 		nextPairStates.Clear();
 		int old = 0;
@@ -187,23 +195,40 @@ extension PhysicsWorld
 
 				float time;
 				// The distance test rejects an unconverged near miss.
-				if (TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, out time)
-					&& ConvexDistance.Compute(&proxyA, (a.move - b.move) * time, &proxyB).distance <= 0.0f)
+				if (TimeOfImpact(shapeA, partA, a, shapeB, partB, b, halfWidthA, true, out time, let confirmed)
+					&& ConvexDistance.Compute(&proxyA, (a.motion.move - b.motion.move) * time, &proxyB).distance <= 0.0f)
 					first = Math.Min(first, time);
 			}
 		}
 		if (first == float.MaxValue)
 			return;
 
+		NoteSweptSensor(MakePair(indexA, shapeA, indexB, shapeB, true), shapeA, shapeB, first);
+	}
+
+	private void NoteSweptSensor(PairState pair, int shapeA, int shapeB, double time)
+	{
 		SweptSensor swept = .();
-		swept.pair = MakePair(indexA, shapeA, indexB, shapeB, true);
-		swept.time = first;
+		swept.pair = pair;
+		swept.time = time;
 		swept.shapeA = shapeA;
 		swept.shapeB = shapeB;
 		sweptSensors.Add(swept);
 	}
 
-	// After the travel cuts: pairs reached before either body stopped, and left
+	private void KeepSweptSensorPrefix(int first, double time)
+	{
+		int next = first;
+		for (int i = first; i < sweptSensors.Count; i++)
+		{
+			if (sweptSensors[i].time <= time)
+				sweptSensors[next++] = sweptSensors[i];
+		}
+		if (next < sweptSensors.Count)
+			sweptSensors.RemoveRange(next, sweptSensors.Count - next);
+	}
+
+	// After all reachable trajectory segments: pairs reached before either body stopped, and left
 	// again at the final positions, report a start and a stop.
 	private void EmitSweptSensors()
 	{
@@ -218,9 +243,7 @@ extension PhysicsWorld
 
 			int indexA = shapes.metas[swept.shapeA].bodyIndex;
 			int indexB = shapes.metas[swept.shapeB].bodyIndex;
-			if ((IsCcdMover(indexA) && swept.time > ccdBodies[indexA].toi)
-				|| (IsCcdMover(indexB) && swept.time > ccdBodies[indexB].toi)
-				|| IsCarried(swept.pair) || StillOverlaps(indexA, swept.shapeA, indexB, swept.shapeB))
+			if (IsCarried(swept.pair) || StillOverlaps(indexA, swept.shapeA, indexB, swept.shapeB))
 				continue;
 
 			last = swept.pair;
@@ -248,19 +271,22 @@ extension PhysicsWorld
 
 	private bool StillOverlaps(int indexA, int shapeA, int indexB, int shapeB)
 	{
-		CcdBody a = ccdBodies[indexA];
-		CcdBody b = ccdBodies[indexB];
-		Vector2D travel = (storage.positions[indexA] - a.start) - (storage.positions[indexB] - b.start);
+		return SweepShapesOverlap(shapeA, storage.positions[indexA], storage.rotations[indexA],
+			shapeB, storage.positions[indexB], storage.rotations[indexB]);
+	}
+
+	private bool SweepShapesOverlap(int shapeA, Vector2D positionA, float angleA, int shapeB, Vector2D positionB, float angleB)
+	{
+		Vector2D relative = positionB - positionA;
 		ConvexProxy proxyA = default;
 		ConvexProxy proxyB = default;
-		Vector2D frontA, frontB;
 		for (int partA = 0; partA < PartCount(shapeA); partA++)
 		{
+			BuildShapeProxyAt(shapeA, partA, .Zero, angleA, ref proxyA, let frontA);
 			for (int partB = 0; partB < PartCount(shapeB); partB++)
 			{
-				BuildShapeProxyAt(shapeA, partA, .Zero, a.startRotation, ref proxyA, out frontA);
-				BuildShapeProxyAt(shapeB, partB, b.start - a.start, b.startRotation, ref proxyB, out frontB);
-				if (ConvexDistance.Compute(&proxyA, travel, &proxyB).distance <= 0.0f)
+				BuildShapeProxyAt(shapeB, partB, relative, angleB, ref proxyB, let frontB);
+				if (ConvexDistance.Compute(&proxyA, .Zero, &proxyB).distance <= 0.0f)
 					return true;
 			}
 		}

@@ -21,6 +21,56 @@ class Program
 			if (args[argIndex] == "--bench")
 				return Benchmarks.Run();
 
+			if (args[argIndex] == "--test-baseline")
+				return BaselineTests.Run();
+
+			if (args[argIndex] == "--test-extension-certification")
+				return ExtensionCertificationTests.Run();
+
+			if (args[argIndex] == "--test-fracture-token-exhaustion")
+				return ExtensionCertificationTests.CheckTokenExhaustion();
+
+			if (args[argIndex] == "--extensions-trace" && argIndex + 1 < args.Count)
+			{
+				let workers = args[argIndex + 1];
+				if (workers == "0" || workers == "1" || workers == "4")
+					return ExtensionCertificationTests.Trace(workers[0] - '0', argIndex + 2 >= args.Count || args[argIndex + 2] != "direct");
+				return 1;
+			}
+
+			if (args[argIndex] == "--test-soft-constraints")
+				return SoftConstraintTests.Run();
+
+			if (args[argIndex] == "--test-fluid-neighbors")
+				return FluidNeighborTests.Run();
+
+			if (args[argIndex] == "--test-fluid-solver")
+				return FluidSolverTests.Run();
+
+			if (args[argIndex] == "--test-fluid-gate")
+				return FluidGateTests.Run();
+
+			if (args[argIndex] == "--fluid-sample")
+				return FluidSample.Run();
+
+			if (args[argIndex] == "--test-cloth")
+				return ClothTests.Run();
+
+			if (args[argIndex] == "--sample-cloth")
+				return ClothTests.Sample();
+
+			if (args[argIndex] == "--test-soft-lifecycle")
+				return SoftLifecycleTests.Run();
+
+			if (args[argIndex] == "--sample-soft-body")
+				return SoftBodySample.Run();
+
+			if (args[argIndex] == "--test-soft-coupling")
+				return SoftCouplingTests.Run();
+
+			if (args[argIndex] == "--test-particle-storage")
+				return ParticleStorageTests.Run();
+
 			if (args[argIndex] == "--test-showcase")
 				return ShowcaseTests.Run();
 
@@ -163,6 +213,9 @@ class Program
 			if (args[argIndex] == "--test-solver-quality")
 				return SolverQualityTests.Run();
 
+			if (args[argIndex] == "--test-solver-fixtures")
+				return SolverFixtureTests.Run();
+
 			if (args[argIndex] == "--test-ccd")
 				return ContinuousTests.Run();
 
@@ -180,8 +233,43 @@ class Program
 			if (args[argIndex] == "--test-mass-properties")
 				return MassPropertiesTests.Run();
 
+			if (args[argIndex] == "--test-snapshot-fuzz")
+				return SnapshotFuzzTests.Run();
+
+			if (args[argIndex] == "--test-config-fingerprint")
+				return ConfigFingerprintTests.Run();
+
+			if (args[argIndex] == "--test-capabilities")
+				return CapabilityTests.Run();
+
+			if (args[argIndex] == "--test-debug-replay")
+				return DebugReplayTests.Run();
+
+			if (args[argIndex] == "--write-debug-capture" || args[argIndex] == "--replay-capture")
+			{
+				if (argIndex + 1 >= args.Count)
+				{
+					Console.WriteLine("A capture file path is required.");
+					return 1;
+				}
+				return args[argIndex] == "--write-debug-capture"
+					? DebugReplayTests.WriteFixture(args[argIndex + 1])
+					: DebugReplayTests.Reproduce(args[argIndex + 1]);
+			}
+
+			if (args[argIndex] == "--test-checkpoint")
+				return CheckpointTests.Run();
+
+			if (args[argIndex] == "--test-geometry-fuzz")
+				return GeometryFuzzTests.Run();
+
 			if (args[argIndex] == "--test-polygon-large")
 				return PolygonLargeTests.Run();
+
+			if (args[argIndex] == "--test-fracture-dynamics")
+				return FractureDynamicsTests.Run();
+			if (args[argIndex] == "--test-fracture-geometry")
+				return FractureGeometryTests.Run();
 
 			if (args[argIndex] == "--test-material-controls")
 				return MaterialControlTests.Run();
@@ -205,7 +293,7 @@ class Program
 		return 0;
 	}
 
-	public const int SceneCount = 11;
+	public const int SceneCount = 15;
 
 	public static ShowcaseScene CreateScene(int index)
 	{
@@ -221,6 +309,10 @@ class Program
 		case 8: return new MaterialScene();
 		case 9: return new RollbackScene();
 		case 10: return new DebugLineScene();
+		case 11: return new SoftBodyScene();
+		case 12: return new ClothScene();
+		case 13: return new ParticleFluidScene();
+		case 14: return new FractureScene();
 		default: return new SandboxScene();
 		}
 	}
@@ -242,10 +334,11 @@ class Program
 		{
 			int next = sceneIndex;
 			bool reload = IsKeyPressed(.KEY_BACKSPACE);
-			if (IsKeyPressed(.KEY_TAB))
+			if (IsKeyPressed(.KEY_TAB) || IsKeyPressed(.KEY_PAGE_DOWN))
 				next = (sceneIndex + 1) % SceneCount;
-			// F1..F11 jump straight to a scene.
-			for (int i < SceneCount)
+			if (IsKeyPressed(.KEY_PAGE_UP))
+				next = (sceneIndex + SceneCount - 1) % SceneCount;
+			for (int i <= (int)KeyboardKey.KEY_F12 - (int)KeyboardKey.KEY_F1)
 				if (IsKeyPressed((.)((int)KeyboardKey.KEY_F1 + i)))
 					next = i;
 			if (next != sceneIndex || reload)
@@ -281,7 +374,8 @@ class Program
 				DrawText(scope $"{scene.Help}", 16, 42, 18, DARKGRAY);
 				DrawText(scope $"{status}", 16, 66, 18, MAROON);
 			}
-			DrawText("[TAB / F1-F11] scene   [Backspace] reset", 16, screenHeight - 24, 18, GRAY);
+			DrawText(scope $"Scene {sceneIndex}   [Tab / PgDn] next   [PgUp] previous   [F1-F12] jump   [Backspace] reset",
+				16, screenHeight - 24, 18, GRAY);
 			EndDrawing();
 
 			// Not SetTargetFPS: raylib busy-waits part of every frame, which alone
@@ -458,7 +552,7 @@ class Program
 	// exits non-zero if any single suite reports a failure.
 	private static int32 RunAllTests()
 	{
-		const int32 suiteCount = 53;
+		const int32 suiteCount = 71;
 		int32 suiteFailures = 0;
 
 		Console.WriteLine("=== test-all: portability ===");
@@ -609,6 +703,38 @@ class Program
 		if (PolygonLargeTests.Run() != 0)
 			suiteFailures++;
 
+		Console.WriteLine("=== test-all: fracture-geometry ===");
+		if (FractureGeometryTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: fracture-dynamics ===");
+		if (FractureDynamicsTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: extension-certification ===");
+		if (ExtensionCertificationTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: geometry-fuzz ===");
+		if (GeometryFuzzTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: snapshot-fuzz ===");
+		if (SnapshotFuzzTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: config-fingerprint ===");
+		if (ConfigFingerprintTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: checkpoint ===");
+		if (CheckpointTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: capabilities ===");
+		if (CapabilityTests.Run() != 0)
+			suiteFailures++;
+
 		Console.WriteLine("=== test-all: raycast ===");
 		if (RaycastTests.Run() != 0)
 			suiteFailures++;
@@ -675,6 +801,45 @@ class Program
 
 		Console.WriteLine("=== test-all: readme-snippets ===");
 		if (ReadmeSnippets.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: debug-replay ===");
+		if (DebugReplayTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: particle-storage ===");
+		if (ParticleStorageTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: soft-constraints ===");
+		if (SoftConstraintTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: soft-coupling ===");
+		if (SoftCouplingTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: soft-lifecycle ===");
+		if (SoftLifecycleTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: cloth ===");
+		if (ClothTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: fluid-neighbors ===");
+		if (FluidNeighborTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: fluid-solver ===");
+		if (FluidSolverTests.Run() != 0)
+			suiteFailures++;
+
+		Console.WriteLine("=== test-all: fluid-gate ===");
+		if (FluidGateTests.Run() != 0)
+			suiteFailures++;
+		Console.WriteLine("=== test-all: fluid-sample ===");
+		if (FluidSample.Run() != 0)
 			suiteFailures++;
 
 		Console.WriteLine(scope $"test-all: {suiteCount - suiteFailures}/{suiteCount} suites passed");

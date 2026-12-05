@@ -30,4 +30,22 @@ public static class TokenSource
 		uint32 token = (uint32)Interlocked.Increment(ref counter);
 		return token != 0 ? token : (uint32)Interlocked.Increment(ref counter);
 	}
+
+	// Reserve a whole topology edit without wrapping or consuming a partial range.
+	public static bool TryReserve(uint32 count, out uint32 previous)
+	{
+		previous = 0;
+		int32 current = Interlocked.Load(ref counter);
+		while (count <= uint32.MaxValue - (uint32)current)
+		{
+			int32 seen = Interlocked.CompareExchange(ref counter, current, (int32)((uint32)current + count));
+			if (seen == current)
+			{
+				previous = (uint32)current;
+				return true;
+			}
+			current = seen;
+		}
+		return false;
+	}
 }

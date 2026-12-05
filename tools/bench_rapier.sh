@@ -1,5 +1,5 @@
 #!/bin/sh
-# Writes build/bench_rapier.txt for `Example --bench`. Needs Tallow's prebuilt
+# Writes build/bench_rapier.txt; tools/bench.py runs it. Needs Tallow's prebuilt
 # Rapier2D archive (tools/build_rapier2d.py there). TALLOW overrides its path.
 set -e
 cd "$(dirname "$0")/.."

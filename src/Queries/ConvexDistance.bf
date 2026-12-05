@@ -66,19 +66,27 @@ static class ConvexDistance
 	}
 
 	// offsetA translates A (used to sweep it).
-	public static ProxyDistance Compute(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB)
+	// The GJK simplex supplies a distance upper bound even when the closest
+	// features have not converged. EPA's penetration estimate is for witnesses.
+	public static ProxyDistance Compute(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB,
+		float* upperSeparation = null)
 	{
 		ProxyDistance result = default;
 		Vector2D pointA, pointB;
-		if (!Gjk(proxyA, offsetA, proxyB, out pointA, out pointB))
+		bool validWitness = true;
+		if (!Gjk(proxyA, offsetA, proxyB, out pointA, out pointB, upperSeparation != null ? &validWitness : null))
 		{
 			Vector2D delta = pointA - pointB;
 			float length = delta.Length;
 			result.normal = delta / length;
 			result.distance = length;
+			if (upperSeparation != null)
+				*upperSeparation = length - (proxyA.radius + proxyB.radius);
 		}
 		else
 		{
+			if (upperSeparation != null)
+				*upperSeparation = validWitness ? (pointA - pointB).Length - (proxyA.radius + proxyB.radius) : float.MaxValue;
 			float depth;
 			Epa(proxyA, offsetA, proxyB, out result.normal, out depth, out pointA, out pointB);
 			result.distance = -depth;
@@ -107,7 +115,8 @@ static class ConvexDistance
 	}
 
 	// Returns true when the cores overlap or touch; otherwise the closest points.
-	private static bool Gjk(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB, out Vector2D pointA, out Vector2D pointB)
+	private static bool Gjk(ConvexProxy* proxyA, Vector2D offsetA, ConvexProxy* proxyB, out Vector2D pointA, out Vector2D pointB,
+		bool* validWitness)
 	{
 		Vertex[3] simplex = default;
 		simplex[0] = MakeVertex(proxyA, offsetA, 0, proxyB, 0);
@@ -155,7 +164,20 @@ static class ConvexDistance
 		if (count == 3)
 			SolveTriangle(ref simplex, ref count);
 		if (count == 3)
+		{
+			// Validate a zero upper bound without the float area products used
+			// by simplex reduction, which can underflow for thin triangles.
+			if (validWitness != null)
+			{
+				double ab = CrossDouble(simplex[0].w, simplex[1].w);
+				double bc = CrossDouble(simplex[1].w, simplex[2].w);
+				double ca = CrossDouble(simplex[2].w, simplex[0].w);
+				double area = ab + bc + ca;
+				*validWitness = (area > 0.0 && ab >= 0.0 && bc >= 0.0 && ca >= 0.0)
+					|| (area < 0.0 && ab <= 0.0 && bc <= 0.0 && ca <= 0.0);
+			}
 			return true;
+		}
 		if (count == 2)
 			SolveEdge(ref simplex, ref count);
 		else
@@ -167,6 +189,8 @@ static class ConvexDistance
 		}
 		return (pointA - pointB).LengthSquared <= CoreEpsilon * CoreEpsilon;
 	}
+
+	private static double CrossDouble(Vector2D a, Vector2D b) => (double)a.x * b.y - (double)a.y * b.x;
 
 	private static void SolveEdge(ref Vertex[3] simplex, ref int count)
 	{

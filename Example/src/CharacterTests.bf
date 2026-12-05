@@ -34,6 +34,19 @@ public static class CharacterTests
 		return failures == 0 ? 0 : 1;
 	}
 
+	public static int RunSolverFixtures(int subSteps)
+	{
+		checks = 0;
+		failures = 0;
+		Seams(subSteps);
+		Slopes(subSteps);
+		Corners(subSteps);
+		OneWay(subSteps);
+		Platforms(subSteps);
+		Console.WriteLine(scope $"{checks - failures}/{checks} gameplay checks passed ({failures} failures)");
+		return failures == 0 ? 0 : 1;
+	}
+
 	private static void Check(bool condition, StringView message)
 	{
 		checks++;
@@ -44,11 +57,17 @@ public static class CharacterTests
 		}
 	}
 
-	private static PhysicsWorld NewWorld(int32 workers = 0)
+	private static PhysicsWorld NewWorld(int32 workers = 0, int subSteps = 1)
 	{
 		PhysicsWorld world = new .(workers);
 		world.useWorldBounds = false;
 		world.gravity = .(0.0f, -9.81f);
+		if (subSteps != 1)
+		{
+			SolverSettings settings = .();
+			settings.subSteps = subSteps;
+			Check(world.SetSolverSettings(settings), "character fixture profile accepted");
+		}
 		return world;
 	}
 
@@ -144,10 +163,10 @@ public static class CharacterTests
 		Check(!bad.Move(world, .(float.NaN, 0), Dt) && !bad.Move(world, .Zero, 0) && bad.position == character.position, "flat: invalid input refused");
 	}
 
-	private static void Slopes()
+	private static void Slopes(int subSteps = 1)
 	{
 		{
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Block(world, -20, 20, -1, 0);
 			Ramp(world, 2, 30, 6);
@@ -160,6 +179,7 @@ public static class CharacterTests
 				Tick(world, ref character, ref fall, 3);
 				grounded &= character.grounded;
 			}
+			Console.WriteLine(scope $"  walkable slope ascent x={character.position.x:0.000000} m y={character.position.y:0.000000} m grounded={grounded}");
 			Check(grounded && character.position.y > Stand + 1.0f && Math.Abs(character.position.x - 5.0f) < 0.1f,
 				scope $"30 deg: climbs at full horizontal speed ({character.position.x}, {character.position.y})");
 			Check(Math.Abs(character.groundNormal.x + 0.5f) < 0.01f, "30 deg: ground normal");
@@ -175,7 +195,7 @@ public static class CharacterTests
 			Check(grounded && character.position.y < rest.y - 0.8f, "30 deg: snaps to the ground going down");
 		}
 		{
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Block(world, -20, 20, -1, 0);
 			Ramp(world, 2, 60, 4);
@@ -256,11 +276,11 @@ public static class CharacterTests
 		}
 	}
 
-	private static void Platforms()
+	private static void Platforms(int subSteps = 1)
 	{
 		for (Vector2D velocity in Vector2D[?](.(2, 0), .(0, 1.5f), .(0, -1.5f), .(1, 1)))
 		{
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Rigidbody platform = world.AddBody(.(0, -0.25f), 1.0f, true);
 			platform.AddBoxShape(3.0f, 0.5f);
@@ -281,13 +301,14 @@ public static class CharacterTests
 				riding &= character.grounded && character.groundBody == world.GetBodyToken(platform.id);
 				drift = Math.Max(drift, (character.position - at - .(0.5f, Stand + 0.25f)).Length);
 			}
+			Console.WriteLine(scope $"  moving platform velocity=({velocity.x}, {velocity.y}) m/s peak rider drift={drift:0.000000} m grounded={riding}");
 			Check(riding && drift < 0.01f, scope $"platform ({velocity.x}, {velocity.y}): carried (drift {drift})");
 		}
 	}
 
-	private static void OneWay()
+	private static void OneWay(int subSteps = 1)
 	{
-		PhysicsWorld world = NewWorld();
+		PhysicsWorld world = NewWorld(subSteps: subSteps);
 		defer delete world;
 		Block(world, -10, 10, -1, 0);
 		BodyId ledge = Block(world, -2, 2, 1.8f, 2.0f);
@@ -302,6 +323,7 @@ public static class CharacterTests
 			Tick(world, ref character, ref fall, 0);
 			blocked |= character.onCeiling;
 		}
+		Console.WriteLine(scope $"  one-way landing height={character.position.y:0.000000} m ceiling contact={blocked}");
 		Check(!blocked && character.grounded && character.groundBody == world.GetBodyToken(ledge) && Math.Abs(character.position.y - 2.0f - Stand) < 0.01f,
 			scope $"one-way: jumps up through and lands ({character.position.y})");
 		Check(Jitter(world, ref character, 0, 60) < 0.0001f, "one-way: still at rest");
@@ -337,11 +359,37 @@ public static class CharacterTests
 		Check(travel[0] > 2.0f && travel[1] > 0.1f && travel[1] < travel[0], scope $"crate: heavier moves less ({travel[0]}, {travel[1]})");
 	}
 
-	private static void Corners()
+	private static void Seams(int subSteps)
+	{
+		PhysicsWorld world = NewWorld(subSteps: subSteps);
+		defer delete world;
+		for (int i = -1; i < 9; i++)
+			Block(world, i, i + 1, -1, 0);
+		CharacterController2D character = At(0.5f, Stand);
+		float fall = 0;
+		float peakHeightError = 0;
+		float peakRunError = 0;
+		bool supported = true;
+		for (int tick = 0; tick < 150; tick++)
+		{
+			float before = character.position.x;
+			Tick(world, ref character, ref fall, 3);
+			float heightError = Math.Abs(character.position.y - Stand);
+			float runError = Math.Abs(character.position.x - before - 3 * Dt);
+			supported &= character.grounded && !character.onWall && heightError < 0.005f && runError < 0.001f;
+			peakHeightError = Math.Max(peakHeightError, heightError);
+			peakRunError = Math.Max(peakRunError, runError);
+		}
+		float travel = character.position.x - 0.5f;
+		Console.WriteLine(scope $"  tile seams travel={travel:0.000000} m peak height error={peakHeightError:0.000000} m peak tick travel error={peakRunError:0.000000} m");
+		Check(supported && Math.Abs(travel - 7.5f) < 0.01f, "character crosses seven floor seams at full speed with continuous support");
+	}
+
+	private static void Corners(int subSteps = 1)
 	{
 		{
 			// Floor meets wall under a low overhang.
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Block(world, -10, 10, -1, 0);
 			Block(world, 2, 3, 0, 4);
@@ -349,11 +397,13 @@ public static class CharacterTests
 			CharacterController2D character = At(0.5f, Stand);
 			Run(world, ref character, 3, 60);
 			Check(character.grounded && character.onWall && Math.Abs(character.position.x - 1.69f) < 0.005f, scope $"corner: against the wall ({character.position.x})");
-			Check(Jitter(world, ref character, 3, 120) < 0.0001f, "corner: no jitter pushing into it");
+			float jitter = Jitter(world, ref character, 3, 120);
+			Console.WriteLine(scope $"  corner x={character.position.x:0.000000} m peak jitter={jitter:0.000000} m");
+			Check(jitter < 0.0001f, "corner: no jitter pushing into it");
 		}
 		{
 			// A V of two steep faces.
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Rigidbody body = world.AddBody(.Zero, 1.0f, true);
 			body.AddSegmentShape(.(0, 0), .(2, 4));
@@ -367,7 +417,7 @@ public static class CharacterTests
 		}
 		{
 			// Chain terrain: the floor link must not hide the wall link of the same collider.
-			PhysicsWorld world = NewWorld();
+			PhysicsWorld world = NewWorld(subSteps: subSteps);
 			defer delete world;
 			Rigidbody body = world.AddBody(.Zero, 1.0f, true);
 			Vector2D[3] points = .(.(-5, 0), .(3, 0), .(3, 3));

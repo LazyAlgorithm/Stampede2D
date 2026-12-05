@@ -11,6 +11,7 @@ namespace Stampede2D;
 // velocity, including gravity and jumping (zero velocity.y while grounded or on
 // a ceiling hit). It is not a body; to let others see it, drive a kinematic one
 // to position and put its token in bodyToken so the queries skip it.
+[System.Reflect(.NonStaticFields)]
 public struct CharacterController2D
 {
 	private const int MaxSlides = 4;

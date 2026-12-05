@@ -79,7 +79,8 @@ public enum PhysicsCommandType : uint8
 	SetJointAnchors,
 	SetJointAxis,
 	SetJointFrames,
-	ApplyImpulseAtPoint
+	ApplyImpulseAtPoint,
+	Fracture
 }
 
 // One tagged external mutation. (targetTick, sequenceId) is the deterministic
@@ -87,6 +88,7 @@ public enum PhysicsCommandType : uint8
 // sequenceId is assigned by the sender in lockstep/rollback code (or by the
 // owning PhysicsWorld for local calls). Senders must keep the pair unique; that
 // is what makes shuffled network arrival orders produce the same state.
+[System.Reflect(.NonStaticFields)]
 public struct PhysicsCommand
 {
 	public PhysicsCommandType type;
@@ -121,6 +123,19 @@ public struct PhysicsCommand
 	public RatchetJointDef ratchetDef;
 	public GenericJointDef genericDef;
 	public JointControls jointControls;
+	public uint32 fractureBodySlots;
+	public uint32 fractureShapeSlots;
+
+	// Magnitude and threshold use the same host-selected units. The directed
+	// line is in the source body's frame.
+	public static PhysicsCommand Fracture(BodyId body, Vector2D start, Vector2D end, float magnitude,
+		float threshold, uint64 targetTick, uint32 sequenceId, uint32 bodySlots = uint32.MaxValue,
+		uint32 shapeSlots = uint32.MaxValue)
+	{
+		return .() { type = .Fracture, body = body, vector = start, point = end, scalar = magnitude,
+			scalar2 = threshold, targetTick = targetTick, sequenceId = sequenceId,
+			fractureBodySlots = bodySlots, fractureShapeSlots = shapeSlots };
+	}
 
 	public static int CompareOrder(PhysicsCommand lhs, PhysicsCommand rhs)
 	{
@@ -814,7 +829,7 @@ public class CommandQueue
 	// Removes every command whose targetTick has arrived and returns them sorted.
 	// The returned list is owned by the queue and stays valid only until the next
 	// ExtractDue call.
-	public List<PhysicsCommand> ExtractDue(uint64 tickCount)
+	public List<PhysicsCommand> ExtractDue(uint64 tickCount, bool includeFractures = true)
 	{
 		due.Clear();
 
@@ -824,7 +839,7 @@ public class CommandQueue
 		for (int readIndex = 0; readIndex < pending.Count; readIndex++)
 		{
 			PhysicsCommand command = pending[readIndex];
-			if (command.targetTick <= tickCount)
+			if (command.targetTick <= tickCount && (includeFractures || command.type != .Fracture))
 				due.Add(command);
 			else
 			{
@@ -897,6 +912,11 @@ public class CommandQueue
 			hash = PhysicsMath.Fnv1aHash(hash, command.scalar);
 			hash = PhysicsMath.Fnv1aHash(hash, command.scalar2);
 			hash = PhysicsMath.Fnv1aHash(hash, command.boolValue ? (uint8)1 : (uint8)0);
+			if (command.type == .Fracture)
+			{
+				hash = PhysicsMath.Fnv1aHash(hash, command.fractureBodySlots);
+				hash = PhysicsMath.Fnv1aHash(hash, command.fractureShapeSlots);
+			}
 			sum &+= hash;
 		}
 		return sum;

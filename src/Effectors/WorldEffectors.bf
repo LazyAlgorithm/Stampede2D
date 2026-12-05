@@ -32,23 +32,23 @@ extension PhysicsWorld
 		{
 			int metaIndex;
 			if (!shapes.TryGetMeta(shapeId, out metaIndex))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 			var meta = ref shapes.metas[metaIndex];
 			if (effector.type != .None)
 			{
 				if (meta.type != .Circle && meta.type != .Box && meta.type != .Capsule && meta.type != .Polygon)
-					return false;
+					return CheckShapeSetting(false, shapeId);
 				// Written so that NaN fails.
 				if (!(effector.vector.LengthSquared < float.MaxValue && Math.Abs(effector.strength) < float.MaxValue
 					&& effector.linearDrag >= 0.0f && effector.linearDrag < float.MaxValue
 					&& effector.angularDrag >= 0.0f && effector.angularDrag < float.MaxValue
 					&& effector.distance >= 0.0f && effector.distance < float.MaxValue
 					&& effector.surfaceLevel <= float.MaxValue && effector.surfaceLevel >= float.MinValue))
-					return false;
+					return CheckShapeSetting(false, shapeId);
 				if (effector.type == .Fluid && !(effector.strength >= 0.0f))
-					return false;
+					return CheckShapeSetting(false, shapeId);
 				if (effector.type == .Radial && effector.falloff != .Constant && !(effector.distance > 0.0f))
-					return false;
+					return CheckShapeSetting(false, shapeId);
 			}
 			meta.effector = effector;
 			WakeAround(meta.bodyIndex);
@@ -76,7 +76,7 @@ extension PhysicsWorld
 		{
 			int index;
 			if (!storage.TryGetIndex(id, out index))
-				return false;
+				return CheckBodySetting(false, id);
 			storage.extras[index].ignoredEffectors = ~mask;
 			storage.WakeBody(index);
 			return true;
@@ -157,6 +157,9 @@ extension PhysicsWorld
 				continue;
 
 			bool fluid = effector.type == .Fluid;
+			// Eligible particle-fluid boundaries receive their reaction from particles.
+			if (fluid && fluids != null && fluids.ReplacesBuoyancy(index))
+				continue;
 			bool touched = false;
 			for (int shapeIndex = shapes.GetFirstShapeIndex(index); shapeIndex >= 0; shapeIndex = shapes.GetNextShapeIndex(shapeIndex))
 			{

@@ -6,6 +6,7 @@ using Stampede2D.Globals;
 using Stampede2D.Bodies;
 using Stampede2D.Colliders;
 using Stampede2D.Collision;
+using Stampede2D.Deformables;
 using Stampede2D.Joints;
 using Stampede2D.Serialization;
 using Stampede2D.Threading;
@@ -382,7 +383,7 @@ public class PhysicsWorld
 	{
 		using (syncMonitor.Enter())
 		{
-			if (!CheckCollider(id, IsFinite(localAngle), centre, settings.density))
+			if (!CheckCollider(id, IsFinite(localAngle), centre, settings.density) || !CheckDesc(id, desc))
 				return .Invalid;
 			return CheckGeometry(storage.AddCollider(id, desc, centre, settings, localAngle), id);
 		}
@@ -1913,7 +1914,8 @@ public class PhysicsWorld
 			total += commands.GetBufferCapacity();
 			total += broadphase.GetBufferCapacity() + treeBroadphase.GetBufferCapacity();
 			total += stepManifolds.Capacity;
-			total += solver.GetBufferCapacity();
+			total += solver.GetBufferCapacity() + ccdSolver.GetBufferCapacity();
+			total += ccdBodies.Capacity + ccdCandidates.Capacity + ccdTileCandidates.Capacity + (ccdWitnesses?.Count ?? 0);
 			total += eventBuffer.GetBufferCapacity();
 			total += pairStates.Capacity + nextPairStates.Capacity + observedPairs.Capacity + sweptSensors.Capacity;
 			total += warmStartImpulses.Capacity;
@@ -2212,7 +2214,7 @@ public class PhysicsWorld
 	public AABB GetBodyAABBBySlot(int slot)
 	{
 		using (syncMonitor.Enter())
-			return storage.bodyAABBs[slot];
+			return (slot >= 0 && slot < storage.bodyAABBs.Count) ? storage.bodyAABBs[slot] : .(.Zero, .Zero);
 	}
 
 	public AABB GetBodyAABB(BodyId id)
@@ -2296,7 +2298,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsValid(id))
-				return false;
+				return CheckBodySetting(false, id);
 			QueueLocal(PhysicsCommand.WakeBody(id));
 			return true;
 		}
@@ -2403,7 +2405,10 @@ public class PhysicsWorld
 	public void QueueCommand(PhysicsCommand command)
 	{
 		using (syncMonitor.Enter())
-			commands.Enqueue(command);
+		{
+			if (command.type != .Fracture || HasFractureQueueSpace())
+				commands.Enqueue(command);
+		}
 	}
 
 	public int GetPendingCommandCount()
@@ -2439,7 +2444,7 @@ public class PhysicsWorld
 	public uint64 ComputeStateHash()
 	{
 		using (syncMonitor.Enter())
-			return StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses, pairStates);
+			return HashFluidState(HashSoftState(StateHasher.Compute(storage, shapes, joints, tickCount, warmStartImpulses, pairStates)));
 	}
 
 	public uint64 ComputeBodyStateHash()
@@ -2459,20 +2464,13 @@ public class PhysicsWorld
 	public void SaveSnapshot()
 	{
 		using (syncMonitor.Enter())
-			PhysicsSnapshot.Save(storage, shapes, joints, tickCount, warmStartImpulses, pairStates, snapshotBuffer);
+			BuildState(snapshotBuffer);
 	}
 
 	public bool RestoreSnapshot()
 	{
 		using (syncMonitor.Enter())
-		{
-			uint64 restoredTick;
-			if (!PhysicsSnapshot.Restore(storage, shapes, joints, out restoredTick, warmStartImpulses, pairStates, snapshotBuffer))
-				return false;
-
-			FinishRestore(restoredTick);
-			return true;
-		}
+			return RestoreBody(snapshotBuffer, restoreConfig: false);
 	}
 
 	// Everything derived from the restored arrays.
@@ -2483,6 +2481,7 @@ public class PhysicsWorld
 		storage.hasNewBodies = false;
 		eventBuffer.Clear();
 		jointEvents.Clear();
+		ClearFractureEvents();
 		RebuildManifoldCache();
 		RequeueJointBreaks();
 	}
@@ -2566,6 +2565,7 @@ public class PhysicsWorld
 		public float restitutionThreshold;
 		public float linearSleepThreshold;
 		public float angularSleepThreshold;
+		public List<int> movingSlots;
 	}
 
 	private struct NarrowphaseContext
@@ -2599,20 +2599,41 @@ public class PhysicsWorld
 
 	public void Step(float deltaTime)
 	{
+		StepInternal(deltaTime, null);
+	}
+
+	private ParticleResult StepInternal(float deltaTime, SoftRigidCoupling coupling)
+	{
 		using (syncMonitor.Enter())
 		{
 			if (!IsPositive(deltaTime))
 			{
 				Report(.InvalidTimeStep, "step skipped: deltaTime must be positive and finite");
-				return;
+				softBodies?.RejectStep();
+				fluids?.Reject();
+				return .InvalidInput;
+			}
+			if (coupling != null && softBodies != null)
+				return .InvalidInput;
+			if ((coupling != null || softBodies != null || fluids != null) && (deltaTime != fixedDeltaTime
+				|| !ParticleStorage.[Friend]ValidSubstep(deltaTime / solverTunables.subSteps, worldGravity)))
+			{
+				softBodies?.RejectStep();
+				fluids?.Reject();
+				return .InvalidInput;
 			}
 
+			if (ccdWitnesses != null)
+			{
+				ccdWitnessCount = 0;
+				stepDebugStats = .() { tick = tickCount + 1 };
+			}
 			BeginTimings();
-			ApplyPendingCommands(tickCount);
+			ClearFractureEvents();
+			ApplyPendingCommands(tickCount, coupling: coupling);
+			fluids?.CaptureStart();
 			storage.hasNewBodies = false;
 			queryTreeStale = true;
-
-			int count = storage.generations.Count;
 
 			StepContext context = .();
 			context.storage = storage;
@@ -2637,14 +2658,16 @@ public class PhysicsWorld
 			// 1. Velocity integration on 1:1 body slots. Positions move after the
 			// solver, so contacts are detected on start-of-tick transforms.
 			ApplyEffectors(h);
-			jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
-			ApplyPlatformSnap(count);
+			context.movingSlots = storage.MovingSlots;
+			int32 movingCount = (int32)context.movingSlots.Count;
+			jobs.DispatchRange(0, movingCount, => IntegrateVelocityMovingBody, &context);
+			ApplyPlatformSnap();
 
 			EndStage(.VelocityIntegration);
 
 			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
 			// Joints with collideConnected == false drop their pair here.
-			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
+			RefreshAABBs(&context);
 			UpdateBroadphase();
 
 			EndStage(.Broadphase);
@@ -2671,14 +2694,15 @@ public class PhysicsWorld
 			// by pair key, then all active joints by type/index) and run greedy
 			// coloring over both.
 			jointSolver.Assemble(storage, joints, h);
+			jointSolver.BuildWeldPairs();
 			BuildColoringItems();
 			constraintGraph.AssignColors(storage, coloringItems);
 
 			EndStage(.Coloring);
 
 			// 6. Build solver constraints color-major and record every color's block
-			// range. One block is one manifold or one joint, so its rows always run
-			// in the same worker callback.
+			// range. Each manifold, joint or anchored weld pair runs in one
+			// worker callback.
 			solver.Begin();
 			colorBlockStarts.Clear();
 			colorBlockStarts.Add(0);
@@ -2714,7 +2738,7 @@ public class PhysicsWorld
 					jointEvents.Clear();
 					jointSolver.Publish(storage, joints, h, jointEvents);
 					ApplyEffectors(h);
-					jobs.DispatchRange(0, (int32)count, => IntegrateVelocityBody, &context);
+					jobs.DispatchRange(0, movingCount, => IntegrateVelocityMovingBody, &context);
 					jointSolver.Assemble(storage, joints, h);
 					solver.PrepareSubstep(storage);
 				}
@@ -2726,8 +2750,8 @@ public class PhysicsWorld
 
 				// 8. Integrate positions (parallel), including world-bounds clamping.
 				if (subStep == 0)
-					CaptureContinuousStart(count);
-				jobs.DispatchRange(0, (int32)count, => IntegratePositionBody, &context);
+					CaptureContinuousStart();
+				jobs.DispatchRange(0, movingCount, => IntegratePositionMovingBody, &context);
 
 				EndStage(.PositionIntegration);
 
@@ -2744,15 +2768,37 @@ public class PhysicsWorld
 				EndStage(.PositionSolve);
 			}
 
-			// Cut fast motion at its first time of impact (serial, see SolveContinuous).
-			SolveContinuous();
+			if (ccdWitnesses != null)
+			{
+				stepDebugStats.contactPoints = solver.ConstraintCount;
+				stepDebugStats.jointRows = jointSolver.RowCount;
+				stepDebugStats.blocks = solver.BlockCount;
+				stepDebugStats.colors = colorCount;
+				solver.MeasureContactErrors(storage, out stepDebugStats.maxNormalVelocityError,
+					out stepDebugStats.maxPenetrationBeyondSlop);
+			}
+
+			// Process time-of-impact responses and reachable sensor paths in serial order.
+			SolveContinuous(deltaTime, settings);
+			if (ccdWitnesses != null)
+			{
+				stepDebugStats.impacts = ccdImpacts;
+				stepDebugStats.unresolved = ccdUnresolved;
+			}
 			EndStage(.Continuous);
+			ParticleResult couplingResult = .Success;
+			if (softBodies != null)
+				couplingResult = softBodies.Solve(this, h, subSteps, worldGravity);
+			else if (coupling != null)
+				couplingResult = coupling.[Friend]Solve(h, subSteps, worldGravity);
+
+			fluids?.Solve(h, subSteps, worldGravity, tickCount + 1);
 
 			// 10. Publish impulses and the warm-start cache, evaluate sleep in
 			// parallel, refresh AABBs and render buffers, advance the tick.
 			solver.PublishImpulses(stepManifolds);
 			PublishManifoldCache();
-			RecordPlatforms(count);
+			RecordPlatforms();
 			RecordSolidContacts(deltaTime);
 
 			// Joint impulses, reaction forces and break events (deterministically
@@ -2766,16 +2812,35 @@ public class PhysicsWorld
 			// The parallel pass only accumulates rest timers; the serial island
 			// pass is what actually sleeps a connected pile atomically.
 			context.deltaTime = deltaTime;
-			jobs.DispatchRange(0, (int32)count, => UpdateSleepBody, &context);
+			jobs.DispatchRange(0, movingCount, => UpdateSleepMovingBody, &context);
 			SleepIslands();
-			jobs.DispatchRange(0, (int32)count, => UpdateAABBBody, &context);
+			RefreshAABBs(&context);
 
 			storage.PublishRenderState();
 			lastStepTime = stopwatch.Elapsed.TotalSeconds;
 			tickCount++;
 			EndStage(.Finalize);
+			return couplingResult;
 		}
 	}
+
+	// Every active body after a static changed, otherwise only the non-static ones.
+	private void RefreshAABBs(StepContext* context)
+	{
+		if (storage.StaticAABBsStale)
+		{
+			jobs.DispatchRange(0, (int32)storage.generations.Count, => UpdateAABBBody, context);
+			storage.MarkAABBsCurrent();
+		}
+		else
+			jobs.DispatchRange(0, (int32)context.movingSlots.Count, => UpdateMovingAABBBody, context);
+	}
+
+	private static int32 MovingSlot(void* rawContext, int32 index) => (int32)((StepContext*)rawContext).movingSlots[index];
+	private static void IntegrateVelocityMovingBody(void* context, int32 index) => IntegrateVelocityBody(context, MovingSlot(context, index));
+	private static void IntegratePositionMovingBody(void* context, int32 index) => IntegratePositionBody(context, MovingSlot(context, index));
+	private static void UpdateMovingAABBBody(void* context, int32 index) => UpdateAABBBody(context, MovingSlot(context, index));
+	private static void UpdateSleepMovingBody(void* context, int32 index) => UpdateSleepBody(context, MovingSlot(context, index));
 
 	private void SolveColors(StepContext* context, int colorCount, int iterations, function void(void*, int32) body)
 	{
@@ -3065,16 +3130,8 @@ public class PhysicsWorld
 
 		storage.positions[index] += stepVelocity * context.deltaTime;
 
-		// Written as !(<=) so NaN also trips the flag.
-		Vector2D p = storage.positions[index];
-		if (!(Math.Abs(p.x) <= context.maxCoordinate && Math.Abs(p.y) <= context.maxCoordinate))
-		{
-			storage.flags[index] = storage.flags[index] | .OutOfWorld;
-			storage.positions[index] = .(Math.Clamp(p.x == p.x ? p.x : 0.0f, -context.maxCoordinate, context.maxCoordinate), Math.Clamp(p.y == p.y ? p.y : 0.0f, -context.maxCoordinate, context.maxCoordinate));
-			storage.velocities[index] = .Zero;
-			storage.angularVelocities[index] = 0.0f;
+		if (!CheckCoordinateLimit(storage, index, context.maxCoordinate))
 			return;
-		}
 
 		if (!flags.HasFlag(.FreezeRotation))
 			storage.RotateAboutCom(index, storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime);
@@ -3099,6 +3156,21 @@ public class PhysicsWorld
 		// own and stays deterministic per slot.
 		if (context.useWorldBounds)
 			ImpulseSolver.ResolveWorldBounds(storage, storage.GetId(index), context.worldBounds, context.velocityIterations, context.restitutionThreshold);
+	}
+
+	private static bool CheckCoordinateLimit(BodyStorage storage, int index, float limit)
+	{
+		// Written as !(<=) so NaN also trips the flag.
+		Vector2D p = storage.positions[index];
+		if (!(Math.Abs(p.x) <= limit && Math.Abs(p.y) <= limit))
+		{
+			storage.flags[index] = storage.flags[index] | .OutOfWorld;
+			storage.positions[index] = .(Math.Clamp(p.x == p.x ? p.x : 0.0f, -limit, limit), Math.Clamp(p.y == p.y ? p.y : 0.0f, -limit, limit));
+			storage.velocities[index] = .Zero;
+			storage.angularVelocities[index] = 0.0f;
+			return false;
+		}
+		return true;
 	}
 
 	private static void UpdateAABBBody(void* rawContext, int32 index)
@@ -3223,7 +3295,7 @@ public class PhysicsWorld
 		using (syncMonitor.Enter())
 		{
 			if (!storage.IsValid(id))
-				return false;
+				return CheckBodySetting(false, id);
 			QueueLocal(PhysicsCommand.Simple(.SleepBody, id, 0.0f));
 			return true;
 		}
@@ -3259,7 +3331,7 @@ public class PhysicsWorld
 
 		BuildSleepUnions(count);
 
-		for (int i = 0; i < count; i++)
+		for (int i in storage.MovingSlots)
 		{
 			if (!IsAwakeDynamic(i))
 				continue;
@@ -3289,7 +3361,7 @@ public class PhysicsWorld
 				sleepPinnedRoots[FindSleepRoot(index)] = true;
 		}
 
-		for (int i = 0; i < count; i++)
+		for (int i in storage.MovingSlots)
 		{
 			if (!CanAutoSleep(i))
 				continue;
@@ -3337,6 +3409,12 @@ public class PhysicsWorld
 			&& !storage.flags[index].HasFlag(.IsSleeping);
 	}
 
+	private bool CanWakeJointPartner(int index, JointType type)
+	{
+		return IsAwakeDynamic(index) || (type == .Weld && storage.motions[index] == .Kinematic
+			&& (storage.velocities[index].LengthSquared > 0.0f || storage.angularVelocities[index] != 0.0f));
+	}
+
 	// A jointed body wakes its sleeping partner, iterating to a fixed point so a
 	// whole chain wakes from one end. Bounded by the joint count.
 	private void WakeJointPartners()
@@ -3364,12 +3442,12 @@ public class PhysicsWorld
 				if (!storage.TryGetIndex(meta.bodyB, out indexB))
 					continue;
 
-				if (IsAwakeDynamic(indexA) && storage.IsSleeping(indexB))
+				if (storage.IsSleeping(indexB) && CanWakeJointPartner(indexA, meta.type))
 				{
 					storage.WakeBody(indexB);
 					changed = true;
 				}
-				else if (IsAwakeDynamic(indexB) && storage.IsSleeping(indexA))
+				else if (storage.IsSleeping(indexA) && CanWakeJointPartner(indexB, meta.type))
 				{
 					storage.WakeBody(indexA);
 					changed = true;
@@ -3410,9 +3488,8 @@ public class PhysicsWorld
 			if (jointSolver.GetRowCount(jointIndex) <= 0)
 				continue;
 
-			// The joint's first row carries every body the block can write. For a
-			// Gear joint that is up to four slots (its row couples two referenced
-			// joints), so the whole geared set is colored as one unit.
+			// Reserve every body the block can write, including the leaf of an
+			// anchored weld pair or the four slots of a coupled gear row.
 			int indexA;
 			int indexB;
 			int indexC;
@@ -3595,17 +3672,23 @@ public class PhysicsWorld
 		queued.targetTick = tickCount;
 		queued.sequenceId = commands.NextSequenceId();
 		commands.Enqueue(queued);
-		ApplyPendingCommands(tickCount);
+		ApplyPendingCommands(tickCount, includeFractures: false);
 	}
 
-	private void ApplyPendingCommands(uint64 tick)
+	private void ApplyPendingCommands(uint64 tick, bool includeFractures = true, SoftRigidCoupling coupling = null)
 	{
-		var due = commands.ExtractDue(tick);
+		var due = commands.ExtractDue(tick, includeFractures);
 		for (int i = 0; i < due.Count; i++)
-			ApplyCommand(due[i]);
+		{
+			let command = due[i];
+			if (command.type == .Fracture && (fractureEvents?.Count ?? 0) == MaxFracturesPerTick)
+				commands.Enqueue(command);
+			else
+				ApplyCommand(command, coupling);
+		}
 	}
 
-	private void ApplyCommand(PhysicsCommand command)
+	private void ApplyCommand(PhysicsCommand command, SoftRigidCoupling coupling)
 	{
 		if (!CheckCommand(command))
 			return;
@@ -3684,8 +3767,14 @@ public class PhysicsWorld
 		case .DestroyBody:
 			joints.DestroyJointsOfBody(command.body);
 			storage.Destroy(command.body);
+			softBodies?.PruneRigidReferences(this);
+			fluids?.Prune();
+		case .Fracture:
+			ApplyFracture(command, coupling ?? softBodies?.coupling);
 		case .RemoveShape:
 			storage.RemoveShape(command.shape);
+			softBodies?.PruneRigidReferences(this);
+			fluids?.Prune();
 		case .CreateJoint:
 			joints.ApplyCreateJoint(command.joint, command.jointDef);
 		case .CreateRevoluteJoint:

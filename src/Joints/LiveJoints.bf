@@ -123,7 +123,10 @@ extension PhysicsWorld
 	private void ApplyJointEdit(PhysicsCommand command)
 	{
 		if (ValidateJointEdit(command) != .None)
+		{
+			Report(.InvalidJointSettings, "command ignored: invalid joint edit");
 			return;
+		}
 
 		int index = (int)command.joint.index;
 		JointMeta meta = joints.metas[index];

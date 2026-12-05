@@ -33,11 +33,13 @@ public class BroadphaseTree
 	public AABBTree dynamicTree = new .() ~ delete _;
 
 	private BodyStorage queryStorage;
+	private int syncedRevision;
 	private List<int> proxies = new .() ~ delete _;
 	// 0 = not in a tree, 1 = static tree, 2 = dynamic tree.
 	private List<uint8> kinds = new .() ~ delete _;
 	private List<int> candidates = new .() ~ delete _;
 	private List<int> bulkLeaves = new .() ~ delete _;
+	private List<uint64> sortScratch = new .() ~ delete _;
 
 	public void Update(BodyStorage storage)
 	{
@@ -47,13 +49,12 @@ public class BroadphaseTree
 	public void Update(BodyStorage storage, JointStorage joints)
 	{
 		Sync(storage);
-		int slotCount = storage.generations.Count;
 		float margin = PhysicsSettings.BroadphaseMargin;
 
 		// 2. Every non-static body asks both trees; slot order x sorted output
 		// keeps the result independent of tree shape.
 		pairs.Clear();
-		for (int slot = 0; slot < slotCount; slot++)
+		for (int slot in storage.MovingSlots)
 		{
 			if (kinds[slot] != 2)
 				continue;
@@ -68,12 +69,9 @@ public class BroadphaseTree
 
 			for (int other in candidates)
 			{
-				if (other == slot || !exactA.Overlaps(Exact(storage, other, margin)))
-					continue;
-
 				bool otherStatic = kinds[other] == 1;
 				// Each dynamic pair is found from both sides; keep the lower slot.
-				if (!otherStatic && other < slot)
+				if (other == slot || (!otherStatic && other < slot) || !exactA.Overlaps(Exact(storage, other, margin)))
 					continue;
 
 				// Sleeping bodies only pair with an awake non-static partner.
@@ -90,14 +88,20 @@ public class BroadphaseTree
 			}
 		}
 
-		HeapSort<uint64>(pairs);
+		// Sized from the body count up front, so contacts building up don't grow it.
+		if (sortScratch.Capacity < storage.MovingSlots.Count * 8)
+			sortScratch.Reserve(storage.MovingSlots.Count * 8);
+		RadixSort(pairs, sortScratch);
 	}
 
 	// Brings every proxy in line with its body (storage.bodyAABBs must be current)
-	// without generating pairs; queries use this between steps.
+	// without generating pairs; queries use this between steps. Static proxies are
+	// only revisited after storage.staticRevision changed.
 	public void Sync(BodyStorage storage)
 	{
+		bool full = queryStorage != storage || syncedRevision != storage.staticRevision;
 		queryStorage = storage;
+		syncedRevision = storage.staticRevision;
 		int slotCount = storage.generations.Count;
 		while (proxies.Count < slotCount)
 		{
@@ -114,38 +118,49 @@ public class BroadphaseTree
 		// 1. Bring every proxy in line with its body: add, remove, switch tree,
 		// or reinsert when the exact interval escaped the fat bounds.
 		bulkLeaves.Clear();
-		for (int slot = 0; slot < slotCount; slot++)
+		if (full)
 		{
-			if (!IsEligible(storage, slot))
-			{
-				Remove(slot);
-				continue;
-			}
-
-			uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
-			AABB exact = Exact(storage, slot, margin);
-			AABBTree tree = want == 1 ? staticTree : dynamicTree;
-
-			if (kinds[slot] == want)
-			{
-				if (!tree.GetBounds(proxies[slot]).Contains(exact))
-					tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
-				continue;
-			}
-
-			Remove(slot);
-			kinds[slot] = want;
-			if (want == 1)
-			{
-				proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
-				bulkLeaves.Add(proxies[slot]);
-			}
-			else
-			{
-				proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
-			}
+			for (int slot = 0; slot < slotCount; slot++)
+				SyncSlot(storage, slot, margin);
+		}
+		else
+		{
+			for (int slot in storage.MovingSlots)
+				SyncSlot(storage, slot, margin);
 		}
 		staticTree.BulkInsert(bulkLeaves);
+	}
+
+	private void SyncSlot(BodyStorage storage, int slot, float margin)
+	{
+		if (!IsEligible(storage, slot))
+		{
+			Remove(slot);
+			return;
+		}
+
+		uint8 want = storage.flags[slot].HasFlag(.IsStatic) ? 1 : 2;
+		AABB exact = Exact(storage, slot, margin);
+		AABBTree tree = want == 1 ? staticTree : dynamicTree;
+
+		if (kinds[slot] == want)
+		{
+			if (!tree.GetBounds(proxies[slot]).Contains(exact))
+				tree.MoveProxy(proxies[slot], exact.Expanded(FatSlack));
+			return;
+		}
+
+		Remove(slot);
+		kinds[slot] = want;
+		if (want == 1)
+		{
+			proxies[slot] = tree.AllocateLeaf(exact.Expanded(FatSlack), slot);
+			bulkLeaves.Add(proxies[slot]);
+		}
+		else
+		{
+			proxies[slot] = tree.CreateProxy(exact.Expanded(FatSlack), slot);
+		}
 	}
 
 	// Slots whose tight body AABB overlaps region, ascending. Valid after Update().
@@ -177,9 +192,10 @@ public class BroadphaseTree
 	public int GetBufferCapacity()
 	{
 		return pairs.Capacity + proxies.Capacity + kinds.Capacity + candidates.Capacity
-			+ bulkLeaves.Capacity + staticTree.GetBufferCapacity() + dynamicTree.GetBufferCapacity();
+			+ bulkLeaves.Capacity + sortScratch.Capacity + staticTree.GetBufferCapacity() + dynamicTree.GetBufferCapacity();
 	}
 
+	[Inline]
 	private static AABB Exact(BodyStorage storage, int slot, float margin)
 	{
 		AABB aabb = storage.bodyAABBs[slot];
@@ -201,6 +217,53 @@ public class BroadphaseTree
 		return storage.active[index]
 			&& storage.colliderTypes[index] != .None
 			&& !storage.flags[index].HasFlag(.OutOfWorld);
+	}
+
+	// Ascending byte-wise radix sort, O(n); bytes equal in every key are skipped.
+	// scratch only grows, so a steady pair count allocates nothing.
+	private static void RadixSort(List<uint64> keys, List<uint64> scratch)
+	{
+		int count = keys.Count;
+		if (count < 2)
+			return;
+
+		uint64 any = 0;
+		uint64 all = uint64.MaxValue;
+		for (uint64 key in keys)
+		{
+			any |= key;
+			all &= key;
+		}
+
+		// Headroom, so a slowly growing pair count rarely reallocates.
+		if (scratch.Capacity < count)
+			scratch.Reserve(count * 2);
+		scratch.Resize(count);
+		uint64* source = keys.Ptr;
+		uint64* target = scratch.Ptr;
+		int[256] offsets = ?;
+		for (int shift = 0; shift < 64; shift += 8)
+		{
+			if ((((any ^ all) >> shift) & 0xFF) == 0)
+				continue;
+
+			offsets = default;
+			for (int i < count)
+				offsets[(int)((source[i] >> shift) & 0xFF)]++;
+			int total = 0;
+			for (int digit < 256)
+			{
+				int size = offsets[digit];
+				offsets[digit] = total;
+				total += size;
+			}
+			for (int i < count)
+				target[offsets[(int)((source[i] >> shift) & 0xFF)]++] = source[i];
+			Swap!(source, target);
+		}
+
+		if (source != keys.Ptr)
+			Internal.MemCpy(keys.Ptr, source, count * sizeof(uint64));
 	}
 
 	// In-place, allocation-free O(n log n) sort.

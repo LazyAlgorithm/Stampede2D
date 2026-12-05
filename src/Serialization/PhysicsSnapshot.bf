@@ -525,6 +525,9 @@ public static class PhysicsSnapshot
 			writer.WriteU32(token);
 	}
 
+	// Low level and not atomic: a false return leaves the storages half written,
+	// and indices are not cross-checked. Load external bytes with
+	// PhysicsWorld.RestoreState instead.
 	public static bool Restore(BodyStorage storage, ShapeStorage shapes, JointStorage joints, out uint64 tickCount, List<WarmStartImpulse> warmStart, List<PairState> pairs, Span<uint8> buffer)
 	{
 		tickCount = 0;
@@ -543,7 +546,7 @@ public static class PhysicsSnapshot
 			return false;
 
 		int slotCount;
-		if (!reader.ReadI32(out slotCount) || slotCount < 0)
+		if (!reader.ReadCount(out slotCount, 200))
 			return false;
 
 		storage.ResizeSlotCount(slotCount);
@@ -715,7 +718,7 @@ public static class PhysicsSnapshot
 			return false;
 
 		int circleCount;
-		if (!reader.ReadI32(out circleCount) || circleCount < 0)
+		if (!reader.ReadCount(out circleCount, 20))
 			return false;
 		shapes.circles.Resize(circleCount);
 		for (int i = 0; i < circleCount; i++)
@@ -742,7 +745,7 @@ public static class PhysicsSnapshot
 		}
 
 		int boxCount;
-		if (!reader.ReadI32(out boxCount) || boxCount < 0)
+		if (!reader.ReadCount(out boxCount, 24))
 			return false;
 		shapes.boxes.Resize(boxCount);
 		for (int i = 0; i < boxCount; i++)
@@ -769,7 +772,7 @@ public static class PhysicsSnapshot
 		}
 
 		int capsuleCount;
-		if (!reader.ReadI32(out capsuleCount) || capsuleCount < 0)
+		if (!reader.ReadCount(out capsuleCount, 28))
 			return false;
 		shapes.capsules.Resize(capsuleCount);
 		for (int i = 0; i < capsuleCount; i++)
@@ -795,13 +798,13 @@ public static class PhysicsSnapshot
 		}
 
 		int polygonShapeCount;
-		if (!reader.ReadI32(out polygonShapeCount) || polygonShapeCount < 0)
+		if (!reader.ReadCount(out polygonShapeCount, 64))
 			return false;
 		shapes.polygons.Resize(polygonShapeCount);
 		for (int i = 0; i < polygonShapeCount; i++)
 		{
 			int vertexCount;
-			if (!reader.ReadI32(out vertexCount) || vertexCount < 0 || vertexCount > PolygonShape.MaxVertices)
+			if (!reader.ReadI32(out vertexCount) || vertexCount < 3 || vertexCount > PolygonShape.MaxVertices)
 				return false;
 
 			PolygonShape polygon = default;
@@ -834,7 +837,7 @@ public static class PhysicsSnapshot
 		}
 
 		int segmentCount;
-		if (!reader.ReadI32(out segmentCount) || segmentCount < 0)
+		if (!reader.ReadCount(out segmentCount, 42))
 			return false;
 		shapes.segments.Resize(segmentCount);
 		for (int i = 0; i < segmentCount; i++)
@@ -869,7 +872,7 @@ public static class PhysicsSnapshot
 		}
 
 		int chainCount;
-		if (!reader.ReadI32(out chainCount) || chainCount < 0)
+		if (!reader.ReadCount(out chainCount, 18))
 			return false;
 		shapes.chains.Resize(chainCount);
 		for (int i = 0; i < chainCount; i++)
@@ -905,7 +908,7 @@ public static class PhysicsSnapshot
 		}
 
 		int metaCount;
-		if (!reader.ReadI32(out metaCount) || metaCount < 0)
+		if (!reader.ReadCount(out metaCount, 90))
 			return false;
 		shapes.metas.Resize(metaCount);
 		for (int i = 0; i < metaCount; i++)
@@ -1025,7 +1028,7 @@ public static class PhysicsSnapshot
 			return false;
 
 		int chainVertexCount;
-		if (!reader.ReadI32(out chainVertexCount) || chainVertexCount < 0)
+		if (!reader.ReadCount(out chainVertexCount, 8))
 			return false;
 		shapes.chainVertices.Resize(chainVertexCount);
 		for (int i = 0; i < chainVertexCount; i++)
@@ -1056,7 +1059,7 @@ public static class PhysicsSnapshot
 			return false;
 
 		int jointMetaCount;
-		if (!reader.ReadI32(out jointMetaCount) || jointMetaCount < 0)
+		if (!reader.ReadCount(out jointMetaCount, 54))
 			return false;
 		joints.metas.Resize(jointMetaCount);
 		for (int i = 0; i < jointMetaCount; i++)
@@ -1125,7 +1128,7 @@ public static class PhysicsSnapshot
 		}
 
 		int distanceCount;
-		if (!reader.ReadI32(out distanceCount) || distanceCount < 0)
+		if (!reader.ReadCount(out distanceCount, 24))
 			return false;
 		joints.distanceJoints.Resize(distanceCount);
 		for (int i = 0; i < distanceCount; i++)
@@ -1179,7 +1182,7 @@ public static class PhysicsSnapshot
 		}
 
 		int revoluteCount;
-		if (!reader.ReadI32(out revoluteCount) || revoluteCount < 0)
+		if (!reader.ReadCount(out revoluteCount, 24))
 			return false;
 		joints.revoluteJoints.Resize(revoluteCount);
 		for (int i = 0; i < revoluteCount; i++)
@@ -1257,7 +1260,7 @@ public static class PhysicsSnapshot
 		}
 
 		int prismaticCount;
-		if (!reader.ReadI32(out prismaticCount) || prismaticCount < 0)
+		if (!reader.ReadCount(out prismaticCount, 24))
 			return false;
 		joints.prismaticJoints.Resize(prismaticCount);
 		for (int i = 0; i < prismaticCount; i++)
@@ -1335,7 +1338,7 @@ public static class PhysicsSnapshot
 		}
 
 		int wheelCount;
-		if (!reader.ReadI32(out wheelCount) || wheelCount < 0)
+		if (!reader.ReadCount(out wheelCount, 24))
 			return false;
 		joints.wheelJoints.Resize(wheelCount);
 		for (int i = 0; i < wheelCount; i++)
@@ -1399,7 +1402,7 @@ public static class PhysicsSnapshot
 		}
 
 		int mouseCount;
-		if (!reader.ReadI32(out mouseCount) || mouseCount < 0)
+		if (!reader.ReadCount(out mouseCount, 24))
 			return false;
 		joints.mouseJoints.Resize(mouseCount);
 		for (int i = 0; i < mouseCount; i++)
@@ -1439,7 +1442,7 @@ public static class PhysicsSnapshot
 		}
 
 		int auxCount;
-		if (!reader.ReadI32(out auxCount) || auxCount < 0)
+		if (!reader.ReadCount(out auxCount, 24))
 			return false;
 		joints.auxJoints.Resize(auxCount);
 		for (int i = 0; i < auxCount; i++)
@@ -1503,7 +1506,7 @@ public static class PhysicsSnapshot
 		}
 
 		int weldCount;
-		if (!reader.ReadI32(out weldCount) || weldCount < 0)
+		if (!reader.ReadCount(out weldCount, 24))
 			return false;
 		joints.weldJoints.Resize(weldCount);
 		for (int i = 0; i < weldCount; i++)
@@ -1555,7 +1558,7 @@ public static class PhysicsSnapshot
 		}
 
 		int frictionCount;
-		if (!reader.ReadI32(out frictionCount) || frictionCount < 0)
+		if (!reader.ReadCount(out frictionCount, 24))
 			return false;
 		joints.frictionJoints.Resize(frictionCount);
 		for (int i = 0; i < frictionCount; i++)
@@ -1603,7 +1606,7 @@ public static class PhysicsSnapshot
 		}
 
 		int motorCount;
-		if (!reader.ReadI32(out motorCount) || motorCount < 0)
+		if (!reader.ReadCount(out motorCount, 24))
 			return false;
 		joints.motorJoints.Resize(motorCount);
 		for (int i = 0; i < motorCount; i++)
@@ -1651,7 +1654,7 @@ public static class PhysicsSnapshot
 		}
 
 		int pulleyCount;
-		if (!reader.ReadI32(out pulleyCount) || pulleyCount < 0)
+		if (!reader.ReadCount(out pulleyCount, 24))
 			return false;
 		joints.pulleyJoints.Resize(pulleyCount);
 		for (int i = 0; i < pulleyCount; i++)
@@ -1703,7 +1706,7 @@ public static class PhysicsSnapshot
 		}
 
 		int gearCount;
-		if (!reader.ReadI32(out gearCount) || gearCount < 0)
+		if (!reader.ReadCount(out gearCount, 24))
 			return false;
 		joints.gearJoints.Resize(gearCount);
 		for (int i = 0; i < gearCount; i++)
@@ -1745,7 +1748,7 @@ public static class PhysicsSnapshot
 		}
 
 		int grooveCount;
-		if (!reader.ReadI32(out grooveCount) || grooveCount < 0)
+		if (!reader.ReadCount(out grooveCount, 24))
 			return false;
 		joints.grooveJoints.Resize(grooveCount);
 		for (int i = 0; i < grooveCount; i++)
@@ -1785,7 +1788,7 @@ public static class PhysicsSnapshot
 		}
 
 		int ratchetCount;
-		if (!reader.ReadI32(out ratchetCount) || ratchetCount < 0)
+		if (!reader.ReadCount(out ratchetCount, 24))
 			return false;
 		joints.ratchetJoints.Resize(ratchetCount);
 		for (int i = 0; i < ratchetCount; i++)
@@ -1821,7 +1824,7 @@ public static class PhysicsSnapshot
 		}
 
 		int genericCount;
-		if (!reader.ReadI32(out genericCount) || genericCount < 0)
+		if (!reader.ReadCount(out genericCount, 24))
 			return false;
 		joints.genericJoints.Resize(genericCount);
 		for (int i = 0; i < genericCount; i++)
@@ -1908,7 +1911,7 @@ public static class PhysicsSnapshot
 			return false;
 
 		int warmStartCount;
-		if (!reader.ReadI32(out warmStartCount) || warmStartCount < 0)
+		if (!reader.ReadCount(out warmStartCount, 36))
 			return false;
 		warmStart.Resize(warmStartCount);
 		for (int i = 0; i < warmStartCount; i++)
@@ -1935,7 +1938,7 @@ public static class PhysicsSnapshot
 		}
 
 		int pairCount;
-		if (!reader.ReadI32(out pairCount) || pairCount < 0)
+		if (!reader.ReadCount(out pairCount, 33))
 			return false;
 		pairs.Clear();
 		for (int i = 0; i < pairCount; i++)
@@ -2027,7 +2030,7 @@ public static class PhysicsSnapshot
 	private static bool ReadI32List(ref Reader reader, List<int> values)
 	{
 		int count;
-		if (!reader.ReadI32(out count) || count < 0)
+		if (!reader.ReadCount(out count, 4))
 			return false;
 
 		values.Resize(count);
@@ -2181,6 +2184,17 @@ public static class PhysicsSnapshot
 			// would turn serialized -1 sentinels into 4294967295.
 			value = (int)(int32)raw;
 			return true;
+		}
+
+		// An element count that the remaining bytes can actually hold, so a bad
+		// count cannot size an allocation. minElementBytes is a wire-size floor.
+		public bool ReadCount(out int count, int minElementBytes) mut
+		{
+			if (ReadI32(out count) && count >= 0 && count <= (buffer.Length - position) / minElementBytes)
+				return true;
+			failed = true;
+			count = 0;
+			return false;
 		}
 
 		public bool ReadU64(out uint64 value) mut

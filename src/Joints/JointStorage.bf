@@ -167,6 +167,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -265,6 +270,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -368,6 +378,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -472,6 +487,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -555,6 +575,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.body, out bodyIndexA))
@@ -618,6 +643,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		if (def.type != .DampedRotarySpring && def.type != .RotaryLimit && def.type != .SimpleMotor)
 		{
@@ -727,6 +757,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -816,6 +851,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -890,6 +930,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -963,6 +1008,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -1050,6 +1100,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		if (def.jointA == def.jointB)
 		{
@@ -1152,6 +1207,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -1232,6 +1292,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))
@@ -1329,6 +1394,11 @@ public class JointStorage
 			return;
 		if (metas[index].active || metas[index].type != .None)
 			return;
+		if (!HasValidNumbers(def))
+		{
+			freeMetas.Add(index);
+			return;
+		}
 
 		int bodyIndexA;
 		if (!bodies.TryGetIndex(def.bodyA, out bodyIndexA))

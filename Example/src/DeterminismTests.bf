@@ -395,7 +395,13 @@ public static class DeterminismTests
 	// single-thread and 4-worker runs against the stored file.
 	public static int GoldenHash(bool check, StringView path)
 	{
-		String single = scope .();
+		String extensions = scope .();
+		if (!ExtensionCertificationTests.Record(0, extensions))
+		{
+			Console.WriteLine("golden: extension scene failed");
+			return 1;
+		}
+		String single = scope .(extensions);
 		RecordGolden(0, single);
 		if (!check)
 		{
@@ -403,7 +409,7 @@ public static class DeterminismTests
 			return 0;
 		}
 
-		String parallel = scope .();
+		String parallel = scope .(extensions);
 		RecordGolden(4, parallel);
 		String stored = scope .();
 		if (File.ReadAllText(path, stored) case .Err)
@@ -412,9 +418,9 @@ public static class DeterminismTests
 			return 1;
 		}
 		stored.Replace("\r\n", "\n");
-		String tree = scope .();
+		String tree = scope .(extensions);
 		RecordGolden(0, tree, .Tree);
-		String treeParallel = scope .();
+		String treeParallel = scope .(extensions);
 		RecordGolden(4, treeParallel, .Tree);
 		bool treeMatches = (tree == stored) && (treeParallel == stored);
 		Console.WriteLine(scope $"golden: broadphase tree ST+MT {treeMatches ? "match" : "MISMATCH"}");

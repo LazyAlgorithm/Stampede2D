@@ -207,7 +207,83 @@ public static class ShowcaseTests
 				scene.Press(key);
 			Run(scene, Ticks - 20);
 		}
+		else if (let softBody = scene as SoftBodyScene)
+		{
+			bool contacted = false;
+			bool solved = true;
+			for (int i < 180)
+			{
+				scene.Tick();
+				solved &= scene.world.TryGetSoftBodyStatus(let status) && status.lastResult == .Success;
+				contacted |= status.contactCount > 0;
+			}
+			Check(solved && contacted && scene.LineCount(.SoftBodies) > 0,
+				"soft body: triangle falls onto a registered boundary");
+			float landed = softBody.Vertex(0).y;
+			scene.Press(' ');
+			Check(softBody.Vertex(0).y > landed + 2, "soft body: Space drops the triangle again");
+			Run(scene, Ticks - 180);
+		}
+		else if (let cloth = scene as ClothScene)
+		{
+			Run(scene, 120);
+			Check(cloth.Tears == 0 && cloth.SeamOpening < 0.03f, "cloth: seam holds at rest");
+			scene.Press(' ');
+			Run(scene, 120);
+			Check(cloth.Tears == 1 && cloth.SeamOpening > 0.5f,
+				scope $"cloth: pulling opens one seam ({cloth.Tears} tears, {cloth.SeamOpening} m)");
+			Run(scene, Ticks - 240);
+			Check(scene.world.TryGetSoftBodyStatus(let status) && status.lastResult == .Success
+				&& status.particles.count == 8 && status.anchorCount == 2 && cloth.Tears == 1,
+				"cloth: torn panels retain their vertices and pins");
+		}
+		else if (scene is ParticleFluidScene)
+		{
+			Run(scene, 60);
+			Check(scene.world.TryGetFluidStatus(let before) && before.result == .Success && before.boundaryCount == 4
+				&& FluidParticlesPastGate(scene) == 0, "particle fluid: gate retains the water");
+			scene.Press(' ');
+			bool solved = true;
+			bool contacted = false;
+			for (int i < Ticks - 60)
+			{
+				scene.Tick();
+				solved &= scene.world.TryGetFluidStatus(let status) && status.result == .Success
+					&& status.particles.count == ParticleFluidScene.ParticleCount && status.boundaryCount == 3;
+				contacted |= status.contactCount > 0;
+			}
+			int released = FluidParticlesPastGate(scene);
+			Check(solved && contacted && released > 0 && scene.LineCount(.Fluids) > 0,
+				scope $"particle fluid: water spreads through the open gate ({released} particles past it)");
+		}
+		else if (let fracture = scene as FractureScene)
+		{
+			Run(scene, 60);
+			scene.mouse = .(16, 9);
+			scene.Press(' ');
+			scene.Tick();
+			let cut = fracture.Cut;
+			Check(fracture.CutCommitted && !scene.world.IsBodyValid(fracture.panel)
+				&& scene.world.GetFractureJointBreaks(default) == 1
+				&& cut.localStart.x > 0.9f && cut.localStart.x < 1.1f
+				&& cut.positive.mass > cut.negative.mass
+				&& Math.Abs(cut.source.mass - cut.positive.mass - cut.negative.mass) < 0.001f,
+				"fracture: off-center cut replaces the panel, breaks its joint and conserves mass");
+			Run(scene, Ticks - 61);
+			Check(scene.world.IsBodyValid(cut.negative.body) && scene.world.IsBodyValid(cut.positive.body)
+				&& scene.PositionOf(cut.negative.body).x > scene.PositionOf(cut.positive.body).x + 2,
+				"fracture: both fragments separate");
+		}
 		else
 			Run(scene, Ticks);
 	}
+	private static int FluidParticlesPastGate(ShowcaseScene scene)
+	{
+		int count = 0;
+		for (int i < ParticleFluidScene.ParticleCount)
+			if (scene.world.TryGetFluidParticleAt(i, ?, let particle) && particle.definition.position.x > ParticleFluidScene.GateX)
+				count++;
+		return count;
+	}
+
 }

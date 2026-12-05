@@ -124,6 +124,7 @@ public class ShapeStorage
 		return true;
 	}
 
+	[Inline]
 	public int GetFirstShapeIndex(int bodyIndex)
 	{
 		if (bodyIndex < 0 || bodyIndex >= firstShapeIndices.Count)
@@ -210,8 +211,11 @@ public class ShapeStorage
 	// The caller is expected to pass a shape produced by PolygonShape.TryCreate;
 	// the pool never validates or rewinds vertices itself.
 	public ShapeId AddPolygon(int bodyIndex, PolygonShape shape, CollisionFilter filter, float density = 1.0f)
+		=> AddPolygonWithToken(bodyIndex, shape, filter, density, 0);
+
+	private ShapeId AddPolygonWithToken(int bodyIndex, PolygonShape shape, CollisionFilter filter, float density, uint32 reservedToken)
 	{
-		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction, density);
+		int metaIndex = AllocateMeta(.Polygon, bodyIndex, filter, shape.restitution, shape.friction, density, reservedToken);
 
 		int poolIndex;
 		if (freePolygons.Count > 0)
@@ -746,7 +750,7 @@ public class ShapeStorage
 		return chainVertices[index];
 	}
 
-	private int AllocateMeta(ColliderType type, int bodyIndex, CollisionFilter filter, float restitution, float friction, float density)
+	private int AllocateMeta(ColliderType type, int bodyIndex, CollisionFilter filter, float restitution, float friction, float density, uint32 reservedToken = 0)
 	{
 		int metaIndex;
 		if (freeMetas.Count > 0)
@@ -758,7 +762,7 @@ public class ShapeStorage
 			metas.Add(ShapeMeta());
 		while (tokens.Count < metas.Count)
 			tokens.Add(0);
-		tokens[metaIndex] = TokenSource.Next();
+		tokens[metaIndex] = reservedToken != 0 ? reservedToken : TokenSource.Next();
 
 		geometryChanged = true;
 

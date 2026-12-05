@@ -7,18 +7,20 @@ using Stampede2D.Joints;
 
 namespace Example;
 
-// Headless runner for tools/golden_matrix.sh (no raylib, so it builds on every
+// Headless runner for tools/platform_evidence.py (no raylib, so it builds on every
 // target). A path argument checks the golden file. No argument prints the golden
-// hashes, then a jointed scene and an FNV of its SaveState bytes.
+// hashes, a jointed scene, an FNV of its SaveState bytes and each behaviour
+// suite's "suite <name> exit <code>" line (Beef's wasm main
+// forwards no arguments, so one plain run has to cover everything).
 class Program
 {
 	public static int Main(String[] args)
 	{
-		if (args.Count > 0 && args[0] == "--test-hosting")
-			return HostingTests.Run();
 		if (args.Count > 0)
-			return PortabilityTests.Run() | DeterminismTests.GoldenHash(true, args[0]);
-		DeterminismTests.GoldenHash(false, default);
+			return DeterminismTests.GoldenHash(true, args[0]) | PortabilityTests.Run();
+		int goldenResult = DeterminismTests.GoldenHash(false, default);
+		int replayResult = CheckpointTests.Run();
+		Console.WriteLine(scope $"suite checkpoint exit {replayResult}");
 
 		PhysicsWorld world = scope .(0);
 		List<Rigidbody> bodies = scope .();
@@ -38,7 +40,24 @@ class Program
 		for (let value in state)
 			hash = PhysicsMath.Fnv1aHash(hash, value);
 		Console.WriteLine(scope $"state bytes {state.Count} 0x{hash:X16}");
-		return 0;
+		return goldenResult | replayResult | RunSuites();
+	}
+
+	private static int RunSuites()
+	{
+		int failed = 0;
+		mixin Suite(StringView name, int code)
+		{
+			Console.WriteLine(scope $"suite {name} exit {code}");
+			if (code != 0)
+				failed = 1;
+		}
+		Suite!("portability", PortabilityTests.Run());
+		Suite!("hosting", HostingTests.Run());
+		Suite!("mt-parity", MTParityTests.Run());
+		Suite!("ccd", ContinuousTests.Run());
+		Suite!("solver-fixtures", SolverFixtureTests.Run());
+		return failed;
 	}
 
 	// Every joint type once per block of bodies, four blocks.

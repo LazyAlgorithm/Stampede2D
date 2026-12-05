@@ -13,17 +13,22 @@ public static class ConvexDecomposition
 {
 	private const float Eps = 0.000001f;
 
-	// Appends the convex pieces to `pieces`. Returns false for fewer than 3
-	// usable points or an outline that cannot be triangulated (self-intersecting).
+	// Appends the convex pieces to `pieces`. Returns false, leaving `pieces`
+	// unchanged, for fewer than 3 usable points, non-finite input, an outline
+	// whose edges cross or touch, or a piece PolygonShape rejects.
 	public static bool Decompose(Span<Vector2D> points, List<PolygonShape> pieces, float restitution = 0.5f, float friction = 0.4f)
 	{
 		List<Vector2D> pts = scope .(points.Length);
 		for (let point in points)
+		{
+			if (!(Math.Abs(point.x) <= float.MaxValue && Math.Abs(point.y) <= float.MaxValue))
+				return false;
 			pts.Add(point);
+		}
 
 		float doubleArea = 0.0f;
 		for (int i = 0; i < pts.Count; i++)
-			doubleArea += Vector2D.Cross(pts[i], pts[(i + 1) % pts.Count]);
+			doubleArea += Vector2D.Cross(pts[i] - pts[0], pts[(i + 1) % pts.Count] - pts[0]);
 		if (doubleArea < 0.0f)
 		{
 			for (int i = 0; i < pts.Count / 2; i++)
@@ -51,7 +56,7 @@ public static class ConvexDecomposition
 				}
 			}
 		}
-		if (pts.Count < 3)
+		if (pts.Count < 3 || !IsSimple(pts))
 			return false;
 
 		List<List<int>> polys = scope .();
@@ -117,6 +122,7 @@ public static class ConvexDecomposition
 			}
 		}
 
+		int firstPiece = pieces.Count;
 		for (let poly in polys)
 		{
 			Vector2D[PolygonShape.MaxVertices] corners = default;
@@ -124,8 +130,42 @@ public static class ConvexDecomposition
 				corners[i] = pts[poly[i]];
 			PolygonShape shape;
 			if (!PolygonShape.TryCreate(Span<Vector2D>(&corners[0], poly.Count), out shape, restitution, friction))
+			{
+				pieces.RemoveRange(firstPiece, pieces.Count - firstPiece);
 				return false;
+			}
 			pieces.Add(shape);
+		}
+		return true;
+	}
+
+	// No two non-adjacent edges cross or touch. O(n^2), setup time only.
+	private static bool IsSimple(List<Vector2D> pts)
+	{
+		int n = pts.Count;
+		for (int i = 0; i < n; i++)
+		{
+			Vector2D a = pts[i];
+			Vector2D b = pts[(i + 1) % n];
+			for (int j = i + 2; j < n; j++)
+			{
+				if (i == 0 && j == n - 1)
+					continue;
+				Vector2D c = pts[j];
+				Vector2D e = pts[(j + 1) % n];
+				float sideA = Vector2D.Cross(e - c, a - c);
+				float sideB = Vector2D.Cross(e - c, b - c);
+				float sideC = Vector2D.Cross(b - a, c - a);
+				float sideE = Vector2D.Cross(b - a, e - a);
+				if ((sideA > 0.0f && sideB > 0.0f) || (sideA < 0.0f && sideB < 0.0f)
+					|| (sideC > 0.0f && sideE > 0.0f) || (sideC < 0.0f && sideE < 0.0f))
+					continue;
+				// Collinear edges still need overlapping bounds to touch.
+				if (Math.Max(a.x, b.x) < Math.Min(c.x, e.x) || Math.Max(c.x, e.x) < Math.Min(a.x, b.x)
+					|| Math.Max(a.y, b.y) < Math.Min(c.y, e.y) || Math.Max(c.y, e.y) < Math.Min(a.y, b.y))
+					continue;
+				return false;
+			}
 		}
 		return true;
 	}

@@ -12,8 +12,8 @@ using Stampede2D.Ropes;
 
 namespace Example;
 
-// Every ```beef block of README.md, verbatim, plus the setup each one assumes. The build
-// compiles them; --test-readme-snippets runs them and checks the README still matches.
+// Every ```beef block of README.md and docs/api-stability.md, verbatim, plus the setup each one assumes. The build
+// compiles them; --test-readme-snippets runs them and checks both documents still match.
 public static class ReadmeSnippets
 {
 	class Program
@@ -355,11 +355,24 @@ public static class ReadmeSnippets
 	static void Snippet19()
 	{
 		PhysicsWorld world = scope .();
-		SolverSettings s = world.solverSettings;
-		s.subSteps = 4;              // soft-step sub-stepping: stiffer joints and stacks
-		s.internalEdgeRemoval = true; // no catching on seams between static box / polygon tiles
+		SolverSettings s = SolverSettings.HighQuality;
+		s.internalEdgeRemoval = true; // Optional for adjacent static box or polygon tiles.
 		s.speculativeDistance = 0.02f;
-		world.SetSolverSettings(s);  // false (and no change) when a value is out of range
+		world.SetSolverSettings(s);
+	}
+
+	static void FractureSnippet()
+	{
+		PhysicsWorld world = scope .(workerCount: 0);
+		Rigidbody panel = world.AddBody(.(2, 3), mass: 8.0f);
+		Vector2D[4] corners = .(.(-2, -1), .(2, -1), .(2, 1), .(-2, 1));
+		panel.AddPolygonShape(corners);
+		if (world.TryQueueFracture(panel, .(0.5f, -2), .(0.5f, 2), 5.0f, 3.0f))
+		{
+			world.Step(1.0f / 60.0f);
+			FractureEvent[4] cuts = default;
+			int committed = world.GetFractureEvents(cuts);
+		}
 	}
 
 	static void Snippet20()
@@ -438,6 +451,32 @@ public static class ReadmeSnippets
 			targetTick: world.TickCount + 1, sequenceId: 42));
 	}
 
+	static void Snippet60()
+	{
+		PhysicsWorld world = scope .();
+		CharacterController2D character = .();
+		uint64 inputSequence = 1;
+		CharacterCheckpoint hero = scope .(1, &character); // or any ICheckpointPayload
+		ICheckpointPayload[1] hooks = .(hero);
+		List<uint8> checkpoint = scope .();
+		world.SaveCheckpoint(checkpoint, inputSequence, hooks); // between steps
+		CheckpointResult result = world.RestoreCheckpoint(checkpoint, hooks);
+	}
+
+	static void Snippet61()
+	{
+		CapabilityReport report = .Current;
+		bool chains = report.Supports(ColliderType.Chain);        // true
+		bool chainCasts = report.CanCast(ColliderType.Chain);     // false
+		bool fluids = report.extensions.HasFlag(.Fluids);         // world-owned CPU particle fluids
+		bool certified = !report.limits.HasFlag(.PlatformCertificationPending);
+	}
+
+	// docs/api-stability.md: how a deprecated member is declared.
+	[Obsolete("Use NewName; removed no earlier than the next minor release", false)]
+	public static int OldName() => NewName();
+	public static int NewName() => 1;
+
 	static void HandleOverlap(BodyId sensorBody, BodyId otherBody) {}
 	static void HandleContact(ContactEvent contact) {}
 	static void DrawLine(Vector2D a, Vector2D b) {}
@@ -447,6 +486,8 @@ public static class ReadmeSnippets
 	{
 		Program.Main(null);
 		Snippet3();
+		Snippet60();
+		Snippet61();
 		Snippet4();
 		Snippet5();
 		Snippet6();
@@ -463,6 +504,7 @@ public static class ReadmeSnippets
 		Snippet17();
 		Snippet18();
 		Snippet19();
+		FractureSnippet();
 		Snippet20();
 		Snippet21();
 		Snippet22();
@@ -488,10 +530,8 @@ public static class ReadmeSnippets
 	public static int Run()
 	{
 		String root = File.Exists("README.md") ? "" : "../";
-		String readme = scope .();
 		String source = scope .();
-		if (File.ReadAllText(scope $"{root}README.md", readme) case .Err ||
-			File.ReadAllText(scope $"{root}Example/src/ReadmeSnippets.bf", source) case .Err)
+		if (File.ReadAllText(scope $"{root}Example/src/ReadmeSnippets.bf", source) case .Err)
 		{
 			Console.WriteLine("FAIL: run from the repository root or Example/");
 			return 1;
@@ -500,10 +540,30 @@ public static class ReadmeSnippets
 		String compiled = scope .();
 		Normalize(source, compiled);
 
-		int blocks = 0, failures = 0, lineNumber = 0, blockStart = 0;
+		int blocks = 0, failures = 0;
+		for (StringView name in StringView[?]("README.md", "docs/api-stability.md"))
+			CheckDocument(scope $"{root}{name}", compiled, ref blocks, ref failures);
+
+		RunSnippets();
+		Console.WriteLine(scope $"{blocks} documentation blocks checked ({failures} failures)");
+		return failures == 0 ? 0 : 1;
+	}
+
+	// A missing document or one without a block counts as a failure.
+	private static void CheckDocument(StringView path, String compiled, ref int blocks, ref int failures)
+	{
+		String text = scope .();
+		if (File.ReadAllText(path, text) case .Err)
+		{
+			failures++;
+			Console.WriteLine(scope $"FAIL: cannot read {path}");
+			return;
+		}
+
+		int found = 0, lineNumber = 0, blockStart = 0;
 		bool inBlock = false;
 		String block = scope .();
-		for (var line in readme.Split('\n'))
+		for (var line in text.Split('\n'))
 		{
 			lineNumber++;
 			if (!inBlock && line.StartsWith("```beef"))
@@ -515,13 +575,13 @@ public static class ReadmeSnippets
 			else if (inBlock && line.StartsWith("```"))
 			{
 				inBlock = false;
-				blocks++;
+				found++;
 				String wanted = scope .();
 				Normalize(block, wanted);
 				if (!compiled.Contains(wanted))
 				{
 					failures++;
-					Console.WriteLine(scope $"FAIL: README.md block at line {blockStart} differs from ReadmeSnippets.bf");
+					Console.WriteLine(scope $"FAIL: {path} block at line {blockStart} differs from ReadmeSnippets.bf");
 				}
 			}
 			else if (inBlock)
@@ -531,10 +591,8 @@ public static class ReadmeSnippets
 			}
 		}
 
-		RunSnippets();
-		if (blocks == 0 || inBlock)
+		blocks += found;
+		if (found == 0 || inBlock)
 			failures++;
-		Console.WriteLine(scope $"{blocks} README blocks checked ({failures} failures)");
-		return failures == 0 ? 0 : 1;
 	}
 }

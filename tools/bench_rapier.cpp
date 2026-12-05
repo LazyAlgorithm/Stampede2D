@@ -2,25 +2,78 @@
 // Example/src/Benchmarks.bf; change both together. Run tools/bench_rapier.sh.
 #include "rapier.h"
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
-constexpr int Warmup = 60, Frames = 240, Characters = 100, Rays = 1000, Casts = 200;
-static const char* Names[] = {"pyramid-1000", "circles-5000", "ragdolls-128", "tiles-100k", "queries", "characters-100", "rollback"};
+constexpr int Warmup = 60, Frames = 240, Samples = 5, Rays = 1000, Casts = 200, Shots = 4;
+constexpr float Dt = 1.0f / 60.0f;
+static const char* Names[] = {"pyramid-1000", "circles-5000", "ragdolls-128", "tiles-100k", "queries", "ccd-wall"};
+
+static void require(bool condition, const char* what) {
+	if (!condition) {
+		std::fprintf(stderr, "rapier: %s failed (status %d)\n", what, (int)r2LastStatus());
+		std::exit(1);
+	}
+}
 
 static void ok(const char* what) {
-	if (r2LastStatus() != R2_OK) { std::fprintf(stderr, "rapier: %s failed (%d)\n", what, (int)r2LastStatus()); std::exit(1); }
+	require(r2LastStatus() == R2_OK, what);
 }
+
+static std::atomic<bool> counting;
+static std::atomic<int> calls;
+extern "C" void* __libc_malloc(size_t);
+extern "C" void* __libc_calloc(size_t, size_t);
+extern "C" void* __libc_realloc(void*, size_t);
+
+static void count() {
+	if (counting.load(std::memory_order_relaxed))
+		calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+extern "C" void* malloc(size_t size) {
+	count();
+	return __libc_malloc(size);
+}
+
+extern "C" void* calloc(size_t items, size_t size) {
+	count();
+	return __libc_calloc(items, size);
+}
+
+extern "C" void* realloc(void* memory, size_t size) {
+	count();
+	return __libc_realloc(memory, size);
+}
+
+static void startAudit() {
+	calls = 0;
+	counting = true;
+}
+
+static int stopAudit() {
+	counting = false;
+	return calls;
+}
+
+struct Hinge {
+	R2RigidBodyHandle a, b;
+	R2Vector localA, localB;
+};
 
 struct Scene {
 	R2World* world;
 	std::vector<R2RigidBodyHandle> dynamics;
+	std::vector<Hinge> hinges;
 
-	R2RigidBodyHandle add(float x, float y, R2ColliderDesc collider, bool isStatic) {
-		collider.friction = 0.4f;
+	R2RigidBodyHandle add(float x, float y, R2ColliderDesc collider, bool isStatic, float friction = 0.4f) {
+		collider.friction = friction;
+		collider.density = 1.0f;
 		collider.restitution = 0.0f;
 		if (isStatic) {
 			collider.position.translation = {x, y};
@@ -49,12 +102,14 @@ struct Scene {
 	void joint(R2RigidBodyHandle a, R2RigidBodyHandle b, float x, float y) {
 		auto desc = r2RevoluteJointDesc();
 		auto pa = r2RigidBody_Position(a).translation, pb = r2RigidBody_Position(b).translation;
-		r2JointDesc_SetLocalAnchor1(&desc, {x - pa.x, y - pa.y});
-		r2JointDesc_SetLocalAnchor2(&desc, {x - pb.x, y - pb.y});
+		R2Vector localA{x - pa.x, y - pa.y}, localB{x - pb.x, y - pb.y};
+		r2JointDesc_SetLocalAnchor1(&desc, localA);
+		r2JointDesc_SetLocalAnchor2(&desc, localB);
 		r2JointDesc_SetContactsEnabled(&desc, 0);
 		r2JointDesc_SetLimits(&desc, R2_AXIS_ANG_X, -1.0f, 1.0f);
 		r2InsertImpulseJoint(a, b, &desc);
 		ok("joint");
+		hinges.push_back({a, b, localA, localB});
 	}
 };
 
@@ -99,112 +154,195 @@ static void tiles(Scene& s) {
 }
 static void queryField(Scene& s) {
 	for (int i = 0; i < 2000; i++) {
-		float x = (i % 50) * 3.0f, y = (i / 50) * 3.0f;
+		float x = (i % 50) * 4.0f, y = (i / 50) * 4.0f;
 		if (i % 2 == 0) s.addCircle(x, y, 0.5f, true); else s.addBox(x, y, 1, 1, true);
 	}
 }
-static void characterFloor(Scene& s) {
-	for (int column = 0; column < 240; column++)
-		s.addBox(column - 119.5f, column % 10 == 0 ? -0.3f : -0.5f, 1, 1, true);
+static void continuousWall(Scene& s) {
+	for (int i = 0; i < Shots; i++) {
+		const float y = i * 6.0f;
+		s.add(1, y, r2CuboidColliderDesc({0.05f, 2.0f}), true, 0);
+		auto circle = r2BallColliderDesc(0.1f);
+		// Match the explicit 1 kg projectile in Stampede.
+		auto shot = s.add(0, y, circle, false, 0);
+		require(r2RigidBody_SetAdditionalMass(shot, 1.0f - 0.01f * 3.141592653589793f, 1) == R2_OK,
+		        "projectile mass");
+		require(r2RigidBody_SetCcdEnabled(shot, 1) == R2_OK, "enable CCD");
+	}
 }
 
-static int queryFrame(R2World* world, const R2SharedShape* ball) {
-	auto query = r2DefaultQueryOptions();
+static int queryFrame(R2World* world, const R2SharedShape* ball, bool verify = false) {
+	const auto query = r2DefaultQueryOptions();
 	auto cast = r2DefaultShapeCastOptions();
-	cast.max_time_of_impact = 10.0f;
+	cast.max_time_of_impact = 6.0f;
+	cast.target_distance = 0;
+	cast.stop_at_penetration = 1;
 	int found = 0;
 	for (int i = 0; i < Rays + Casts; i++) {
-		R2Vector origin{(i * 37 % 1500) * 0.1f, (i * 91 % 1200) * 0.1f};
-		float angle = i * 0.7391f;
-		R2Vector direction{std::cos(angle), std::sin(angle)};
-		if (i < Rays) {
-			r2CastRay(world, &query, origin, direction, 20.0f, 1);
-		} else {
+		const int cell = i * 37 % 2000;
+		const bool miss = i % 4 == 0;
+		const R2Vector origin{(cell % 50) * 4.0f - 1.5f, (cell / 50) * 4.0f + (miss ? 2.0f : 0.0f)};
+		const R2Vector direction{1, 0};
+		const bool sweep = i >= Rays;
+		float distance, normalX;
+		if (sweep) {
 			R2Pose pose{};
-			pose.rotation.angle = 0;
 			pose.translation = origin;
-			r2CastShape(world, &query, pose, direction, ball, cast);
+			const auto hit = r2CastShape(world, &query, pose, direction, ball, cast);
+			distance = hit.time_of_impact;
+			normalX = hit.normal1.x;
+		} else {
+			const auto hit = r2CastRay(world, &query, origin, direction, 6.0f, 1);
+			distance = hit.time_of_impact;
+			normalX = hit.normal.x;
 		}
-		found += r2LastStatus() == R2_OK;
+		const auto status = r2LastStatus();
+		found += status == R2_OK;
+		if (verify) {
+			require(status == (miss ? R2_NOT_FOUND : R2_OK), "query hit/miss");
+			require(miss || (std::abs(distance - (sweep ? 0.5f : 1.0f)) <= 0.001f && normalX < -0.99f),
+			        "nearest query distance and normal");
+		}
 	}
 	return found;
 }
 
-int main() {
-	for (int scene = 0; scene < 7; scene++) {
-		Scene s{r2NewWorld(), {}};
-		r2SetGravity(s.world, {0, -9.81f});
-		r2SetTimeStep(s.world, 1.0f / 60.0f);
-		if (scene == 0) pyramid(s);
-		else if (scene == 1) circles(s);
-		else if (scene == 2 || scene == 6) ragdolls(s);
-		else if (scene == 3) tiles(s);
-		else if (scene == 4) queryField(s);
-		else characterFloor(s);
+static R2Vector worldAnchor(R2RigidBodyHandle body, R2Vector local) {
+	const auto pose = r2RigidBody_Position(body);
+	ok("joint body pose");
+	const float c = std::cos(pose.rotation.angle), s = std::sin(pose.rotation.angle);
+	return {pose.translation.x + c * local.x - s * local.y, pose.translation.y + s * local.x + c * local.y};
+}
 
-		auto ball = r2BallSharedShape(0.5f);
-		auto capsule = r2CapsuleSharedShape({0, -0.5f}, {0, 0.5f}, 0.3f);
-		auto controller = r2NewKinematicCharacterController();
-		r2KinematicCharacterController_SetOffset(controller, {0.01f, 0});
-		r2KinematicCharacterController_SetAutostep(controller, 1, {0.25f, 0}, {0.1f, 0}, 0);
-		r2KinematicCharacterController_SetSnapToGround(controller, 1, {0.2f, 0});
-		ok("controller");
-		R2Vector at[Characters];
-		float fall[Characters] = {};
-		bool grounded[Characters] = {};
-		for (int i = 0; i < Characters; i++) at[i] = {-95.0f + i * 1.9f, 1.2f};
+static float jointGap(const Scene& scene) {
+	require(scene.hinges.size() == 1152, "joint count");
+	float maximum = 0;
+	for (const auto& hinge : scene.hinges) {
+		const auto a = worldAnchor(hinge.a, hinge.localA), b = worldAnchor(hinge.b, hinge.localB);
+		const auto gap = std::hypot(a.x - b.x, a.y - b.y);
+		// Recorded, not gated: same as Benchmarks.bf.
+		require(std::isfinite(gap), "joint anchor gap");
+		maximum = std::max(maximum, gap);
+	}
+	return maximum;
+}
 
-		double total = 0, check = 0;
-		for (int frame = 0; frame < Warmup + Frames; frame++) {
-			if (scene == 6) { r2Step(s.world, nullptr, nullptr); ok("step"); }
-			auto start = std::chrono::steady_clock::now();
-			if (scene == 6) {
-				auto bytes = r2SerializeWorld(s.world);
-				ok("serialize");
-				auto view = r2Bytes_Data(bytes);
-				auto restored = r2DeserializeWorld(view.data, view.count);
-				ok("deserialize");
-				r2FreeBytes(bytes);
-				r2FreeWorld(s.world);
-				s.world = restored;
-			} else {
-				r2Step(s.world, nullptr, nullptr);
-				ok("step");
-			}
-			if (scene == 4) check = queryFrame(s.world, ball);
-			if (scene == 5) {
-				auto query = r2DefaultQueryOptions();
-				for (int i = 0; i < Characters; i++) {
-					fall[i] = grounded[i] ? 0.0f : fall[i] - 9.81f / 60.0f;
-					R2Vector want{(i % 2 == 0 ? 2.0f : -2.0f) / 60.0f, (grounded[i] ? -1.0f : fall[i]) / 60.0f};
-					R2Pose pose{};
-					pose.translation = at[i];
-					auto moved = r2KinematicCharacterController_MoveShape(s.world, &query, controller, 1.0f / 60.0f, capsule, pose, want);
-					ok("move");
-					at[i].x += moved.translation.x;
-					at[i].y += moved.translation.y;
-					grounded[i] = moved.grounded;
-				}
-			}
-			if (frame >= Warmup)
-				total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-		}
+using Clock = std::chrono::steady_clock;
 
+static double elapsedUs(Clock::time_point start) {
+	return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+}
+
+static void run(int scene, const char* profile, const R2IntegrationParameters& params, int sample) {
+	const bool audit = sample == Samples;
+	if (audit) startAudit();
+	const auto built = Clock::now();
+	Scene s{r2NewWorld(), {}, {}};
+	require(r2SetIntegrationParameters(s.world, &params) == R2_OK, "integration parameters");
+	require(r2SetGravity(s.world, {0, scene == 5 ? 0.0f : -9.81f}) == R2_OK, "gravity");
+	switch (scene) {
+	case 0: pyramid(s); break;
+	case 1: circles(s); break;
+	case 2: ragdolls(s); break;
+	case 3: tiles(s); break;
+	case 4: queryField(s); break;
+	case 5: continuousWall(s); break;
+	}
+	auto ball = scene == 4 ? r2BallSharedShape(0.5f) : nullptr;
+	const double construction = elapsedUs(built);
+	const int constructionCalls = audit ? stopAudit() : 0;
+
+	if (scene == 4) {
+		require(r2Step(s.world, nullptr, nullptr) == R2_OK, "query index initialization");
+		queryFrame(s.world, ball, true);
+	}
+	double times[Frames] = {};
+	int workloadCalls = 0, found = 0;
+	float ccdError = 0;
+	for (int frame = 0; frame < Warmup + Frames; frame++) {
 		if (scene == 5) {
-			check = at[0].y;
-			for (auto p : at) check = std::min<double>(check, p.y);
-		} else if (scene == 6) {
-			// Handles belong to the world that was replaced; query by count only.
-			check = 0;
-		} else if (scene != 4) {
-			check = 1e30;
-			for (auto body : s.dynamics) check = std::min<double>(check, r2RigidBody_Position(body).translation.y);
+			for (int i = 0; i < Shots; i++) {
+				require(r2RigidBody_SetTranslation(s.dynamics[i], {0, i * 6.0f}, 1) == R2_OK, "reset position");
+				require(r2RigidBody_SetLinvel(s.dynamics[i], {100, 0}, 1) == R2_OK, "reset velocity");
+			}
 		}
-		std::printf("%s %.3f %.2f\n", Names[scene], total / Frames, check);
-		std::fflush(stdout);
-		r2FreeKinematicCharacterController(controller);
-		r2FreeSharedShape(capsule);
-		r2FreeSharedShape(ball);
-		r2FreeWorld(s.world);
+		const bool measured = frame >= Warmup;
+		if (audit && measured) startAudit();
+		const auto start = !audit && measured ? Clock::now() : Clock::time_point{};
+		R2Status status = R2_OK;
+		if (scene == 4)
+			found = queryFrame(s.world, ball);
+		else
+			status = r2Step(s.world, nullptr, nullptr);
+		if (!audit && measured)
+			times[frame - Warmup] = elapsedUs(start);
+		if (audit && measured)
+			workloadCalls += stopAudit();
+		require(status == R2_OK, "step");
+		if (scene == 4)
+			require(found == 900, "query hit count");
+		if (scene == 5) {
+			for (const auto& shot : s.dynamics) {
+				const auto error = std::abs(r2RigidBody_Position(shot).translation.x - 0.85f);
+				require(error <= 0.015f, "CCD contact position");
+				ccdError = std::max(ccdError, error);
+			}
+		}
+	}
+
+	float check = 1e30f;
+	if (scene == 4) check = found;
+	else if (scene == 5) check = ccdError;
+	else {
+		for (auto body : s.dynamics) {
+			const float y = r2RigidBody_Position(body).translation.y;
+			require(y >= -0.05f && y < 100.0f, "body center height");
+			check = std::min(check, y);
+		}
+	}
+	const float gap = scene == 2 ? jointGap(s) : 0;
+	if (audit) {
+		std::printf("audit %s %s %d %d - - %.6f %.6f -\n", Names[scene], profile,
+		            constructionCalls, workloadCalls, check, gap);
+	} else {
+		std::printf("sample %s %s %d %.3f %.6f %.6f -\ntimes", Names[scene], profile, sample,
+		            construction, check, gap);
+		for (double time : times) std::printf(" %.3f", time);
+		std::puts("");
+	}
+	std::fflush(stdout);
+	if (ball) r2FreeSharedShape(ball);
+	r2FreeWorld(s.world);
+}
+
+int main() {
+	startAudit();
+	void* volatile probe = malloc(128);
+	require(probe && stopAudit() > 0, "heap counter probe");
+	free(probe);
+	const auto features = r2BuildFeatures();
+	std::printf("rapier %s lanes=%u parallel=%u determinism=%u warmup=%d frames=%d samples=%d units=us\n",
+	            r2Version(), features.simd_lanes, features.parallel, features.enhanced_determinism, Warmup, Frames, Samples);
+	require(!features.parallel, "serial Rapier archive");
+	for (const char* profile : {"default-solver", "one-substep"}) {
+		auto params = r2DefaultIntegrationParameters();
+		params.dt = Dt;
+		params.lengthUnit = 1.0f;
+		params.normalizedAllowedLinearError = 0.005f;
+		if (std::strcmp(profile, "one-substep") == 0) {
+			params.numSolverIterations = 1;
+			params.numInternalPgsIterations = 8;
+			params.numInternalStabilizationIterations = 3;
+		}
+		std::printf("profile %s dt=%.9g solver=%zu pgs=%zu stabilization=%zu slop=%.6f prediction=%.6f ccd=%zu min_ccd_dt=%.9g\n",
+		            profile, params.dt, params.numSolverIterations, params.numInternalPgsIterations,
+		            params.numInternalStabilizationIterations, params.normalizedAllowedLinearError,
+		            params.normalizedPredictionDistance, params.maxCcdSubsteps, params.minCcdDt);
+		for (int scene = 0; scene < 6; scene++) {
+			if (scene == 4 && std::strcmp(profile, "one-substep") == 0)
+				continue;
+			for (int sample = 0; sample <= Samples; sample++)
+				run(scene, profile, params, sample);
+		}
 	}
 }

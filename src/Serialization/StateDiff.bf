@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Reflection;
 using Stampede2D.Collision;
+using Stampede2D.Globals;
 using Stampede2D.Joints;
 using Stampede2D.Serialization;
 
@@ -17,6 +18,8 @@ public struct SubsystemHashes
 	public uint64 pairs;
 	// Pending commands; not part of ComputeStateHash.
 	public uint64 queue;
+	public uint64 softBodies;
+	public uint64 fluids;
 }
 
 public enum StateDiffKind
@@ -33,7 +36,9 @@ public enum StateDiffKind
 	Joint,
 	Contact,
 	Pair,
-	Settings
+	Settings,
+	SoftBody,
+	Fluid
 }
 
 extension PhysicsWorld
@@ -48,13 +53,16 @@ extension PhysicsWorld
 			hashes.joints = StateHasher.ComputeJoints(joints);
 			hashes.pairs = StateHasher.ComputePairs(warmStartImpulses, pairStates);
 			hashes.queue = commands.ComputeHash();
+			hashes.softBodies = HashSoftState(PhysicsMath.FnvOffsetBasis);
+			hashes.fluids = HashFluidState(PhysicsMath.FnvOffsetBasis);
 			return hashes;
 		}
 	}
 
 	// First difference between two SaveState outputs, bit for bit. `field` is
 	// replaced with its name; index is -1 where there is no slot. Identity tokens
-	// are ignored (the hash ignores them too). Diagnostics only: builds two worlds.
+	// for rigid objects are ignored except for soft references to them.
+	// Diagnostics only: builds two worlds.
 	public static StateDiffKind DiffState(Span<uint8> first, Span<uint8> second, String field, out int index)
 	{
 		field.Clear();
@@ -539,6 +547,36 @@ extension PhysicsWorld
 			return .Settings;
 		if (Differs(&a.solverTunables.internalEdgeRemoval, &b.solverTunables.internalEdgeRemoval, "internalEdgeRemoval", field))
 			return .Settings;
+		ReadStateSections(first.Slice(StateHeaderSize), ?, let softA, let fluidA, ?);
+		ReadStateSections(second.Slice(StateHeaderSize), ?, let softB, let fluidB, ?);
+		if (softA.Length != softB.Length)
+		{
+			field.Set("softBodyBytes");
+			return .SoftBody;
+		}
+		for (int i < softA.Length)
+		{
+			if (softA[i] != softB[i])
+			{
+				field.Set("softBodyByte");
+				index = i;
+				return .SoftBody;
+			}
+		}
+		if (fluidA.Length != fluidB.Length)
+		{
+			field.Set("fluidBytes");
+			return .Fluid;
+		}
+		for (int i < fluidA.Length)
+		{
+			if (fluidA[i] != fluidB[i])
+			{
+				field.Set("fluidByte");
+				index = i;
+				return .Fluid;
+			}
+		}
 		return .Same;
 	}
 

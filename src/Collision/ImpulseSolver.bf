@@ -16,6 +16,11 @@ public struct ContactConstraint
 {
 	public int indexA;
 	public int indexB;
+	// Cached at build: sleep state and held bodies cannot change while solving.
+	public float invMassA;
+	public float invMassB;
+	public float invInertiaA;
+	public float invInertiaB;
 	public int manifoldIndex;
 	public int pointIndex;
 	public Vector2D normal;          // From bodyB toward bodyA
@@ -40,9 +45,8 @@ public struct ContactConstraint
 }
 
 // Which row array a block addresses. Contact blocks index ContactConstraint
-// entries (one normal + one friction constraint per point, fused exactly as the
-// pre-joint solver did); joint blocks index the JointSolver's shared
-// ConstraintRow array.
+// entries (one normal + one friction constraint per point); joint blocks index
+// the JointSolver's shared ConstraintRow array.
 public enum ConstraintBlockKind : uint8
 {
 	Contact = 0,
@@ -59,13 +63,13 @@ public struct ConstraintBlock
 	public int count;
 	public ConstraintBlockKind kind;
 	public int joint;                // Joint index of a joint block
+	public float normalCoupling;     // Off-diagonal effective inverse mass
+	public float inverseDeterminant; // Zero for scalar normal solving
 }
 
 // Shared row representation for joint constraints: a 2D linear Jacobian plus an
 // angular Jacobian per body, an effective mass, bias/gamma softness, and an
-// accumulated-impulse clamp. Contacts keep their specialized fused normal +
-// friction form, which is mathematically the same row model but preserves the
-// exact arithmetic (and therefore the warm-start behavior) of P3b.
+// accumulated-impulse clamp. Contacts use specialized normal and friction rows.
 //
 // Most rows touch one or two bodies. A Gear joint is the exception: it couples
 // the coordinates of two referenced joints, so one row can weight up to four
@@ -115,12 +119,18 @@ public class ImpulseSolver
 	// penetration beyond LinearSlop, capped so a deep overlap cannot shoot bodies
 	// apart in a single pass.
 	const float PositionRecovery = 0.2f;
+	// Conditioned two-point faces resist tipping during the velocity solve.
+	// Recover more of their residual compression before the stack can sleep.
+	const float FacePositionRecovery = 0.3f;
 
 	// Tunables, set by Configure before each tick.
 	private float maxCorrection = 0.2f;
 	private float restitutionThreshold = 0.25f;
 	private float stepTime;
 	private bool speculative;
+	private bool impactOnly;
+	private int impactFixedA = -1;
+	private int impactFixedB = -1;
 	// Soft contact coefficients (Box2D soft step); soft == false means rigid.
 	public bool soft { get; private set; }
 	private float biasRate;
@@ -191,6 +201,7 @@ public class ImpulseSolver
 	}
 
 	// Overlap depth (negative: gap) at the current transforms.
+	[Inline]
 	private static float CurrentSeparation(BodyStorage storage, ContactConstraint constraint)
 	{
 		Vector2D anchorA = constraint.anchorA.Rotate(storage.rotations[constraint.indexA] - constraint.startRotationA);
@@ -200,12 +211,55 @@ public class ImpulseSolver
 		return constraint.separation - Vector2D.Dot(displacement, constraint.normal);
 	}
 
+	// Project the normal velocity error against the unilateral impulse bound.
+	// Separating points with zero impulse have no error.
+	public void MeasureContactErrors(BodyStorage storage, out float velocityError, out float penetration)
+	{
+		velocityError = 0.0f;
+		penetration = 0.0f;
+		for (let point in constraints)
+		{
+			let relative = RelativeVelocity(storage, point.indexA, point.indexB, point.anchorA, point.anchorB);
+			float error = point.restitutionBias - Vector2D.Dot(relative, point.normal);
+			velocityError = Math.Max(velocityError, point.normalImpulse > 0.0f ? Math.Abs(error) : error);
+			penetration = Math.Max(penetration, CurrentSeparation(storage, point) - PhysicsSettings.LinearSlop);
+		}
+	}
+
 	public void Begin()
 	{
 		constraints.Clear();
 		blocks.Clear();
 		warmStartedCount = 0;
 	}
+
+	// The CCD solver owns separate scratch rows and publishes no warm-start or
+	// joint impulses. Prescribed and held bodies provide contact-point velocity.
+	private void SolveImpact(BodyStorage storage, ContactManifold manifold, float threshold, int fixedA, int fixedB)
+	{
+		Begin();
+		impactOnly = true;
+		impactFixedA = fixedA;
+		impactFixedB = fixedB;
+		restitutionThreshold = threshold;
+		AddManifold(storage, manifold, 0, null);
+		for (int iteration < 16)
+		{
+			for (int i < constraints.Count)
+				SolveVelocity(storage, ref constraints[i]);
+		}
+		impactFixedA = -1;
+		impactFixedB = -1;
+		impactOnly = false;
+	}
+
+	[Inline]
+	private float ContactInvMass(BodyStorage storage, int index)
+		=> index == impactFixedA || index == impactFixedB ? 0.0f : storage.SolverInvMass(index);
+
+	[Inline]
+	private float ContactInvInertia(BodyStorage storage, int index)
+		=> index == impactFixedA || index == impactFixedB ? 0.0f : storage.SolverInvInertia(index);
 
 	// Precomputes the effective masses for every point of the manifold and copies
 	// the impulses cached by the previous tick. Sensors, static-only pairs and
@@ -222,10 +276,10 @@ public class ImpulseSolver
 		if (!storage.TryGetIndex(manifold.bodyB, out indexB))
 			return;
 
-		float invMassA = storage.SolverInvMass(indexA);
-		float invMassB = storage.SolverInvMass(indexB);
-		float invInertiaA = storage.SolverInvInertia(indexA);
-		float invInertiaB = storage.SolverInvInertia(indexB);
+		float invMassA = ContactInvMass(storage, indexA);
+		float invMassB = ContactInvMass(storage, indexB);
+		float invInertiaA = ContactInvInertia(storage, indexA);
+		float invInertiaB = ContactInvInertia(storage, indexB);
 		if (invMassA + invMassB + invInertiaA + invInertiaB <= Epsilon)
 			return;
 
@@ -244,7 +298,7 @@ public class ImpulseSolver
 		float rollingDrag;
 		bool rollingSurface = manifold.typeA == .Circle || manifold.typeA == .Capsule
 			|| manifold.typeB == .Circle || manifold.typeB == .Capsule;
-		if (!rollingSurface || (invInertiaA == 0.0f && invInertiaB == 0.0f))
+		if (impactOnly || !rollingSurface || (invInertiaA == 0.0f && invInertiaB == 0.0f))
 			rollingDrag = 0.0f;
 		else if (invInertiaA == 0.0f)
 			rollingDrag = dragB;
@@ -253,8 +307,8 @@ public class ImpulseSolver
 		else
 			rollingDrag = Math.Min(dragA, dragB);
 
-		ContactManifold cached;
-		bool hasCached = manifoldCache.TryGetValue(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), out cached);
+		ContactManifold cached = .();
+		bool hasCached = manifoldCache != null && manifoldCache.TryGetValue(ContactManifold.ComputeCacheKey(manifold.pairKey, manifold.subKey), out cached);
 
 		int blockStart = constraints.Count;
 		for (int pointIndex = 0; pointIndex < manifold.pointCount; pointIndex++)
@@ -264,14 +318,20 @@ public class ImpulseSolver
 			ContactConstraint constraint = .();
 			constraint.indexA = indexA;
 			constraint.indexB = indexB;
+			constraint.invMassA = invMassA;
+			constraint.invMassB = invMassB;
+			constraint.invInertiaA = invInertiaA;
+			constraint.invInertiaB = invInertiaB;
 			constraint.manifoldIndex = manifoldIndex;
 			constraint.pointIndex = pointIndex;
 			constraint.normal = normal;
 			constraint.tangent = tangent;
-			constraint.anchorA = point.position - storage.Com(indexA);
-			constraint.anchorB = point.position - storage.Com(indexB);
-			constraint.startPositionA = storage.Com(indexA);
-			constraint.startPositionB = storage.Com(indexB);
+			Vector2D comA = storage.Com(indexA);
+			Vector2D comB = storage.Com(indexB);
+			constraint.anchorA = point.position - comA;
+			constraint.anchorB = point.position - comB;
+			constraint.startPositionA = comA;
+			constraint.startPositionB = comB;
 			constraint.startRotationA = rotationA;
 			constraint.startRotationB = rotationB;
 			constraint.separation = speculative ? point.penetration : Math.Max(0.0f, point.penetration);
@@ -334,6 +394,22 @@ public class ImpulseSolver
 			block.start = blockStart;
 			block.count = constraints.Count - blockStart;
 			block.kind = .Contact;
+			if (block.count == 2 && !soft && !impactOnly)
+			{
+				var first = ref constraints[blockStart];
+				var second = ref constraints[blockStart + 1];
+				float coupling = invMassA + invMassB
+					+ invInertiaA * Vector2D.Cross(first.anchorA, normal) * Vector2D.Cross(second.anchorA, normal)
+					+ invInertiaB * Vector2D.Cross(first.anchorB, normal) * Vector2D.Cross(second.anchorB, normal);
+				float diagonalProduct = 1.0f / (first.normalMass * second.normalMass);
+				float determinant = diagonalProduct - coupling * coupling;
+				// Coincident points and locked rotation can make both rows redundant.
+				if (determinant > 0.001f * diagonalProduct && determinant <= float.MaxValue)
+				{
+					block.normalCoupling = coupling;
+					block.inverseDeterminant = 1.0f / determinant;
+				}
+			}
 			blocks.Add(block);
 		}
 	}
@@ -386,7 +462,7 @@ public class ImpulseSolver
 	{
 		for (int i = 0; i < constraints.Count; i++)
 		{
-			ContactConstraint constraint = constraints[i];
+			var constraint = ref constraints[i];
 			Vector2D impulse = constraint.normal * constraint.normalImpulse
 				+ constraint.tangent * constraint.tangentImpulse;
 			ApplyImpulse(storage, constraint, impulse);
@@ -405,7 +481,7 @@ public class ImpulseSolver
 		}
 	}
 
-	// Solves all constraints of one manifold block in point order. The world
+	// Solves the constraints of one manifold block. The world
 	// dispatches a color batch of blocks across workers; because a color never
 	// contains two manifolds that share a mutable body, blocks in one batch touch
 	// disjoint body state, and the two points of a block stay on one thread.
@@ -420,9 +496,60 @@ public class ImpulseSolver
 			return;
 		}
 
+		if (block.inverseDeterminant > 0.0f)
+		{
+			var first = ref constraints[block.start];
+			var second = ref constraints[block.start + 1];
+			SolveNormalPair(storage, ref first, ref second, block.normalCoupling, block.inverseDeterminant);
+			SolveFriction(storage, ref first);
+			SolveFriction(storage, ref second);
+			return;
+		}
+
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
 			SolveVelocity(storage, ref constraints[i]);
+	}
+
+	// Enumerate the two-row complementarity cases in feature order. An active
+	// row reaches its target normal speed; an inactive row may separate freely.
+	private void SolveNormalPair(BodyStorage storage, ref ContactConstraint first, ref ContactConstraint second,
+		float coupling, float inverseDeterminant)
+	{
+		float k11 = 1.0f / first.normalMass;
+		float k22 = 1.0f / second.normalMass;
+		float v1 = Vector2D.Dot(RelativeVelocity(storage, first.indexA, first.indexB, first.anchorA, first.anchorB), first.normal);
+		float v2 = Vector2D.Dot(RelativeVelocity(storage, second.indexA, second.indexB, second.anchorA, second.anchorB), second.normal);
+		float b1 = v1 - first.restitutionBias - k11 * first.normalImpulse - coupling * second.normalImpulse;
+		float b2 = v2 - second.restitutionBias - coupling * first.normalImpulse - k22 * second.normalImpulse;
+		float next1 = (coupling * b2 - k22 * b1) * inverseDeterminant;
+		float next2 = (coupling * b1 - k11 * b2) * inverseDeterminant;
+		if (!(next1 >= 0.0f && next2 >= 0.0f))
+		{
+			next1 = -b1 * first.normalMass;
+			next2 = 0.0f;
+			if (!(next1 >= 0.0f && coupling * next1 + b2 >= 0.0f))
+			{
+				next1 = 0.0f;
+				next2 = -b2 * second.normalMass;
+				if (!(next2 >= 0.0f && coupling * next2 + b1 >= 0.0f))
+				{
+					if (!(b1 >= 0.0f && b2 >= 0.0f))
+					{
+						// Roundoff at a case boundary can reject every candidate.
+						SolveNormal(storage, ref first);
+						SolveNormal(storage, ref second);
+						return;
+					}
+					next2 = 0.0f;
+				}
+			}
+		}
+
+		ApplyImpulse(storage, first, first.normal * (next1 - first.normalImpulse));
+		ApplyImpulse(storage, second, second.normal * (next2 - second.normalImpulse));
+		first.normalImpulse = next1;
+		second.normalImpulse = next2;
 	}
 
 	// Integrates the post-solve velocities into the transforms. Sleeping and
@@ -479,20 +606,22 @@ public class ImpulseSolver
 		if (soft)
 			return;
 
+		float recovery = block.inverseDeterminant > 0.0f ? FacePositionRecovery : PositionRecovery;
 		int end = block.start + block.count;
 		for (int i = block.start; i < end; i++)
-			SolvePosition(storage, ref constraints[i]);
+			SolvePosition(storage, ref constraints[i], recovery);
 	}
 
-	private void SolvePosition(BodyStorage storage, ref ContactConstraint constraint)
+	[Inline]
+	private void SolvePosition(BodyStorage storage, ref ContactConstraint constraint, float recovery = PositionRecovery)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
 
-		float invMassA = storage.SolverInvMass(indexA);
-		float invMassB = storage.SolverInvMass(indexB);
-		float invInertiaA = storage.SolverInvInertia(indexA);
-		float invInertiaB = storage.SolverInvInertia(indexB);
+		float invMassA = constraint.invMassA;
+		float invMassB = constraint.invMassB;
+		float invInertiaA = constraint.invInertiaA;
+		float invInertiaB = constraint.invInertiaB;
 
 		Vector2D positionA = storage.positions[indexA];
 		Vector2D positionB = storage.positions[indexB];
@@ -515,7 +644,7 @@ public class ImpulseSolver
 		if (normalK <= Epsilon)
 			return;
 
-		float correction = Math.Min(PositionRecovery * penetration, maxCorrection) / normalK;
+		float correction = Math.Min(recovery * penetration, maxCorrection) / normalK;
 
 		// Static bodies carry invMass == invInertia == 0 and therefore receive no
 		// correction; skipping the store also keeps a static body shared by several
@@ -530,7 +659,15 @@ public class ImpulseSolver
 			storage.RotateAboutCom(indexB, rotationB - rnB * correction * invInertiaB);
 	}
 
+	[Inline]
 	private void SolveVelocity(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		SolveNormal(storage, ref constraint);
+		SolveFriction(storage, ref constraint);
+	}
+
+	[Inline]
+	private void SolveNormal(BodyStorage storage, ref ContactConstraint constraint)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -550,13 +687,19 @@ public class ImpulseSolver
 		float newNormalImpulse = Math.Max(oldNormalImpulse + normalDelta, 0.0f);
 		constraint.normalImpulse = newNormalImpulse;
 		ApplyImpulse(storage, constraint, constraint.normal * (newNormalImpulse - oldNormalImpulse));
+	}
 
+	[Inline]
+	private void SolveFriction(BodyStorage storage, ref ContactConstraint constraint)
+	{
+		int indexA = constraint.indexA;
+		int indexB = constraint.indexB;
 		// Coulomb friction, clamped by mu times the total accumulated normal
 		// impulse solved above.
-		relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
+		Vector2D relativeVelocity = RelativeVelocity(storage, indexA, indexB, constraint.anchorA, constraint.anchorB);
 		float tangentVelocity = Vector2D.Dot(relativeVelocity, constraint.tangent) + constraint.tangentSpeed;
 		float tangentDelta = -constraint.tangentMass * tangentVelocity;
-		float maxFriction = constraint.friction * newNormalImpulse;
+		float maxFriction = constraint.friction * constraint.normalImpulse;
 		float oldTangentImpulse = constraint.tangentImpulse;
 		float newTangentImpulse = Math.Clamp(oldTangentImpulse + tangentDelta, -maxFriction, maxFriction);
 		constraint.tangentImpulse = newTangentImpulse;
@@ -568,14 +711,14 @@ public class ImpulseSolver
 		// body's angular drag, so drag 0 keeps the body free-spinning.
 		if (constraint.rollingDrag > 0.0f && constraint.rollingRadius > 0.0f)
 		{
-			float invInertiaA = storage.SolverInvInertia(indexA);
-			float invInertiaB = storage.SolverInvInertia(indexB);
+			float invInertiaA = constraint.invInertiaA;
+			float invInertiaB = constraint.invInertiaB;
 			float rollingInverseK = invInertiaA + invInertiaB;
 			if (rollingInverseK > Epsilon)
 			{
 				float relativeSpin = storage.angularVelocities[indexA] - storage.angularVelocities[indexB];
 				float maxRolling = PhysicsSettings.RollingResistanceScale * constraint.rollingDrag
-					* newNormalImpulse * constraint.rollingRadius;
+					* constraint.normalImpulse * constraint.rollingRadius;
 				float targetRolling = constraint.rollingImpulse - relativeSpin / rollingInverseK;
 				float newRollingImpulse = Math.Clamp(targetRolling, -maxRolling, maxRolling);
 				float rollingDelta = newRollingImpulse - constraint.rollingImpulse;
@@ -588,6 +731,7 @@ public class ImpulseSolver
 		}
 	}
 
+	[Inline]
 	private static Vector2D RelativeVelocity(BodyStorage storage, int indexA, int indexB, Vector2D anchorA, Vector2D anchorB)
 	{
 		Vector2D velocityA = storage.velocities[indexA];
@@ -597,7 +741,8 @@ public class ImpulseSolver
 		return (velocityA + Vector2D.Cross(angularA, anchorA)) - (velocityB + Vector2D.Cross(angularB, anchorB));
 	}
 
-	private static void ApplyImpulse(BodyStorage storage, ContactConstraint constraint, Vector2D impulse)
+	[Inline]
+	private void ApplyImpulse(BodyStorage storage, ContactConstraint constraint, Vector2D impulse)
 	{
 		int indexA = constraint.indexA;
 		int indexB = constraint.indexB;
@@ -605,15 +750,15 @@ public class ImpulseSolver
 		// A static body has zero inverse mass and inertia, so the impulse would be
 		// a no-op store. Skipping it keeps statics read-only when several contact
 		// manifolds of the same color batch share a floor or wall.
-		float invMassA = storage.SolverInvMass(indexA);
-		float invInertiaA = storage.SolverInvInertia(indexA);
+		float invMassA = constraint.invMassA;
+		float invInertiaA = constraint.invInertiaA;
 		if (invMassA != 0.0f)
 			storage.velocities[indexA] += impulse * invMassA;
 		if (invInertiaA != 0.0f)
 			storage.angularVelocities[indexA] += Vector2D.Cross(constraint.anchorA, impulse) * invInertiaA;
 
-		float invMassB = storage.SolverInvMass(indexB);
-		float invInertiaB = storage.SolverInvInertia(indexB);
+		float invMassB = constraint.invMassB;
+		float invInertiaB = constraint.invInertiaB;
 		if (invMassB != 0.0f)
 			storage.velocities[indexB] -= impulse * invMassB;
 		if (invInertiaB != 0.0f)

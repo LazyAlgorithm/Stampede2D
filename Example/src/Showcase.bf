@@ -28,6 +28,7 @@ public abstract class ShowcaseScene
 	public bool rewind = false;
 
 	protected Vector2D camera = .Zero;
+	protected float viewScale = Scale;
 	private List<DebugLine2D> lines = new .() ~ delete _;
 
 	public abstract StringView Name { get; }
@@ -78,9 +79,9 @@ public abstract class ShowcaseScene
 		world.WakeBody(id);
 	}
 
-	protected Vector2 ToScreen(Vector2D point) => .((point.x - camera.x) * Scale, ScreenHeight - (point.y - camera.y) * Scale);
+	protected Vector2 ToScreen(Vector2D point) => .((point.x - camera.x) * viewScale, ScreenHeight - (point.y - camera.y) * viewScale);
 
-	public Vector2D ToWorld(float x, float y) => .(x / Scale + camera.x, (ScreenHeight - y) / Scale + camera.y);
+	public Vector2D ToWorld(float x, float y) => .(x / viewScale + camera.x, (ScreenHeight - y) / viewScale + camera.y);
 
 	protected void Line(Vector2D a, Vector2D b, Color color) => DrawLineV(ToScreen(a), ToScreen(b), color);
 

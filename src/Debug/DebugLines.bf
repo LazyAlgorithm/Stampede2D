@@ -17,7 +17,9 @@ public enum DebugLineMode : uint32
 	Contacts = 32,  // Contact normals of the last step
 	AABBs = 64,
 	Tree = 128,     // Nodes of the static then the dynamic query tree
-	Islands = 256   // Awake island root to each other member
+	Islands = 256,  // Awake island root to each other member
+	SoftBodies = 512,
+	Fluids = 1024
 }
 
 [CRepr]
@@ -183,6 +185,11 @@ extension PhysicsWorld
 						writer.Add(storage.positions[root], storage.positions[i]);
 				}
 			}
+
+			if (mode.HasFlag(.SoftBodies))
+				softBodies?.WriteDebug(ref writer);
+			if (mode.HasFlag(.Fluids))
+				fluids?.WriteDebug(ref writer);
 
 			return writer.count;
 		}

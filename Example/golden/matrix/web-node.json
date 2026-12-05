@@ -1,0 +1,41 @@
+{
+ "target": "web-node",
+ "date": "2026-12-03",
+ "commit": "e2d635d1f1c1b14d7fbb9d2bfc025a5576512616",
+ "dirty_tree": true,
+ "source_sha256": "d4702d2b039819c8f0149b377a06e6844fe5ea4db257476ceedc7cbcd27f80f2",
+ "compiler": "BeefBuild 0.43.6",
+ "project_toml": "FileVersion = 1\n[Project]\nName = \"Golden\"\nStartupObject = \"Example.Program\"\n[Dependencies]\ncorlib = \"*\"\nStampede2D = \"*\"\n[Configs.Release.Linux64]\nCLibType = \"Dynamic\"\n[Configs.Release.wasm32]\nOtherLinkFlags = \"$(LinkFlags) -s ALLOW_MEMORY_GROWTH=1 -s EXIT_RUNTIME=1\"\n",
+ "method": "node",
+ "host": {
+  "os": "Linux 7.3.4-202.nobara.fc44.x86_64",
+  "arch": "x86_64",
+  "cpu": "AMD Ryzen 9 7900X 12-Core Processor",
+  "logical_cpus": 24,
+  "virtualization": "none",
+  "runtime": "node v22.23.1"
+ },
+ "steps": [
+  {
+   "step": "build",
+   "command": "~/Beef/IDE/dist/BeefBuild -workspace=<work> -config=Release -platform=wasm32 -verbosity=quiet -define=STAMPEDE_NO_THREADS",
+   "exit": 0
+  },
+  {
+   "step": "run",
+   "command": "node ./Golden",
+   "exit": 0
+  }
+ ],
+ "suites": {
+  "portability": 0,
+  "hosting": 0,
+  "ccd": 0,
+  "solver-fixtures": 0,
+  "checkpoint": 0
+ },
+ "hash_lines": 25,
+ "hashes_sha256": "329d9e950cbc845cdd980a0ecfdb462c92b0685c005e4df21897379ca549cdaa",
+ "log": "~/TallowPlans/stampede-roadmap/run/artifacts/platforms-logs/platform-web-node.log",
+ "problems": []
+}

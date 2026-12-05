@@ -83,6 +83,8 @@ public static class DiagnosticsTests
 		Allocations(0);
 		Allocations(2);
 		InvalidInput();
+		InvalidJointNumbers();
+		InvalidSetters();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
@@ -403,5 +405,120 @@ public static class DiagnosticsTests
 		Check(retained == PhysicsWorld.DiagnosticCapacity && reports[0].code == .InvalidTimeStep && reports[retained - 1].code == .NegativeValue, "the ring keeps the newest, oldest first");
 		PhysicsDiagnostic[1] one = default;
 		Check(world.Diagnostics(one) == retained && one[0].code == .InvalidTimeStep, "truncated read");
+	}
+
+	// A rejected create may use up a slot and token, so only the report and count are checked.
+	private static void ExpectRefused(PhysicsWorld world, JointId id, StringView what)
+	{
+		int count = world.Diagnostics(reports);
+		Check(!world.IsJointValid(id) && count == 1 && reports[0].code == .InvalidJointDefinition, scope $"{what}: refused");
+		world.ClearDiagnostics();
+	}
+
+	private static void InvalidJointNumbers()
+	{
+		PhysicsWorld world = new .(0);
+		defer delete world;
+		BodyId a = world.CreateBody(.(0, 0));
+		BodyId b = world.CreateBody(.(2, 0));
+		world.AddCircleShape(a, 0.5f);
+		world.AddCircleShape(b, 0.5f);
+		float nan = float.NaN;
+		float inf = float.PositiveInfinity;
+
+		DistanceJointDef distance = DistanceJointDef.Hard(a, b, .Zero, .Zero);
+		distance.localAnchorA = .(nan, 0);
+		ExpectRefused(world, world.AddDistanceJoint(distance), "NaN distance anchor");
+		RevoluteJointDef hinge = .Default();
+		hinge.bodyA = a;
+		hinge.bodyB = b;
+		hinge.enableMotor = true;
+		hinge.motorSpeed = inf;
+		ExpectRefused(world, world.AddRevoluteJoint(hinge), "infinite motor speed");
+		hinge.motorSpeed = 1.0f;
+		hinge.dampingRatio = -1.0f;
+		ExpectRefused(world, world.AddRevoluteJoint(hinge), "negative damping ratio");
+		hinge.dampingRatio = 0.0f;
+		hinge.upperAngle = nan;
+		ExpectRefused(world, world.AddRevoluteJoint(hinge), "NaN limit");
+		ExpectRefused(world, world.AddSimpleMotor(a, b, nan, 1.0f), "NaN simple motor");
+		Check(world.GetJointCount() == 0, "nothing created");
+
+		// Infinite caps and bounds mean "no limit".
+		hinge.upperAngle = inf;
+		hinge.maxMotorTorque = inf;
+		JointId revolute = world.AddRevoluteJoint(hinge);
+		JointId rope = world.AddDistanceJoint(a, b, .Zero, .Zero);
+		JointId wheel = world.AddWheelJoint(a, b, .Zero, .(0, 1));
+		JointId weld = world.AddWeldJoint(a, b, .(1, 0));
+		JointId motor = world.AddMotorJoint(a, b, .(2, 0), 0.0f);
+		Check(world.IsJointValid(revolute) && world.IsJointValid(wheel) && world.IsJointValid(weld) && world.IsJointValid(motor)
+			&& world.DiagnosticCount == 0, "valid joints");
+		for (int i = 0; i < 5; i++)
+			world.Step();
+		world.SleepBody(a);
+		world.ClearDiagnostics();
+
+		void Rejected(delegate void() send, DiagnosticCode code, StringView what)
+		{
+			bool sleeping = world.IsBodySleeping(a);
+			uint64 hash = world.ComputeStateHash();
+			send(); // local commands apply at once
+			Check(world.IsBodySleeping(a) == sleeping, scope $"{what}: sleep state kept");
+			Expect(world, code, hash, what);
+		}
+
+		Check(world.IsBodySleeping(a), "pair is asleep");
+		Rejected(scope () => world.SetJointMotor(rope, true, 1.0f, 1.0f), .InvalidJointSettings, "motor on a rope");
+		Rejected(scope () => world.SetJointLimits(weld, true, 0.0f, 1.0f), .InvalidJointSettings, "limits on a weld");
+		Rejected(scope () => world.SetJointTarget(revolute, .Zero), .InvalidJointSettings, "target on a hinge");
+		Rejected(scope () => world.SetJointMotor(revolute, true, inf, 1.0f), .NonFiniteValue, "infinite speed");
+		Rejected(scope () => world.SetJointSuspension(wheel, inf, 0.5f), .NonFiniteValue, "infinite frequency");
+		Rejected(scope () => world.SetJointSuspension(wheel, 2.0f, -0.5f), .NegativeValue, "negative damping");
+		Rejected(scope () => world.SetJointWeldSoftness(weld, 1.0f, inf), .NonFiniteValue, "infinite weld damping");
+		Rejected(scope () => world.SetMotorJointTarget(motor, .(inf, 0), 0.0f), .NonFiniteValue, "infinite motor offset");
+		Rejected(scope () => world.SetJointBreakThresholds(weld, nan, 1.0f), .NonFiniteValue, "NaN threshold");
+		Rejected(scope () => world.SetMotion(a, (BodyMotion)7), .InvalidSettings, "unknown motion");
+
+		world.SetJointMotor(revolute, true, 1.0f, inf);
+		world.SetJointLimits(revolute, true, -inf, inf);
+		world.SetJointBreakThresholds(weld, inf, inf);
+		world.Step();
+		Check(world.DiagnosticCount == 0 && !world.IsBodySleeping(a), "infinite caps accepted and wake");
+	}
+
+	private static void InvalidSetters()
+	{
+		PhysicsWorld world = new .(0);
+		defer delete world;
+		BodyId body = world.CreateBody(.(0, 0));
+		ShapeId shape = world.AddCircleShape(body, 0.5f);
+		BodyId stale = world.CreateBody(.(5, 0));
+		ShapeId staleShape = world.AddCircleShape(stale, 0.5f);
+		world.DestroyBody(stale);
+		world.Step();
+		uint64 hash = world.ComputeStateHash();
+
+		Check(!world.SetContinuous(stale, true), "stale continuous");
+		Expect(world, .InvalidBody, hash, "continuous", stale);
+		Check(!world.SetSnapToPlatform(stale, true), "stale snap");
+		Expect(world, .InvalidBody, hash, "snap", stale);
+		Check(!world.SetBodyEffectorMask(stale, 1), "stale mask");
+		Expect(world, .InvalidBody, hash, "effector mask", stale);
+		Check(!world.WakeBody(stale), "stale wake");
+		Expect(world, .InvalidBody, hash, "wake", stale);
+		Check(!world.SleepBody(stale), "stale sleep");
+		Expect(world, .InvalidBody, hash, "sleep", stale);
+		Check(!world.SetShapeContactEvents(staleShape, true), "stale contact events");
+		Expect(world, .InvalidShape, hash, "contact events");
+		Check(!world.SetShapeContactEvents(shape, true, -1.0f), "negative threshold");
+		Expect(world, .InvalidSettings, hash, "contact threshold");
+		Check(!world.SetShapeOneWay(shape, .(float.NaN, 0)), "NaN one-way");
+		Expect(world, .InvalidSettings, hash, "one-way");
+		Check(!world.SetShapeSurfaceVelocity(shape, float.PositiveInfinity), "infinite surface speed");
+		Expect(world, .InvalidSettings, hash, "surface velocity");
+		Check(!world.SetShapeEffector(staleShape, .()), "stale effector");
+		Expect(world, .InvalidShape, hash, "effector");
+		Check(world.GetBodyAABBBySlot(-1).max == .Zero && world.GetBodyAABBBySlot(1000).max == .Zero, "slot out of range");
 	}
 }

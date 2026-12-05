@@ -47,7 +47,7 @@ extension PhysicsWorld
 		{
 			int metaIndex;
 			if (!shapes.TryGetMeta(shapeId, out metaIndex) || !(forceThreshold >= 0.0f && forceThreshold < float.MaxValue))
-				return false;
+				return CheckShapeSetting(false, shapeId);
 			shapes.metas[metaIndex].reportContacts = reportContacts;
 			shapes.metas[metaIndex].forceThreshold = forceThreshold;
 			return true;
@@ -109,17 +109,24 @@ extension PhysicsWorld
 		int start = 0;
 		while (start < stepManifolds.Count)
 		{
-			ContactManifold head = stepManifolds[start];
+			var head = ref stepManifolds[start];
+			int first = start;
+			int end = start + 1;
+			while (end < stepManifolds.Count && stepManifolds[end].shapeA == head.shapeA && stepManifolds[end].shapeB == head.shapeB)
+				end++;
+			start = end;
+
+			ShapeMeta metaA = shapes.metas[head.shapeA];
+			ShapeMeta metaB = shapes.metas[head.shapeB];
+			if (!metaA.reportContacts && !metaB.reportContacts)
+				continue;
 			float impulseSum = 0.0f;
 			float impulseMax = 0.0f;
 			Vector2D total = .Zero;
 			Vector2D maxDirection = .Zero;
-			int end = start;
-			for (; end < stepManifolds.Count; end++)
+			for (int index = first; index < end; index++)
 			{
-				ContactManifold manifold = stepManifolds[end];
-				if (manifold.shapeA != head.shapeA || manifold.shapeB != head.shapeB)
-					break;
+				var manifold = ref stepManifolds[index];
 				for (int i = 0; i < manifold.pointCount; i++)
 				{
 					float impulse = manifold.points[i].normalImpulse * solverTunables.subSteps;
@@ -132,12 +139,7 @@ extension PhysicsWorld
 					}
 				}
 			}
-			start = end;
 
-			ShapeMeta metaA = shapes.metas[head.shapeA];
-			ShapeMeta metaB = shapes.metas[head.shapeB];
-			if (!metaA.reportContacts && !metaB.reportContacts)
-				continue;
 			float threshold = float.MaxValue;
 			if (metaA.reportContacts)
 				threshold = metaA.forceThreshold;

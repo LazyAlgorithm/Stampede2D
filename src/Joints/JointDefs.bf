@@ -8,6 +8,7 @@ namespace Stampede2D.Joints;
 // directly; FromWorldAnchors() converts a pair of world-space anchors into the
 // local form using the body transforms at creation time. bodyB == Invalid means
 // the joint is anchored to the fixed world point worldAnchorB.
+[System.Reflect(.NonStaticFields)]
 public struct DistanceJointDef
 {
 	public BodyId bodyA;
@@ -128,6 +129,7 @@ public struct DistanceJointDef
 // become coincident; the relative angle may be limited and/or driven by a motor.
 // bodyB == Invalid anchors the joint to worldAnchorB, in which case the joint
 // angle follows body A's rotation relative to the captured reference angle.
+[System.Reflect(.NonStaticFields)]
 public struct RevoluteJointDef
 {
 	public BodyId bodyA;
@@ -312,6 +314,7 @@ public struct SimpleMotorDef
 // axis, the relative angle is held at referenceAngle, and the translation along
 // the axis may be limited and/or driven by a motor. localAxisA is a direction in
 // body A's local space; FromWorldAnchor() converts a world axis into it.
+[System.Reflect(.NonStaticFields)]
 public struct PrismaticJointDef
 {
 	public BodyId bodyA;
@@ -397,6 +400,7 @@ public struct PrismaticJointDef
 // axle, the spring row along the axis is the suspension, and the motor drives
 // the relative angular velocity. localAxisA is the suspension direction in body
 // A's local space; FromWorldAnchor() converts a world axis into it.
+[System.Reflect(.NonStaticFields)]
 public struct WheelJointDef
 {
 	public BodyId bodyA;
@@ -480,6 +484,7 @@ public struct WheelJointDef
 // the bodies move as one rigid body. A positive stiffness/damping pair turns
 // every row soft (deflect-and-recover). bodyB == Invalid anchors the joint to
 // the fixed world point worldAnchorB.
+[System.Reflect(.NonStaticFields)]
 public struct WeldJointDef
 {
 	public BodyId bodyA;
@@ -547,6 +552,7 @@ public struct WeldJointDef
 // angular velocity, each clamped by maxForce * dt / maxTorque * dt. The joint
 // adds no position constraint. bodyB == Invalid anchors the linear rows to the
 // fixed world point worldAnchorB.
+[System.Reflect(.NonStaticFields)]
 public struct FrictionJointDef
 {
 	public BodyId bodyA;
@@ -610,6 +616,7 @@ public struct FrictionJointDef
 
 // Authoring data for a Mouse (drag) joint. The body-local anchor is pulled
 // towards the world-space target by two soft rows; maxForce caps the impulse.
+[System.Reflect(.NonStaticFields)]
 public struct MouseJointDef
 {
 	public BodyId body;
@@ -650,6 +657,7 @@ public struct MouseJointDef
 // and constant may be supplied explicitly (a negative value derives it from the
 // two lengths). The pulley always connects two live bodies. FromWorldAnchors()
 // converts the two world-space body anchor points into the local form.
+[System.Reflect(.NonStaticFields)]
 public struct PulleyJointDef
 {
 	public BodyId bodyA;
@@ -721,6 +729,7 @@ public struct PulleyJointDef
 // the current transforms at creation. Creation fails (returns JointId.Invalid)
 // when either reference is missing, is not a Revolute/Prismatic joint, or names
 // the same moving body twice.
+[System.Reflect(.NonStaticFields)]
 public struct GearJointDef
 {
 	public JointId jointA;
@@ -754,6 +763,7 @@ public struct GearJointDef
 // converts a world-space groove segment plus world anchor into the local form,
 // and an invalid body B turns the moving anchor into the fixed world point
 // worldAnchorB.
+[System.Reflect(.NonStaticFields)]
 public struct GrooveJointDef
 {
 	public BodyId bodyA;
@@ -822,6 +832,7 @@ public struct GrooveJointDef
 // while backward rotation is blocked at the current tooth. `pitch` is the tooth
 // spacing in radians and `phase` shifts the tooth pattern; both are stored in
 // the relative-angle frame defined by referenceAngle.
+[System.Reflect(.NonStaticFields)]
 public struct RatchetJointDef
 {
 	public BodyId bodyA;
@@ -859,6 +870,7 @@ public struct RatchetJointDef
 // local X and Y translation and the relative angle. The Default() leaves every
 // degree of freedom free; Hinge() and Slider() build the two common
 // compositions used by the tests.
+[System.Reflect(.NonStaticFields)]
 public struct GenericJointDef
 {
 	public BodyId bodyA;

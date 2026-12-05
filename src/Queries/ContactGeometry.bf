@@ -9,7 +9,7 @@ namespace Stampede2D;
 
 // Speculative contacts and internal-edge removal (see SolverSettings). Both
 // build contacts by clipping one convex core against a face of another.
-// shortcut: Step only; RefreshContacts, probes and CCD sweeps still see raw geometry.
+// RefreshContacts and probes still see raw geometry.
 extension PhysicsWorld
 {
 	// (mover slot << 32 | static slot) of this tick's candidate pairs, ascending.
@@ -188,30 +188,50 @@ extension PhysicsWorld
 				high = middle;
 		}
 
-		ConvexProxy proxy = default;
 		for (int i = low; i < staticNeighbors.Count && (staticNeighbors[i] >> 32) == (uint64)mover; i++)
 		{
 			int body = (int)(staticNeighbors[i] & 0xFFFFFFFF);
-			for (int shape = shapes.GetFirstShapeIndex(body); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
-			{
-				var meta = ref shapes.metas[shape];
-				if (shape == tileShape || meta.isSensor || (meta.type != .Box && meta.type != .Polygon))
-					continue;
-				Vector2D front;
-				BuildShapeProxy(shape, 0, point, ref proxy, out front);
-				bool inside = true;
-				for (int face = 0; face < proxy.count && inside; face++)
-					inside = Vector2D.Dot(FaceNormal(ref proxy, face), -proxy.points[face]) <= proxy.radius;
-				if (inside)
-					return true;
-			}
+			if (StaticTileCovers(body, tileShape, point))
+				return true;
+		}
+		return false;
+	}
+
+	private bool StaticTileCovers(int body, int tileShape, Vector2D point, int moverShape = -1)
+	{
+		ConvexProxy proxy = default;
+		for (int shape = shapes.GetFirstShapeIndex(body); shape >= 0; shape = shapes.GetNextShapeIndex(shape))
+		{
+			var meta = ref shapes.metas[shape];
+			if (shape == tileShape || meta.isSensor || (meta.type != .Box && meta.type != .Polygon))
+				continue;
+			if (moverShape >= 0 && !meta.filter.Normalized.ShouldCollide(shapes.metas[moverShape].filter.Normalized))
+				continue;
+			BuildShapeProxy(shape, 0, point, ref proxy, let front);
+			bool inside = true;
+			for (int face = 0; face < proxy.count && inside; face++)
+				inside = Vector2D.Dot(FaceNormal(ref proxy, face), -proxy.points[face]) <= proxy.radius;
+			if (inside)
+				return true;
+		}
+		return false;
+	}
+
+	private bool CcdTileFaceCovered(int mover, int moverShape, int tile, Vector2D point)
+	{
+		treeBroadphase.QueryAABB(.(point, point), ccdTileCandidates);
+		for (int body in ccdTileCandidates)
+		{
+			if (storage.flags[body].HasFlag(.IsStatic) && !joints.SuppressesContact(mover, body)
+				&& StaticTileCovers(body, tile, point, moverShape))
+				return true;
 		}
 		return false;
 	}
 
 	// A contact against a static tile whose normal leans into a covered face is
 	// rebuilt against the best exposed face. False when nothing is left of it.
-	private bool RemoveInternalEdge(ref ContactManifold manifold)
+	private bool RemoveInternalEdge(ref ContactManifold manifold, bool continuous = false)
 	{
 		int indexA;
 		int indexB;
@@ -242,7 +262,8 @@ extension PhysicsWorld
 		{
 			Vector2D outward = FaceNormal(ref face, i);
 			Vector2D middle = (face.points[i] + face.points[(i + 1) % face.count]) * 0.5f;
-			if (!IsCovered(mover, tile, origin + middle + outward * (face.radius + PhysicsSettings.LinearSlop * 2.0f)))
+			Vector2D probe = origin + middle + outward * (face.radius + PhysicsSettings.LinearSlop * 2.0f);
+			if (continuous ? !CcdTileFaceCovered(mover, other, tile, probe) : !IsCovered(mover, tile, probe))
 				continue;
 			covered |= 1UL << i;
 			leansIn |= Vector2D.Dot(outward, normal) > 0.01f;

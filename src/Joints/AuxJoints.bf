@@ -35,6 +35,7 @@ public struct AuxJoint
 // queued Create* commands. Typed defs (DampedRotarySpringDef, RotaryLimitDef,
 // SimpleMotorDef) convert into this fixed-size value so the command queue stays
 // a plain copyable record.
+[System.Reflect(.NonStaticFields)]
 public struct AuxJointDef
 {
 	public JointType type;
@@ -135,6 +136,7 @@ public struct MotorJoint
 // frame and angularOffset is the target B - A rotation. correctionFactor 0
 // keeps the rows velocity-only; 1 removes the whole pose error in one tick's
 // velocity bias (capped internally). maxForce/maxTorque cap each row's impulse.
+[System.Reflect(.NonStaticFields)]
 public struct MotorJointDef
 {
 	public BodyId bodyA;
