@@ -188,6 +188,7 @@ public class ParticleFluidScene : ShowcaseScene
 	private const float GateTravel = 1.3f;
 	private const int GateLiftTicks = 60;
 	private const float VelocityRetention = 0.97f;
+	private const float MaxRiseSpeed = 0.5f;
 	private const float GateWidth = 0.12f;
 
 	// The display field is independent of the solver's pressure kernel.
@@ -198,6 +199,7 @@ public class ParticleFluidScene : ShowcaseScene
 	private float[] density = new .[FieldWidth * FieldHeight] ~ delete _;
 	private Color[] pixels = new .[FieldWidth * FieldHeight] ~ delete _;
 	private Texture2D waterTexture;
+	private Vector2D[ParticleCount] previousPositions;
 
 	private readonly BodyId gate;
 	private bool lifting = false;
@@ -207,14 +209,14 @@ public class ParticleFluidScene : ShowcaseScene
 	{
 		viewScale = 240;
 		world.useWorldBounds = false;
-		world.gravity = .(0, -5.0f);
+		world.gravity = .(0, -3.5f);
 		var solver = world.solverSettings;
 		solver.subSteps = 2;
 		world.SetSolverSettings(solver);
 
 		FluidSettings settings = .{ particleCapacity = ParticleCount, pairCapacity = FluidStorage.MaxPairCapacity(ParticleCount),
 			boundaryCapacity = 4, contactCapacity = 512, friction = 0.2f,
-			parameters = .{ particleMass = 0.0064f, particleRadius = Radius, supportRadius = 0.20f, restDensity = 1, viscosity = 1 } };
+			parameters = .{ particleMass = 0.0064f, particleRadius = Radius, supportRadius = 0.20f, restDensity = 1.04f, viscosity = 1 } };
 		if (world.EnableFluids(settings) != .Success)
 			Runtime.FatalError("Could not enable the particle fluid.");
 		Boundary((TankLeft + TankRight) / 2, FloorY - WallThickness / 2, TankRight - TankLeft + 2 * WallThickness, WallThickness);
@@ -223,10 +225,18 @@ public class ParticleFluidScene : ShowcaseScene
 		gate = Boundary(GateX, FloorY + GateHeight / 2, GateWidth, GateHeight, friction: 0);
 		world.SetMotion(gate, .Kinematic);
 
+		const float spacing = 2 * Radius;
 		for (int y < Rows)
+		{
+			float startX = TankLeft + Radius + 0.015f + (y % 2) * spacing / 2;
 			for (int x < Columns)
-				if (world.CreateFluidParticle(.(TankLeft + Radius + 0.08f * x, FloorY + Radius + 0.08f * y), .Zero, ?) != .Success)
+			{
+				Vector2D position = .(startX + spacing * x, FloorY + Radius + spacing * y);
+				if (world.CreateFluidParticle(position, .Zero, ?) != .Success)
 					Runtime.FatalError("Could not fill the fluid tank.");
+				previousPositions[y * Columns + x] = position;
+			}
+		}
 	}
 
 	private BodyId Boundary(float x, float y, float width, float height, float friction = 0.6f)
@@ -259,9 +269,30 @@ public class ParticleFluidScene : ShowcaseScene
 
 		// Damp tank slosh between ticks. The fluid step still resolves pressure and rigid contacts.
 		for (int i < ParticleCount)
-			if (world.TryGetFluidParticleAt(i, let handle, let particle))
-				world.SetFluidParticle(handle, particle.definition.position, particle.definition.velocity * VelocityRetention);
+		{
+			if (!world.TryGetFluidParticleAt(i, let handle, let particle))
+				continue;
+			previousPositions[i] = particle.definition.position;
+			world.SetFluidParticle(handle, particle.definition.position, particle.definition.velocity * VelocityRetention);
+		}
 		base.Tick();
+
+		// Pressure projection can kick a particle upward, especially beside a wall.
+		// Limit that rise in the display tank while retaining sideways flow and falls.
+		for (int i < ParticleCount)
+		{
+			if (!world.TryGetFluidParticleAt(i, let handle, let particle))
+				continue;
+			var position = particle.definition.position;
+			var velocity = particle.definition.velocity;
+			float highest = previousPositions[i].y + MaxRiseSpeed * Dt;
+			if (position.y > highest || velocity.y > MaxRiseSpeed)
+			{
+				position.y = Math.Min(position.y, highest);
+				velocity.y = Math.Min(velocity.y, MaxRiseSpeed);
+				world.SetFluidParticle(handle, position, velocity);
+			}
+		}
 	}
 
 	public float GateOpening => PositionOf(gate).y - FloorY - GateHeight / 2;
@@ -293,14 +324,14 @@ public class ParticleFluidScene : ShowcaseScene
 		float scale = viewScale / SamplesPerMeter;
 		DrawRectangleGradientV((.)origin.x, (.)origin.y, (.)(FieldWidth * scale), (.)(FieldHeight * scale),
 			.(244, 249, 253, 255), .(217, 232, 241, 255));
-		UpdateWaterTexture();
+		UpdateWaterTexture(alpha);
 		DrawTextureEx(waterTexture, origin, 0, scale, WHITE);
 		base.Draw(alpha);
 		float gateBottom = FloorY + GateOpening;
 		Line(.(GateX, gateBottom), .(GateX, gateBottom + GateHeight), ORANGE);
 	}
 
-	private void UpdateWaterTexture()
+	private void UpdateWaterTexture(float alpha)
 	{
 		for (int i < density.Count)
 			density[i] = 0;
@@ -310,7 +341,7 @@ public class ParticleFluidScene : ShowcaseScene
 		{
 			if (!world.TryGetFluidParticleAt(i, ?, let particle))
 				continue;
-			let position = particle.definition.position;
+			let position = Vector2D.Lerp(previousPositions[i], particle.definition.position, alpha);
 			float centerX = (position.x - TankLeft) * SamplesPerMeter;
 			float centerY = (FloorY + TankHeight - position.y) * SamplesPerMeter;
 			int minX = Math.Max((int)Math.Floor(centerX - KernelRadius), 0);
@@ -342,7 +373,8 @@ public class ParticleFluidScene : ShowcaseScene
 			{
 				int index = y * FieldWidth + x;
 				float value = gateColumn && y >= gateTop && y < gateBottom ? 0 : density[index];
-				float coverage = Math.Clamp((value - 0.58f) / 0.42f, 0, 1);
+				// An isolated particle contributes at most 1, so only overlapping kernels are visible.
+				float coverage = Math.Clamp((value - 1.02f) / 0.48f, 0, 1);
 				depth = coverage > 0 ? depth + 1 : 0;
 				// The highlighted rim shades into darker water below the surface.
 				float shade = Math.Clamp((depth - 1) / 9.0f, 0, 1);

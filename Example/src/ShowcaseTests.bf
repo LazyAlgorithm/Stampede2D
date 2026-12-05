@@ -5,7 +5,7 @@ using Stampede2D.Bodies;
 
 namespace Example;
 
-// Builds every showcase scene, drives it 600 ticks without a window and checks
+// Builds every showcase scene, drives it without a window and checks
 // that the feature it shows actually happens. Run with `Example --test-showcase`.
 public static class ShowcaseTests
 {
@@ -60,7 +60,7 @@ public static class ShowcaseTests
 			scene.Tick();
 	}
 
-	// Exactly `Ticks` calls to Tick() per scene, toggles included.
+	// Drive each scene through its controls and physics transitions.
 	private static void Drive(ShowcaseScene scene)
 	{
 		if (let platforms = scene as PlatformScene)
@@ -238,40 +238,7 @@ public static class ShowcaseTests
 				"cloth: torn panels retain their vertices and pins");
 		}
 		else if (let dam = scene as ParticleFluidScene)
-		{
-			Run(scene, 60);
-			Check(scene.world.TryGetFluidStatus(let before) && before.result == .Success && before.boundaryCount == 4
-				&& FluidParticlesPastGate(scene) == 0, "particle fluid: gate retains the water");
-			scene.Press(' ');
-			bool solved = true;
-			bool contacted = false;
-			float peakRise = 0;
-			float settledSpeed = 0;
-			for (int i < Ticks - 60)
-			{
-				scene.Tick();
-				solved &= scene.world.TryGetFluidStatus(let status) && status.result == .Success
-					&& status.particles.count == ParticleFluidScene.ParticleCount && status.boundaryCount == 4;
-				contacted |= status.contactCount > 0;
-				if (i == 29)
-					Check(dam.GateOpening > 0.5f && dam.GateOpening < 0.8f, "particle fluid: gate rises gradually");
-				if (i < 180)
-					for (int particleIndex < ParticleFluidScene.ParticleCount)
-						if (scene.world.TryGetFluidParticleAt(particleIndex, ?, let particle)
-							&& particle.definition.position.x > ParticleFluidScene.GateX)
-							peakRise = Math.Max(peakRise, particle.definition.velocity.y);
-			}
-			for (int i < ParticleFluidScene.ParticleCount)
-				if (scene.world.TryGetFluidParticleAt(i, ?, let particle))
-					settledSpeed += particle.definition.velocity.LengthSquared;
-			settledSpeed = Math.Sqrt(settledSpeed / ParticleFluidScene.ParticleCount);
-			Check(peakRise < 1.0f && settledSpeed < 0.25f,
-				scope $"particle fluid: controlled splash and settling (rise {peakRise:F2} m/s, settled RMS {settledSpeed:F2} m/s)");
-			int released = FluidParticlesPastGate(scene);
-			Check(solved && contacted && dam.GateOpening > 1 && released > ParticleFluidScene.ParticleCount / 3
-				&& scene.LineCount(.Fluids) > 0,
-				scope $"particle fluid: water spreads through the open gate ({released} particles past it)");
-		}
+			DriveDam(dam);
 		else if (let fracture = scene as FractureScene)
 		{
 			Run(scene, 60);
@@ -293,11 +260,89 @@ public static class ShowcaseTests
 		else
 			Run(scene, Ticks);
 	}
-	private static int FluidParticlesPastGate(ShowcaseScene scene)
+	private struct DamRise
+	{
+		public float speed;
+		public float distance;
+	}
+
+	private static void DriveDam(ParticleFluidScene dam)
+	{
+		const int closedTicks = 180;
+		float[ParticleFluidScene.ParticleCount] previousY = default;
+		for (int i < previousY.Count)
+		{
+			dam.world.TryGetFluidParticleAt(i, ?, let particle);
+			previousY[i] = particle.definition.position.y;
+		}
+
+		DamRise closed = default;
+		for (int i < closedTicks)
+		{
+			dam.Tick();
+			SampleDamRise(dam, previousY, ref closed);
+		}
+		CheckDamRise(closed, "closed gate");
+		Check(dam.world.TryGetFluidStatus(let before) && before.result == .Success && before.boundaryCount == 4
+			&& FluidParticlesPastGate(dam) == 0, "particle fluid: gate retains the water");
+
+		dam.Press(' ');
+		DamRise[3] open = default;
+		bool solved = true;
+		bool contacted = false;
+		for (int i < Ticks - 60)
+		{
+			dam.Tick();
+			solved &= dam.world.TryGetFluidStatus(let status) && status.result == .Success
+				&& status.particles.count == ParticleFluidScene.ParticleCount && status.boundaryCount == 4;
+			contacted |= status.contactCount > 0;
+			if (i == 29)
+				Check(dam.GateOpening > 0.5f && dam.GateOpening < 0.8f, "particle fluid: gate rises gradually");
+
+			int phase = i < 60 ? 0 : i < 180 ? 1 : 2;
+			SampleDamRise(dam, previousY, ref open[phase]);
+		}
+		CheckDamRise(open[0], "gate lift");
+		CheckDamRise(open[1], "release");
+		CheckDamRise(open[2], "settling");
+
+		float squaredSpeed = 0;
+		for (int i < ParticleFluidScene.ParticleCount)
+			if (dam.world.TryGetFluidParticleAt(i, ?, let particle))
+				squaredSpeed += particle.definition.velocity.LengthSquared;
+		float settledSpeed = Math.Sqrt(squaredSpeed / ParticleFluidScene.ParticleCount);
+		Check(settledSpeed < 0.25f, scope $"particle fluid: settled RMS speed {settledSpeed:F2} m/s");
+
+		int released = FluidParticlesPastGate(dam);
+		Check(solved && contacted && dam.GateOpening > 1 && released > ParticleFluidScene.ParticleCount / 3
+			&& dam.LineCount(.Fluids) > 0,
+			scope $"particle fluid: water spreads through the open gate ({released} particles past it)");
+	}
+
+	private static void SampleDamRise(ParticleFluidScene dam, Span<float> previousY, ref DamRise rise)
+	{
+		for (int i < previousY.Length)
+		{
+			if (!dam.world.TryGetFluidParticleAt(i, ?, let particle))
+				continue;
+			float height = particle.definition.position.y;
+			rise.speed = Math.Max(rise.speed, particle.definition.velocity.y);
+			rise.distance = Math.Max(rise.distance, height - previousY[i]);
+			previousY[i] = height;
+		}
+	}
+
+	private static void CheckDamRise(DamRise rise, StringView phase)
+	{
+		Check(rise.speed <= 0.51f && rise.distance < 0.009f,
+			scope $"particle fluid, {phase}: up to {rise.speed:F2} m/s and {rise.distance:F4} m of rise per tick");
+	}
+
+	private static int FluidParticlesPastGate(ParticleFluidScene dam)
 	{
 		int count = 0;
 		for (int i < ParticleFluidScene.ParticleCount)
-			if (scene.world.TryGetFluidParticleAt(i, ?, let particle) && particle.definition.position.x > ParticleFluidScene.GateX)
+			if (dam.world.TryGetFluidParticleAt(i, ?, let particle) && particle.definition.position.x > ParticleFluidScene.GateX)
 				count++;
 		return count;
 	}
