@@ -169,9 +169,6 @@ public static class ConfigFingerprintTests
 		world.hostBehaviorId = 7UL << 32; Changed("hostBehaviorId high word");
 		world.hostBehaviorId = 0;
 		Check(world.ComputeConfigFingerprint() == seen[0], "policies revert");
-
-		world.broadphaseKind = .SAP;
-		Check(world.ComputeConfigFingerprint() == seen[0], "broadphase kind is not configuration");
 	}
 
 	private static void HostOwned()
@@ -221,7 +218,6 @@ public static class ConfigFingerprintTests
 			world.hostBehaviorId = 42;
 			Build(world);
 		}
-		threaded.broadphaseKind = .SAP;
 		uint64 fingerprint = inlined.ComputeConfigFingerprint();
 		Check(threaded.ComputeConfigFingerprint() == fingerprint, "worker count does not matter");
 		for (int tick < 120)

@@ -269,32 +269,28 @@ public static class RaycastTests
 	// The tree must follow shapes added, removed, moved and restored between casts.
 	private static void TestFreshness()
 	{
-		for (BroadphaseKind kind in BroadphaseKind[2](.SAP, .Tree))
-		{
-			PhysicsWorld world = NewWorld();
-			defer delete world;
-			world.broadphaseKind = kind;
-			Vector2D right = .(1.0f, 0.0f);
+		PhysicsWorld world = NewWorld();
+		defer delete world;
+		Vector2D right = .(1.0f, 0.0f);
 
-			ExpectMiss(world, .Zero, right, 100.0f, "empty world");
-			Rigidbody body = world.AddBody(.(5.0f, 0.0f), mass: 1.0f);
-			ShapeId shape = body.AddCircleShape(1.0f);
-			Expect(world, .Zero, right, 4.0f, -right, "added without a step");
-			world.SaveSnapshot();
+		ExpectMiss(world, .Zero, right, 100.0f, "empty world");
+		Rigidbody body = world.AddBody(.(5.0f, 0.0f), mass: 1.0f);
+		ShapeId shape = body.AddCircleShape(1.0f);
+		Expect(world, .Zero, right, 4.0f, -right, "added without a step");
+		world.SaveSnapshot();
 
-			world.SetVelocity(body.id, .(60.0f, 0.0f));
-			for (int i = 0; i < 20; i++)
-				world.Step(Dt);
-			RayHit hit = .();
-			Check(world.Raycast(.Zero, right, 100.0f, ref hit) == 1 && hit.distance > 20.0f, "follows a moving body");
-
-			world.RestoreSnapshot();
-			Expect(world, .Zero, right, 4.0f, -right, "after restore");
-
-			world.RemoveShape(shape);
+		world.SetVelocity(body.id, .(60.0f, 0.0f));
+		for (int i = 0; i < 20; i++)
 			world.Step(Dt);
-			ExpectMiss(world, .Zero, right, 100.0f, "after removal");
-		}
+		RayHit hit = .();
+		Check(world.Raycast(.Zero, right, 100.0f, ref hit) == 1 && hit.distance > 20.0f, "follows a moving body");
+
+		world.RestoreSnapshot();
+		Expect(world, .Zero, right, 4.0f, -right, "after restore");
+
+		world.RemoveShape(shape);
+		world.Step(Dt);
+		ExpectMiss(world, .Zero, right, 100.0f, "after removal");
 	}
 
 	private static uint64 CastHash(int32 workers)
@@ -302,7 +298,6 @@ public static class RaycastTests
 		PhysicsWorld world = NewWorld(workers);
 		defer delete world;
 		world.gravity = .(0.0f, -10.0f);
-		world.broadphaseKind = .Tree;
 
 		Static(world, .(0.0f, -1.0f)).AddBoxShape(60.0f, 1.0f);
 		for (int i = 0; i < 200; i++)

@@ -429,7 +429,6 @@ public class TileScene : ShowcaseScene
 
 	public this()
 	{
-		world.broadphaseKind = .Tree;
 		// One body per tile; the surface is at y = 2.
 		for (int row < Rows)
 			for (int column < Columns)

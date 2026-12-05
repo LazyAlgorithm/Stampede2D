@@ -78,7 +78,7 @@ public struct PhysicsCounters
 	public int manifolds;
 	public int colors;
 	public int joints;
-	public int treeNodes; // current only with the tree broadphase or after a query
+	public int treeNodes; // current after a step or a query
 	public int queries; // since the last Step() began
 }
 
@@ -438,7 +438,7 @@ extension PhysicsWorld
 				if (!storage.flags[i].HasFlag(.IsStatic) && !storage.IsSleeping(i))
 					counters.awakeBodies++;
 			}
-			counters.pairs = ActivePairs.Count;
+			counters.pairs = treeBroadphase.pairs.Count;
 			counters.manifolds = stepManifolds.Count;
 			counters.colors = constraintGraph.ColorCount;
 			counters.joints = GetJointCount();
@@ -465,7 +465,6 @@ extension PhysicsWorld
 			shapes.tokens.Reserve(colliders);
 			joints.metas.Reserve(jointCount);
 			joints.tokens.Reserve(jointCount);
-			broadphase.pairs.Reserve(pairs);
 			treeBroadphase.pairs.Reserve(pairs);
 			stepManifolds.Reserve(pairs);
 			coloringItems.Reserve(pairs + jointCount);
@@ -483,7 +482,7 @@ extension PhysicsWorld
 			stats.bodyBytes = storage.MemoryBytes();
 			stats.shapeBytes = shapes.MemoryBytes();
 			stats.jointBytes = joints.MemoryBytes() + jointSolver.MemoryBytes() + MemorySize.Of(jointEvents.breakEvents);
-			stats.broadphaseBytes = broadphase.MemoryBytes() + treeBroadphase.MemoryBytes() + MemorySize.Of(queryCandidates);
+			stats.broadphaseBytes = treeBroadphase.MemoryBytes() + MemorySize.Of(queryCandidates);
 			stats.contactBytes = MemorySize.Of(stepManifolds) + MemorySize.Of(warmStartImpulses)
 				+ manifoldCache.Count * (sizeof(uint64) + strideof(ContactManifold))
 				+ MemorySize.Of(pairStates) + MemorySize.Of(nextPairStates) + MemorySize.Of(observedPairs) + MemorySize.Of(sweptSensors)

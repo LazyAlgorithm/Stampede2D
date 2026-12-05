@@ -44,13 +44,11 @@ public static class ContinuousTests
 	private struct CcdConfiguration
 	{
 		public int32 workers;
-		public BroadphaseKind broadphase;
 		public bool fixedOnly;
 
 		public PhysicsWorld CreateWorld()
 		{
 			PhysicsWorld world = NewWorld(workers);
-			world.broadphaseKind = broadphase;
 			world.fixedOnlyAutomaticCcd = fixedOnly;
 			return world;
 		}
@@ -60,32 +58,29 @@ public static class ContinuousTests
 	{
 		for (bool fixedOnly in bool[2](false, true))
 		{
-			for (BroadphaseKind broadphase in BroadphaseKind[2](.SAP, .Tree))
+			for (int32 workers in int32[5](0, 1, 2, 4, 7))
 			{
-				for (int32 workers in int32[5](0, 1, 2, 4, 7))
-				{
-					CcdConfiguration config = .() { workers = workers, broadphase = broadphase, fixedOnly = fixedOnly };
-					int firstCheck = checks;
-					int firstFailure = failures;
-					TestAngularBar(config);
-					TestAngularPartners(config);
-					TestAngularSidedness(config);
-					TestResidualImpacts(config);
-					TestMovingImpactResweep(config);
-					TestRelativeMotionPolicy(config);
-					TestPrescribedMotionAndTeleport(config);
-					TestTargetAgainstBullet(config);
-					TestRisingPlatformTarget(config);
-					TestTargetSensorTransits(config);
-					TestTargetSensorCutoff(config);
-					TestCompoundClipping(config);
-					TestSweptSensorOrderAndCutoff(config);
-					TestOneSidedTravel(config);
-					TestTinyStepReferences(config);
-					TestGrazingSensor(config);
-					TestSleepingPartner(config);
-					Console.WriteLine(scope $"CCD matrix fixedOnly={fixedOnly} broadphase={broadphase} workers={workers}: {checks - firstCheck} checks, {failures - firstFailure} failures");
-				}
+				CcdConfiguration config = .() { workers = workers, fixedOnly = fixedOnly };
+				int firstCheck = checks;
+				int firstFailure = failures;
+				TestAngularBar(config);
+				TestAngularPartners(config);
+				TestAngularSidedness(config);
+				TestResidualImpacts(config);
+				TestMovingImpactResweep(config);
+				TestRelativeMotionPolicy(config);
+				TestPrescribedMotionAndTeleport(config);
+				TestTargetAgainstBullet(config);
+				TestRisingPlatformTarget(config);
+				TestTargetSensorTransits(config);
+				TestTargetSensorCutoff(config);
+				TestCompoundClipping(config);
+				TestSweptSensorOrderAndCutoff(config);
+				TestOneSidedTravel(config);
+				TestTinyStepReferences(config);
+				TestGrazingSensor(config);
+				TestSleepingPartner(config);
+				Console.WriteLine(scope $"CCD matrix fixedOnly={fixedOnly} workers={workers}: {checks - firstCheck} checks, {failures - firstFailure} failures");
 			}
 		}
 	}
@@ -510,12 +505,11 @@ public static class ContinuousTests
 	private static void TestAngularAudit()
 	{
 		uint64 expected = 0;
-		for (int configuration < 4)
+		for (int configuration < 2)
 		{
 			int32 workers = (configuration & 1) == 0 ? 0 : 4;
 			PhysicsWorld world = NewWorld(workers);
 			defer delete world;
-			world.broadphaseKind = configuration < 2 ? .Tree : .SAP;
 			Rigidbody bar = world.AddBody(.Zero);
 			bar.AddBoxShape(4.0f, 0.1f);
 			bar.angularDamping = 0.0f;
@@ -554,7 +548,7 @@ public static class ContinuousTests
 			if (configuration == 0)
 				expected = hash;
 			else
-				Check(hash == expected, "angular CCD state is bit-exact across worker counts and broadphases");
+				Check(hash == expected, "angular CCD state is bit-exact across worker counts");
 		}
 	}
 
@@ -608,45 +602,41 @@ public static class ContinuousTests
 			{
 				for (bool flag in bool[2](false, true))
 				{
-					for (BroadphaseKind broadphaseKind in BroadphaseKind[2](.SAP, .Tree))
+					// Head on, onto a tile seam, oblique, and spinning at several phases.
+					for (int shot = 0; shot < 8; shot++)
 					{
-						// Head on, onto a tile seam, oblique, and spinning at several phases.
-						for (int shot = 0; shot < 8; shot++)
+						PhysicsWorld world = NewWorld();
+						defer delete world;
+						AddWall(world, tiles);
+
+						Vector2D start = .(shot * 0.17f, shot == 1 ? 0.05f : 0.0f);
+						Vector2D velocity = shot == 2 ? .(Speed * 0.8f, Speed * 0.6f) : .(Speed, 0.0f);
+						Rigidbody body = AddShot(world, kind, start, velocity);
+						world.SetContinuous(body.id, flag);
+						if (shot >= 3)
 						{
-							PhysicsWorld world = NewWorld();
-							defer delete world;
-							world.broadphaseKind = broadphaseKind;
-							AddWall(world, tiles);
-
-							Vector2D start = .(shot * 0.17f, shot == 1 ? 0.05f : 0.0f);
-							Vector2D velocity = shot == 2 ? .(Speed * 0.8f, Speed * 0.6f) : .(Speed, 0.0f);
-							Rigidbody body = AddShot(world, kind, start, velocity);
-							world.SetContinuous(body.id, flag);
-							if (shot >= 3)
-							{
-								body.rotation = shot * 0.4f;
-								body.angularVelocity = (shot - 5) * 8.0f;
-							}
-
-							float energy = Energy(body);
-							float farthest = start.x;
-							bool gained = false;
-							for (int tick = 0; tick < 60; tick++)
-							{
-								float startX = body.position.x;
-								float velocityX = body.velocity.x;
-								world.Step(Dt);
-								world.GetCcdDiagnostics(let impacts, let unresolved, let exhausted, let first);
-								farthest = Math.Max(farthest, body.position.x);
-								if (impacts > 0)
-									farthest = Math.Max(farthest, startX + velocityX * Dt * (float)first);
-								gained |= Energy(body) > energy * 1.001f;
-							}
-							String name = scope $"{shapeNames[kind]} tiles={tiles} flag={flag} {broadphaseKind} shot {shot}";
-							Check(farthest < 5.0f && body.position.x < 5.0f, scope $"no tunnelling {name} (farthest {farthest})");
-							Check(!gained, scope $"no energy gain {name}");
-							Check(farthest > 4.5f, scope $"reached the wall {name} (farthest {farthest})");
+							body.rotation = shot * 0.4f;
+							body.angularVelocity = (shot - 5) * 8.0f;
 						}
+
+						float energy = Energy(body);
+						float farthest = start.x;
+						bool gained = false;
+						for (int tick = 0; tick < 60; tick++)
+						{
+							float startX = body.position.x;
+							float velocityX = body.velocity.x;
+							world.Step(Dt);
+							world.GetCcdDiagnostics(let impacts, let unresolved, let exhausted, let first);
+							farthest = Math.Max(farthest, body.position.x);
+							if (impacts > 0)
+								farthest = Math.Max(farthest, startX + velocityX * Dt * (float)first);
+							gained |= Energy(body) > energy * 1.001f;
+						}
+						String name = scope $"{shapeNames[kind]} tiles={tiles} flag={flag} shot {shot}";
+						Check(farthest < 5.0f && body.position.x < 5.0f, scope $"no tunnelling {name} (farthest {farthest})");
+						Check(!gained, scope $"no energy gain {name}");
+						Check(farthest > 4.5f, scope $"reached the wall {name} (farthest {farthest})");
 					}
 				}
 			}
@@ -1268,12 +1258,11 @@ public static class ContinuousTests
 	private static void TestTargetCommands()
 	{
 		uint64[4] expected = default;
-		for (int config < 4)
+		for (int config < 2)
 		{
 			bool singleWorker = (config % 2) == 0;
 			PhysicsWorld world = NewWorld(singleWorker ? 0 : 4);
 			defer delete world;
-			world.broadphaseKind = config < 2 ? .SAP : .Tree;
 			SolverSettings settings = world.solverSettings;
 			settings.subSteps = 4;
 			Check(world.SetSolverSettings(settings), "four-substep target profile accepted");
@@ -1313,7 +1302,7 @@ public static class ContinuousTests
 				expected = hashes;
 			else
 				for (int tick < hashes.Count)
-					Check(hashes[tick] == expected[tick], "target commands match across enqueue orders, broadphases and workers");
+					Check(hashes[tick] == expected[tick], "target commands match across enqueue orders and workers");
 		}
 	}
 
@@ -1436,11 +1425,10 @@ public static class ContinuousTests
 	}
 
 	// Fast mixed bodies in a closed arena of thin walls.
-	private static uint64 ArenaHash(int32 workers, BroadphaseKind broadphaseKind, ref int escaped)
+	private static uint64 ArenaHash(int32 workers, ref int escaped)
 	{
 		PhysicsWorld world = NewWorld(workers);
 		defer delete world;
-		world.broadphaseKind = broadphaseKind;
 		world.gravity = .(0.0f, -10.0f);
 		world.AddBody(.(0.0f, -8.0f), isStatic: true).AddBoxShape(16.1f, 0.1f);
 		world.AddBody(.(0.0f, 8.0f), isStatic: true).AddBoxShape(16.1f, 0.1f);
@@ -1476,10 +1464,8 @@ public static class ContinuousTests
 	{
 		int escapedSingle = 0;
 		int escapedMulti = 0;
-		int escapedTree = 0;
-		uint64 single = ArenaHash(0, .SAP, ref escapedSingle);
-		Check(single == ArenaHash(4, .SAP, ref escapedMulti), "ST/MT hashes equal over 600 ticks");
-		Check(single == ArenaHash(4, .Tree, ref escapedTree), "SAP/Tree hashes equal over 600 ticks");
-		Check(escapedSingle + escapedMulti + escapedTree == 0, scope $"nothing leaves the arena ({escapedSingle} escaped)");
+		uint64 single = ArenaHash(0, ref escapedSingle);
+		Check(single == ArenaHash(4, ref escapedMulti), "ST/MT hashes equal over 600 ticks");
+		Check(escapedSingle + escapedMulti == 0, scope $"nothing leaves the arena ({escapedSingle} escaped)");
 	}
 }

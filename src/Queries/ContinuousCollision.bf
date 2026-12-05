@@ -142,7 +142,7 @@ extension PhysicsWorld
 			ccdBodies[i].end = .(storage.positions[i], storage.rotations[i]);
 		MarkCcdJointedBodies();
 
-		bool treeSynced = broadphaseKind == .Tree;
+		bool treeSynced = true; // The broadphase synced the tree this step.
 		double elapsed = 0.0;
 		double remainingFraction = 1.0;
 		int passes = 0;

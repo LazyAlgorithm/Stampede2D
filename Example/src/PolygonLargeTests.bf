@@ -105,6 +105,13 @@ public static class PolygonLargeTests
 			tooMany.Add(.(Math.Cos(angle), Math.Sin(angle)));
 		}
 		Check(!PolygonShape.FromPoints(Span<Vector2D>(tooMany.Ptr, tooMany.Count), out none), "65-vertex hull is rejected");
+
+		// Big enough to overflow an 8 MB stack if scratch lived there.
+		List<Vector2D> huge = new .();
+		defer delete huge;
+		for (int i < 1000000)
+			huge.Add(.((i & 1) != 0 ? 1.0f : 0.0f, (i & 2) != 0 ? 1.0f : 0.0f));
+		Check(PolygonShape.FromPoints(Span<Vector2D>(huge.Ptr, huge.Count), out none) && none.count == 4, "a million points hull to a square");
 	}
 
 	// Rounded rectangle hull: 16 arc points per corner (up to 64 vertices).

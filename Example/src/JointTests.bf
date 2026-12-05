@@ -307,7 +307,7 @@ public static class JointDistanceTests
 
 			List<uint64> pairs = scope .();
 			world.ComputeBroadphasePairs(pairs);
-			uint64 key = BroadphaseSAP.MakePairKey((int)bodyA.id.index, (int)bodyB.id.index);
+			uint64 key = BroadphaseTree.MakePairKey((int)bodyA.id.index, (int)bodyB.id.index);
 			bool found = false;
 			for (int i = 0; i < pairs.Count; i++)
 			{

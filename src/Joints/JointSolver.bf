@@ -2409,7 +2409,7 @@ public class JointSolver
 			if (inverseK <= Epsilon)
 				continue;
 
-			float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+			float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 			if (invMassA != 0.0f)
 				storage.positions[indexA] = positionA + axis * (correction * invMassA);
@@ -2477,7 +2477,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+		float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -2528,7 +2528,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+		float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 		for (int i = 0; i < terms.count; i++)
 		{

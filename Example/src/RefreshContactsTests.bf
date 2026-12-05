@@ -20,8 +20,8 @@ public static class RefreshContactsTests
 		checks = 0;
 		failures = 0;
 
-		TestFollower(0, .SAP);
-		TestFollower(4, .Tree);
+		TestFollower(0);
+		TestFollower(4);
 		TestPeers();
 		TestTeleport();
 
@@ -56,11 +56,10 @@ public static class RefreshContactsTests
 
 	private static int PeerCount(PhysicsWorld world, Rigidbody body) => world.ProbeBodyContacts(world.GetBodyToken(body.id), .());
 
-	private static void TestFollower(int32 workers, BroadphaseKind broadphaseKind)
+	private static void TestFollower(int32 workers)
 	{
 		PhysicsWorld world = NewWorld(workers);
 		defer delete world;
-		world.broadphaseKind = broadphaseKind;
 
 		Rigidbody follower = AddCircle(world, .(0.0f, 0.0f));
 		world.SetMotion(follower.id, .Kinematic);

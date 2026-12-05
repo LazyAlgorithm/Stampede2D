@@ -160,10 +160,10 @@ extension PhysicsWorld
 	private void CollectStaticNeighbors()
 	{
 		staticNeighbors.Clear();
-		for (uint64 pairKey in ActivePairs)
+		for (uint64 pairKey in treeBroadphase.pairs)
 		{
-			int low = BroadphaseSAP.PairLowIndex(pairKey);
-			int high = BroadphaseSAP.PairHighIndex(pairKey);
+			int low = BroadphaseTree.PairLowIndex(pairKey);
+			int high = BroadphaseTree.PairHighIndex(pairKey);
 			bool lowStatic = storage.flags[low].HasFlag(.IsStatic);
 			if (lowStatic == storage.flags[high].HasFlag(.IsStatic))
 				continue;

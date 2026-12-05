@@ -40,7 +40,7 @@ extension PhysicsWorld
 				return false;
 
 			storage.UpdateAABBs();
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 			queryTreeStale = true;
 			int sliceCount = RunNarrowphase();
 			CaptureAwake();
@@ -158,7 +158,7 @@ extension PhysicsWorld
 		for (int read = 0; read < warmStartImpulses.Count; read++)
 		{
 			uint64 pairKey = warmStartImpulses[read].pairKey;
-			if (BroadphaseSAP.PairLowIndex(pairKey) != index && BroadphaseSAP.PairHighIndex(pairKey) != index)
+			if (BroadphaseTree.PairLowIndex(pairKey) != index && BroadphaseTree.PairHighIndex(pairKey) != index)
 				warmStartImpulses[write++] = warmStartImpulses[read];
 		}
 		if (write < warmStartImpulses.Count)

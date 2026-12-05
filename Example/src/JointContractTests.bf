@@ -21,11 +21,28 @@ public static class JointContractTests
 		Hinge();
 		Slider();
 		RopeAndSpring();
+		CorrectionCap();
 		Rejection();
 		Lifetime();
 		Parity();
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
+	}
+
+	// maxCorrection limits a distance joint that is too short as well as too long.
+	static void CorrectionCap()
+	{
+		for (float start in float[2](1.0f, 19.0f))
+		{
+			PhysicsWorld world = NewWorld();
+			defer delete world;
+			Pair(world, let a, let b, .(10, 0));
+			world.AddDistanceJoint(a, b, .Zero, .Zero, 10.0f);
+			world.SetPose(b, .(start, 0), 0.0f);
+			world.Step(1.0f / 60.0f);
+			float moved = Math.Abs(Position(world, b).x - start);
+			Check(moved > 0.0f && moved <= 0.7f, "distance correction is capped both ways");
+		}
 	}
 
 	static void Check(bool condition, StringView name)

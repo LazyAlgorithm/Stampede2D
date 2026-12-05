@@ -1432,7 +1432,7 @@ public class BodyStorage
 
 	// Broadphase-level filter: the body collides with a body-level filter derived
 	// from its first shape. Per-shape filters still apply inside narrowphase;
-	// this is the conservative body gate the SAP sweep uses.
+	// this is the conservative body gate the broadphase uses.
 	[Inline]
 	public CollisionFilter GetCollisionFilter(int index)
 	{

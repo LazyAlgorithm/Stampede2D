@@ -2,7 +2,7 @@
 
 A deterministic, multi-threaded **2D physics engine for [Beef](https://www.beeflang.org/)**.
 
-Stampede2D combines struct-of-arrays body storage, a dynamic AABB tree or sweep-and-prune broadphase, a
+Stampede2D combines struct-of-arrays body storage, a dynamic AABB tree broadphase, a
 warm-started sequential-impulse solver and a job-system-driven step pipeline. The core library
 has no rendering or platform dependencies, so the same world can drive a game client, a headless
 server, a lockstep netcode session or a test harness. The included `Example` project uses
@@ -1056,7 +1056,7 @@ its source and host. Compare timings only for matching scenes, worker counts and
 The step pipeline is laid out for cache locality and deterministic parallelism:
 
 1. Velocity integration over struct-of-arrays body slots.
-2. Parallel AABB refresh, then a serial sweep-and-prune broadphase.
+2. Parallel AABB refresh, then a serial AABB-tree broadphase.
 3. Narrowphase over disjoint candidate-pair slices, merged back in pair order.
 4. Serial wake propagation, contact/sensor event collection and greedy constraint-graph colouring.
 5. Colour-major constraints: serial warm start, parallel per-colour velocity iterations, parallel

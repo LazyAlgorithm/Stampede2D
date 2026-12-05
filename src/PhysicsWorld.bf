@@ -47,27 +47,10 @@ public class PhysicsWorld
 
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
-	private BroadphaseSAP broadphase = new .() ~ delete _;
 	private BroadphaseTree treeBroadphase = new .() ~ delete _;
 
-	// Selects the pair generator. Both emit identical ascending pairKey lists, so
-	// the choice never changes simulation results. Tree is the default: SAP is far
-	// slower on large worlds (docs/benchmarks.md).
-	public BroadphaseKind broadphaseKind = .Tree;
-
-	// Tree used for AABB/ray/shape candidate queries; maintained while
-	// broadphaseKind == .Tree.
+	// Tree used for AABB/ray/shape candidate queries.
 	public BroadphaseTree BroadphaseQueries => treeBroadphase;
-
-	private List<uint64> ActivePairs => broadphaseKind == .Tree ? treeBroadphase.pairs : broadphase.pairs;
-
-	private void UpdateBroadphase()
-	{
-		if (broadphaseKind == .Tree)
-			treeBroadphase.Update(storage, joints);
-		else
-			broadphase.Update(storage, joints);
-	}
 
 	// Persistent worker pool. It is created in the constructor (or recreated by
 	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
@@ -126,6 +109,7 @@ public class PhysicsWorld
 	// this tick and must not be allowed to wake further neighbours (that is what
 	// walked a whole settled pile awake, one contact ring at a time).
 	private List<bool> awakeAtMerge = new .() ~ delete _;
+	private int awakeRevision;
 
 	private uint64 tickCount = 0;
 
@@ -1912,7 +1896,7 @@ public class PhysicsWorld
 		{
 			int total = 0;
 			total += commands.GetBufferCapacity();
-			total += broadphase.GetBufferCapacity() + treeBroadphase.GetBufferCapacity();
+			total += treeBroadphase.GetBufferCapacity();
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity() + ccdSolver.GetBufferCapacity();
 			total += ccdBodies.Capacity + ccdCandidates.Capacity + ccdTileCandidates.Capacity + (ccdWitnesses?.Count ?? 0);
@@ -2364,19 +2348,19 @@ public class PhysicsWorld
 		}
 	}
 
-	// Recomputes the sweep-and-prune candidate pairs for the current state and
+	// Recomputes the broadphase candidate pairs for the current state and
 	// copies the deterministically sorted canonical keys into the caller's list.
-	// The headless SAP-vs-brute-force check uses this instead of the pairs from
+	// The headless brute-force check uses this instead of the pairs from
 	// the last Step(), whose sleep flags may have changed during the tick.
 	public int ComputeBroadphasePairs(List<uint64> destination)
 	{
 		using (syncMonitor.Enter())
 		{
 			storage.UpdateAABBs();
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 
 			destination.Clear();
-			List<uint64> active = ActivePairs;
+			List<uint64> active = treeBroadphase.pairs;
 			for (int i = 0; i < active.Count; i++)
 				destination.Add(active[i]);
 			return destination.Count;
@@ -2408,6 +2392,8 @@ public class PhysicsWorld
 		{
 			if (command.type != .Fracture || HasFractureQueueSpace())
 				commands.Enqueue(command);
+			else
+				Report(.InvalidSettings, "command ignored: fracture queue is full", command.body);
 		}
 	}
 
@@ -2580,7 +2566,7 @@ public class PhysicsWorld
 
 	// Advances the simulation by one fixed step:
 	//   1. parallel velocity integration (gravity/forces/damping),
-	//   2. parallel AABB refresh and serial sweep-and-prune broadphase,
+	//   2. parallel AABB refresh and serial tree broadphase,
 	//   3. parallel narrowphase slices merged in pair order,
 	//   4. serial wake propagation, events and greedy constraint-graph coloring,
 	//   5. color-major constraints, serial warm start, parallel per-color velocity
@@ -2630,7 +2616,7 @@ public class PhysicsWorld
 			}
 			BeginTimings();
 			ClearFractureEvents();
-			ApplyPendingCommands(tickCount, coupling: coupling);
+			ApplyPendingCommands(tickCount, coupling);
 			fluids?.CaptureStart();
 			storage.hasNewBodies = false;
 			queryTreeStale = true;
@@ -2665,10 +2651,10 @@ public class PhysicsWorld
 
 			EndStage(.VelocityIntegration);
 
-			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
+			// 2. AABB refresh (parallel), then the serial broadphase pass.
 			// Joints with collideConnected == false drop their pair here.
 			RefreshAABBs(&context);
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 
 			EndStage(.Broadphase);
 
@@ -2858,13 +2844,13 @@ public class PhysicsWorld
 	// Narrowphase of the current candidate pairs into workerManifolds; returns the slice count.
 	private int RunNarrowphase(float speculativeDistance = 0.0f)
 	{
-		int pairCount = ActivePairs.Count;
+		int pairCount = treeBroadphase.pairs.Count;
 		int sliceCount = ComputeSliceCount(pairCount);
 		PrepareSlices(pairCount, sliceCount);
 
 		NarrowphaseContext context = .();
 		context.storage = storage;
-		context.pairs = ActivePairs;
+		context.pairs = treeBroadphase.pairs;
 		context.slices = workerManifolds;
 		context.sliceStarts = sliceStarts;
 		context.world = this;
@@ -2925,8 +2911,8 @@ public class PhysicsWorld
 		for (int pairIndex = start; pairIndex < end; pairIndex++)
 		{
 			uint64 pairKey = context.pairs[pairIndex];
-			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
-			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+			int indexA = BroadphaseTree.PairLowIndex(pairKey);
+			int indexB = BroadphaseTree.PairHighIndex(pairKey);
 			if (NeverCollide(storage, indexA, indexB, context.world.reportFixedPairs))
 				continue;
 			int first = manifolds.Count;
@@ -2938,9 +2924,16 @@ public class PhysicsWorld
 
 	private void CaptureAwake()
 	{
-		int bodyCount = storage.generations.Count;
-		awakeAtMerge.Resize(bodyCount);
-		for (int i = 0; i < bodyCount; i++)
+		// Static and free slots stay false until slot membership changes.
+		if (awakeRevision != storage.staticRevision)
+		{
+			awakeAtMerge.Clear();
+			awakeAtMerge.Count = storage.generations.Count;
+			for (var awake in ref awakeAtMerge)
+				awake = false;
+			awakeRevision = storage.staticRevision;
+		}
+		for (int i in storage.MovingSlots)
 			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
 	}
 
@@ -3134,7 +3127,16 @@ public class PhysicsWorld
 			return;
 
 		if (!flags.HasFlag(.FreezeRotation))
-			storage.RotateAboutCom(index, storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime);
+		{
+			float rotation = storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime;
+			// Keeps the last finite angle, like a body past the coordinate limit.
+			if (!IsFinite(rotation))
+			{
+				StopOutOfWorld(storage, index);
+				return;
+			}
+			storage.RotateAboutCom(index, rotation);
+		}
 
 		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{
@@ -3164,13 +3166,18 @@ public class PhysicsWorld
 		Vector2D p = storage.positions[index];
 		if (!(Math.Abs(p.x) <= limit && Math.Abs(p.y) <= limit))
 		{
-			storage.flags[index] = storage.flags[index] | .OutOfWorld;
 			storage.positions[index] = .(Math.Clamp(p.x == p.x ? p.x : 0.0f, -limit, limit), Math.Clamp(p.y == p.y ? p.y : 0.0f, -limit, limit));
-			storage.velocities[index] = .Zero;
-			storage.angularVelocities[index] = 0.0f;
+			StopOutOfWorld(storage, index);
 			return false;
 		}
 		return true;
+	}
+
+	private static void StopOutOfWorld(BodyStorage storage, int index)
+	{
+		storage.flags[index] = storage.flags[index] | .OutOfWorld;
+		storage.velocities[index] = .Zero;
+		storage.angularVelocities[index] = 0.0f;
 	}
 
 	private static void UpdateAABBBody(void* rawContext, int32 index)
@@ -3194,32 +3201,48 @@ public class PhysicsWorld
 	// actually touches). An island sleeps atomically once every member has been
 	// resting for TimeToSleep, which is what stops a settled pile from waking
 	// itself forever.
-	private void BuildSleepUnions(int count)
+	// carried: join by the saved touching pairs instead of this step's manifolds.
+	private void BuildSleepUnions(int count, bool carried = false)
 	{
-
 		sleepParents.Resize(count);
 		sleepRootTimers.Resize(count);
 		sleepPinnedRoots.Resize(count);
-		for (int i = 0; i < count; i++)
+		// Only moving slots are ever joined or looked up.
+		for (int i in storage.MovingSlots)
 		{
 			sleepParents[i] = i;
 			sleepRootTimers[i] = float.MaxValue;
 			sleepPinnedRoots[i] = false;
 		}
 
-		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		if (carried)
 		{
-			ContactManifold manifold = stepManifolds[manifoldIndex];
-			int indexA;
-			int indexB;
-			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
-				continue;
-			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
-				continue;
-			if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
-				continue;
+			for (let pair in pairStates)
+			{
+				int indexA = (int)pair.slotA;
+				int indexB = (int)pair.slotB;
+				if (!pair.isSensor && indexA < count && indexB < count
+					&& storage.generations[indexA] == pair.generationA && storage.generations[indexB] == pair.generationB
+					&& CanAutoSleep(indexA) && CanAutoSleep(indexB))
+					UnionSleep(indexA, indexB);
+			}
+		}
+		else
+		{
+			for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+			{
+				ContactManifold manifold = stepManifolds[manifoldIndex];
+				int indexA;
+				int indexB;
+				if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+					continue;
+				if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+					continue;
+				if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
+					continue;
 
-			UnionSleep(indexA, indexB);
+				UnionSleep(indexA, indexB);
+			}
 		}
 
 		// Joint edges make a jointed pair one island, so half of it can never
@@ -3258,7 +3281,7 @@ public class PhysicsWorld
 
 	// Explicit sleep puts the body's whole contact/joint island to sleep, so
 	// neighbours are never left awake against a frozen body. Bodies with
-	// allowSleep == false refuse. Uses the previous tick's manifolds.
+	// allowSleep == false refuse. Uses the carried touching pairs, which saves keep.
 	private void SleepBodyIsland(BodyId id)
 	{
 		int target;
@@ -3266,7 +3289,7 @@ public class PhysicsWorld
 		if (!storage.TryGetIndex(id, out target) || !CanAutoSleep(target))
 			return;
 
-		BuildSleepUnions(count);
+		BuildSleepUnions(count, true);
 		int root = FindSleepRoot(target);
 		for (int i = 0; i < count; i++)
 		{
@@ -3666,18 +3689,17 @@ public class PhysicsWorld
 	// Local mutations keep the classic "set then read" behavior: the command is
 	// tagged with the current tick and applied immediately outside a step.
 	// Deterministic callers use QueueCommand with explicit (targetTick, sequenceId).
+	// Local calls apply at once and never flush the queue: queued commands wait
+	// for Step(), so their arrival time cannot change the order.
 	private void QueueLocal(PhysicsCommand command)
 	{
-		var queued = command;
-		queued.targetTick = tickCount;
-		queued.sequenceId = commands.NextSequenceId();
-		commands.Enqueue(queued);
-		ApplyPendingCommands(tickCount, includeFractures: false);
+		commands.NextSequenceId(); // Still counted: later queued fractures keep their ids.
+		ApplyCommand(command, null);
 	}
 
-	private void ApplyPendingCommands(uint64 tick, bool includeFractures = true, SoftRigidCoupling coupling = null)
+	private void ApplyPendingCommands(uint64 tick, SoftRigidCoupling coupling = null)
 	{
-		var due = commands.ExtractDue(tick, includeFractures);
+		var due = commands.ExtractDue(tick);
 		for (int i = 0; i < due.Count; i++)
 		{
 			let command = due[i];

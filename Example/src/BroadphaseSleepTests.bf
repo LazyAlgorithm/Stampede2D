@@ -8,10 +8,10 @@ using Stampede2D.Globals;
 
 namespace Example;
 
-// Headless checks for the sweep-and-prune broadphase and the sleeping system.
+// Headless checks for the broadphase and the sleeping system.
 // Run with `Example --test-broadphase-sleep`; no window is created.
 //
-// The suite verifies that the insertion-sorted X-axis SAP emits exactly the
+// The suite verifies that the tree broadphase emits exactly the
 // brute-force O(N^2) candidate pair set (filters, static and sleeping culling
 // included), that both lists are deterministically sorted canonical keys, that
 // bodies at rest sleep after PhysicsSettings.TimeToSleep, that moving bodies
@@ -40,7 +40,7 @@ public static class BroadphaseSleepTests
 		return failures == 0 ? 0 : 1;
 	}
 
-	// SAP vs the O(N^2) reference over a scene that mixes static bodies, dynamic
+	// Broadphase vs the O(N^2) reference over a scene that mixes static bodies, dynamic
 	// clusters, overlapping boxes and a filter-rejected pair. The scene runs long
 	// enough for the bodies to fall asleep, so the sleeping culling rules are
 	// part of the comparison too.
@@ -52,23 +52,23 @@ public static class BroadphaseSleepTests
 		List<BodyId> bodies = scope .();
 		BuildScene(world, bodies);
 
-		List<uint64> sapPairs = scope .();
+		List<uint64> livePairs = scope .();
 		List<uint64> expectedPairs = scope .();
 		int largestPairCount = 0;
 
 		for (int tick = 0; tick < 45; tick++)
 		{
 			world.Step(PhysicsSettings.DeltaTime);
-			world.ComputeBroadphasePairs(sapPairs);
+			world.ComputeBroadphasePairs(livePairs);
 			ComputeBruteForcePairs(world, bodies, expectedPairs);
 
-			bool equal = sapPairs.Count == expectedPairs.Count;
+			bool equal = livePairs.Count == expectedPairs.Count;
 			int firstDifference = -1;
 			if (equal)
 			{
-				for (int i = 0; i < sapPairs.Count; i++)
+				for (int i = 0; i < livePairs.Count; i++)
 				{
-					if (sapPairs[i] != expectedPairs[i])
+					if (livePairs[i] != expectedPairs[i])
 					{
 						equal = false;
 						firstDifference = i;
@@ -77,18 +77,18 @@ public static class BroadphaseSleepTests
 				}
 			}
 
-			Check(equal, scope $"SAP matches brute force at tick {tick} (sap {sapPairs.Count}, expected {expectedPairs.Count}, first diff {firstDifference})");
-			if (sapPairs.Count > largestPairCount)
-				largestPairCount = sapPairs.Count;
+			Check(equal, scope $"broadphase matches brute force at tick {tick} (got {livePairs.Count}, expected {expectedPairs.Count}, first diff {firstDifference})");
+			if (livePairs.Count > largestPairCount)
+				largestPairCount = livePairs.Count;
 		}
 
-		Check(largestPairCount > 0, "the SAP scene produces candidate pairs");
-		Check(world.GetSleepingBodyCount() > 0, "the settled SAP scene contains sleeping bodies");
+		Check(largestPairCount > 0, "the broadphase scene produces candidate pairs");
+		Check(world.GetSleepingBodyCount() > 0, "the settled broadphase scene contains sleeping bodies");
 
 		bool ordered = true;
-		for (int i = 1; i < sapPairs.Count; i++)
+		for (int i = 1; i < livePairs.Count; i++)
 		{
-			if (sapPairs[i] <= sapPairs[i - 1])
+			if (livePairs[i] <= livePairs[i - 1])
 			{
 				ordered = false;
 				break;
@@ -97,9 +97,9 @@ public static class BroadphaseSleepTests
 		Check(ordered, "broadphase pairs are strictly ascending canonical keys");
 
 		bool everyPairCanonical = true;
-		for (int i = 0; i < sapPairs.Count; i++)
+		for (int i = 0; i < livePairs.Count; i++)
 		{
-			if (BroadphaseSAP.PairLowIndex(sapPairs[i]) >= BroadphaseSAP.PairHighIndex(sapPairs[i]))
+			if (BroadphaseTree.PairLowIndex(livePairs[i]) >= BroadphaseTree.PairHighIndex(livePairs[i]))
 			{
 				everyPairCanonical = false;
 				break;
@@ -335,7 +335,7 @@ public static class BroadphaseSleepTests
 
 			world.Step(PhysicsSettings.DeltaTime);
 			world.ComputeBroadphasePairs(pairs);
-			Check(ContainsPair(pairs, BroadphaseSAP.MakePairKey((int)ground.id.index, (int)body.id.index)),
+			Check(ContainsPair(pairs, BroadphaseTree.MakePairKey((int)ground.id.index, (int)body.id.index)),
 				"static-vs-awake-dynamic pair is emitted");
 		}
 
@@ -381,9 +381,9 @@ public static class BroadphaseSleepTests
 			world.WakeBody(sleeperB.id);
 			world.WakeBody(sleeperC.id);
 			world.ComputeBroadphasePairs(pairs);
-			Check(ContainsPair(pairs, BroadphaseSAP.MakePairKey((int)sleeperA.id.index, (int)sleeperB.id.index)),
+			Check(ContainsPair(pairs, BroadphaseTree.MakePairKey((int)sleeperA.id.index, (int)sleeperB.id.index)),
 				"the sleepers' AABBs do overlap once awake");
-			Check(ContainsPair(pairs, BroadphaseSAP.MakePairKey((int)solid.id.index, (int)sleeperC.id.index)),
+			Check(ContainsPair(pairs, BroadphaseTree.MakePairKey((int)solid.id.index, (int)sleeperC.id.index)),
 				"the static-adjacent AABBs do overlap once awake");
 
 			for (int i = 0; i < 45; i++)
@@ -528,7 +528,7 @@ public static class BroadphaseSleepTests
 				if (!filterA.ShouldCollide(filterB))
 					continue;
 
-				pairs.Add(BroadphaseSAP.MakePairKey((int)bodyA.index, (int)bodyB.index));
+				pairs.Add(BroadphaseTree.MakePairKey((int)bodyA.index, (int)bodyB.index));
 			}
 		}
 	}

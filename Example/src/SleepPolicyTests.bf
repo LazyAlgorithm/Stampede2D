@@ -22,9 +22,36 @@ public static class SleepPolicyTests
 		TestKinematicTouch();
 		TestThresholds();
 		TestSnapshot();
+		TestSleepAfterLoad();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
+	}
+
+	// A loaded world has not stepped, yet SleepBody must take the same island.
+	private static void TestSleepAfterLoad()
+	{
+		PhysicsWorld host = NewWorld(true);
+		defer delete host;
+		BodyId floor = host.CreateBody(.(0, 0), 1.0f, true);
+		host.AddBoxShape(floor, 20, 1);
+		BodyId low = host.CreateBody(.(0, 1));
+		host.AddBoxShape(low, 1, 1);
+		BodyId high = host.CreateBody(.(0, 2));
+		host.AddBoxShape(high, 1, 1);
+		Steps(host, 5);
+
+		uint8[] state = new uint8[host.StateSize];
+		defer delete state;
+		host.SaveState(state);
+		PhysicsWorld joiner = NewWorld(true);
+		defer delete joiner;
+		Check(joiner.RestoreState(state), "state loads");
+
+		host.SleepBody(low);
+		joiner.SleepBody(low);
+		Check(joiner.BodySleepOperation(high, 2), "sleep after load takes the touching body");
+		Check(host.ComputeStateHash() == joiner.ComputeStateHash(), "sleep after load matches the host");
 	}
 
 	private static void Check(bool condition, String message)

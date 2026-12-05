@@ -42,7 +42,7 @@ public struct PolygonShape
 				return false;
 		}
 
-		List<Vector2D> sorted = scope .(points.Length);
+		List<Vector2D> sorted = scope .(); // Heap items: the input size is the caller's.
 		for (let point in points)
 			sorted.Add(point);
 		sorted.Sort(scope (a, b) =>
@@ -54,7 +54,7 @@ public struct PolygonShape
 			return 0;
 		});
 
-		List<Vector2D> hull = scope .(sorted.Count * 2);
+		List<Vector2D> hull = scope .();
 		for (int pass = 0; pass < 2; pass++)
 		{
 			int floor = pass == 0 ? 2 : hull.Count + 1;

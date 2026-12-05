@@ -85,6 +85,7 @@ public static class DiagnosticsTests
 		InvalidInput();
 		InvalidJointNumbers();
 		InvalidSetters();
+		Overflows();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
@@ -126,6 +127,26 @@ public static class DiagnosticsTests
 		world.AddRevoluteJoint(paddle, .(0, 2.5f));
 		world.AddSimpleMotor(paddle, 2.0f, 500.0f);
 		return first;
+	}
+
+	private static void Overflows()
+	{
+		PhysicsWorld world = new .(0);
+		defer delete world;
+		BodyId spinner = world.CreateBody(.(0, 0));
+		world.AddCircleShape(spinner, 0.1f);
+		world.ApplyTorque(spinner, 3e38f);
+		world.ApplyTorque(spinner, 3e38f);
+		for (int i = 0; i < 3; i++)
+			world.Step();
+		float rotation = 0;
+		Check(world.TryGetRotation(spinner, out rotation) && Math.Abs(rotation) <= float.MaxValue, "rotation stays finite");
+		Check(world.IsBodyOutOfWorld(spinner), "an overflowing spin stops the body");
+
+		int before = world.DiagnosticCount;
+		for (int i = 0; i < 300; i++)
+			world.QueueCommand(.Fracture(spinner, .(-1, 0), .(1, 0), 10, 1, 100, (uint32)i + 1));
+		Check(world.DiagnosticCount - before == 300 - world.GetPendingCommandCount() && world.DiagnosticCount > before, "dropped fractures are reported");
 	}
 
 	private static void Timings()

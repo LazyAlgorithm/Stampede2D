@@ -18,7 +18,7 @@ public static class ConvexDecomposition
 	// whose edges cross or touch, or a piece PolygonShape rejects.
 	public static bool Decompose(Span<Vector2D> points, List<PolygonShape> pieces, float restitution = 0.5f, float friction = 0.4f)
 	{
-		List<Vector2D> pts = scope .(points.Length);
+		List<Vector2D> pts = scope .(); // Heap items: the input size is the caller's.
 		for (let point in points)
 		{
 			if (!(Math.Abs(point.x) <= float.MaxValue && Math.Abs(point.y) <= float.MaxValue))

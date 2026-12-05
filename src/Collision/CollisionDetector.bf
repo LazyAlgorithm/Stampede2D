@@ -481,8 +481,26 @@ public static class CollisionDetector
 		int count = 0;
 		int segmentCount = chain.SegmentCount;
 
+		// The other body's bounds in chain space, so far segments cost no rotations.
+		Vector2D localMin = (otherAABB.min - bodyPosition).InvRotate(bodyRotation);
+		Vector2D localMax = localMin;
+		Vector2D[3] corners = .(.(otherAABB.max.x, otherAABB.min.y), otherAABB.max, .(otherAABB.min.x, otherAABB.max.y));
+		for (let corner in corners)
+		{
+			Vector2D local = (corner - bodyPosition).InvRotate(bodyRotation);
+			localMin = Vector2D.Min(localMin, local);
+			localMax = Vector2D.Max(localMax, local);
+		}
+		AABB localBounds = AABB(localMin, localMax).Expanded(PhysicsSettings.LinearSlop); // rounding margin
+
+		// shortcut: still visits every segment, add a per-chain tree if chains reach many thousands.
 		for (int segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
 		{
+			Vector2D start = chain.GetSegmentStart(segmentIndex);
+			Vector2D end = chain.GetSegmentEnd(segmentIndex);
+			if (!AABB(Vector2D.Min(start, end), Vector2D.Max(start, end)).Overlaps(localBounds))
+				continue;
+
 			SegmentShape segment = BuildChainSegment(chain, segmentIndex, bodyPosition, bodyRotation);
 
 			AABB segmentAABB = .(Vector2D.Min(segment.p1, segment.p2), Vector2D.Max(segment.p1, segment.p2));
@@ -1438,37 +1456,6 @@ public static class CollisionDetector
 		Vector2D position = storage.positions[polygonIndex.body];
 		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, position, rotation);
 
-		// Deep overlap: a capsule core endpoint inside the polygon is pushed out
-		// through the closest face.
-		Vector2D localP1 = (p1 - position).InvRotate(rotation);
-		Vector2D localP2 = (p2 - position).InvRotate(rotation);
-		float separation1 = MaxPolygonSeparation(polygon, localP1);
-		float separation2 = MaxPolygonSeparation(polygon, localP2);
-
-		if (separation1 <= 0.0f || separation2 <= 0.0f)
-		{
-			Vector2D localPoint;
-			float separation;
-			if (separation1 <= separation2)
-			{
-				localPoint = localP1;
-				separation = separation1;
-			}
-			else
-			{
-				localPoint = localP2;
-				separation = separation2;
-			}
-
-			int edgeIndex = NearestPolygonEdge(polygon, localPoint);
-			Vector2D worldNormal = polygon.normals[edgeIndex].Rotate(rotation);
-			Vector2D worldPoint = position + localPoint.Rotate(rotation);
-
-			manifold.normal = worldNormal; // polygon -> capsule
-			manifold.AddPoint(worldPoint - worldNormal * capsule.radius, capsule.radius - separation, MakeFeatureId(edgeIndex, 1, 0));
-			return true;
-		}
-
 		float bestDistanceSq = float.MaxValue;
 		int bestEdge = 0;
 		Vector2D bestCapsulePoint = p1;
@@ -1490,13 +1477,17 @@ public static class CollisionDetector
 			}
 		}
 
+		// The core touches the polygon when it crosses an edge or lies inside it;
+		// closest points then give no direction.
+		if (bestDistanceSq <= Epsilon * Epsilon
+			|| MaxPolygonSeparation(polygon, (p1 - position).InvRotate(rotation)) <= 0.0f)
+			return CapsuleCrossingPolygon(worldPolygon, p1, p2, capsule.radius, out manifold);
+
 		if (bestDistanceSq >= capsule.radius * capsule.radius)
 			return false;
 
 		float distance = Math.Sqrt(bestDistanceSq);
-		Vector2D normal = distance > Epsilon
-			? (bestCapsulePoint - bestPolygonPoint) / distance
-			: worldPolygon.normals[bestEdge];
+		Vector2D normal = (bestCapsulePoint - bestPolygonPoint) / distance;
 
 		// Parallel face contact: clip the capsule surface line to the edge.
 		Vector2D coreAxis = p2 - p1;
@@ -1548,6 +1539,88 @@ public static class CollisionDetector
 
 		manifold.normal = normal;
 		manifold.AddPoint(bestCapsulePoint - normal * capsule.radius, penetration, FeaturePoint);
+		return true;
+	}
+
+	// SAT over the polygon faces and the capsule side: the smallest push that
+	// separates them, however far the core reaches through.
+	private static bool CapsuleCrossingPolygon(WorldPolygon polygon, Vector2D p1, Vector2D p2, float radius,
+		out ContactManifold manifold)
+	{
+		manifold = .();
+		float bestPenetration = float.MaxValue;
+		Vector2D bestNormal = .(0.0f, 1.0f); // polygon -> capsule
+		int bestFace = -1;
+		for (int i = 0; i < polygon.count; i++)
+		{
+			Vector2D axis = polygon.normals[i];
+			float penetration = radius + Vector2D.Dot(polygon.vertices[i], axis)
+				- Math.Min(Vector2D.Dot(p1, axis), Vector2D.Dot(p2, axis));
+			if (penetration < bestPenetration - NormalTieTolerance)
+			{
+				bestPenetration = penetration;
+				bestNormal = axis;
+				bestFace = i;
+			}
+		}
+
+		Vector2D core = p2 - p1;
+		if (core.Length > Epsilon)
+		{
+			Vector2D side = core.Normalized.Perp;
+			for (int sign = 0; sign < 2; sign++)
+			{
+				Vector2D axis = sign == 0 ? side : -side;
+				float reach = -float.MaxValue;
+				for (int i = 0; i < polygon.count; i++)
+					reach = Math.Max(reach, Vector2D.Dot(polygon.vertices[i], axis));
+				float penetration = radius + reach - Vector2D.Dot(p1, axis);
+				if (penetration < bestPenetration - NormalTieTolerance)
+				{
+					bestPenetration = penetration;
+					bestNormal = axis;
+					bestFace = -1;
+				}
+			}
+		}
+
+		if (bestPenetration <= 0.0f)
+			return false;
+		manifold.normal = bestNormal;
+
+		// A face axis clips the capsule surface to that face, for up to two points.
+		if (bestFace >= 0)
+		{
+			Vector2D start = polygon.vertices[bestFace];
+			Vector2D end = polygon.vertices[(bestFace + 1) % polygon.count];
+			Vector2D tangent = bestNormal.Perp;
+			Vector2D clippedStart, clippedEnd;
+			int clippedCount = ClipSegmentToSlab(p1 - bestNormal * radius, p2 - bestNormal * radius, tangent,
+				Math.Min(Vector2D.Dot(start, tangent), Vector2D.Dot(end, tangent)),
+				Math.Max(Vector2D.Dot(start, tangent), Vector2D.Dot(end, tangent)),
+				out clippedStart, out clippedEnd);
+			for (int i = 0; i < clippedCount; i++)
+			{
+				Vector2D point = i == 0 ? clippedStart : clippedEnd;
+				float separation = Vector2D.Dot(point - start, bestNormal);
+				if (separation <= 0.0f)
+					manifold.AddPoint(point, -separation, MakeFeatureId(bestFace, 0, i));
+			}
+			if (manifold.pointCount > 0)
+			{
+				OrderPointsAlongTangent(ref manifold, tangent);
+				return true;
+			}
+		}
+
+		// Otherwise the polygon corner reaching furthest into the capsule.
+		int deepest = 0;
+		for (int i = 1; i < polygon.count; i++)
+		{
+			if (Vector2D.Dot(polygon.vertices[i], bestNormal) > Vector2D.Dot(polygon.vertices[deepest], bestNormal))
+				deepest = i;
+		}
+		manifold.AddPoint(polygon.vertices[deepest], bestPenetration, FeaturePoint);
 		return true;
 	}
 
@@ -1877,24 +1950,6 @@ public static class CollisionDetector
 				result = separation;
 		}
 		return result;
-	}
-
-	private static int NearestPolygonEdge(PolygonShape polygon, Vector2D localPoint)
-	{
-		int bestEdge = 0;
-		float bestDistanceSq = float.MaxValue;
-		for (int i = 0; i < polygon.count; i++)
-		{
-			int next = (i + 1) % polygon.count;
-			Vector2D closest = ClosestPointOnSegment(localPoint, polygon.vertices[i], polygon.vertices[next]);
-			float distanceSq = (localPoint - closest).LengthSquared;
-			if (distanceSq < bestDistanceSq)
-			{
-				bestDistanceSq = distanceSq;
-				bestEdge = i;
-			}
-		}
-		return bestEdge;
 	}
 
 	private static uint32 MakePolygonFeatureId(int referenceSource, int referenceFace, int incidentFace, int pointIndex)

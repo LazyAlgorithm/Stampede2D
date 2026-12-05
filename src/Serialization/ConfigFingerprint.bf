@@ -20,7 +20,7 @@ extension PhysicsWorld
 	// from an address. Not saved or restored.
 	public uint64 hostBehaviorId;
 
-	// FNV-1a64 over little-endian fields. Worker count, executor, broadphase kind
+	// FNV-1a64 over little-endian fields. Worker count, executor, broadphase tree shape
 	// and diagnostics never change results and are left out.
 	public uint64 ComputeConfigFingerprint()
 	{

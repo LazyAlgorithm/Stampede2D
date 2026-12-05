@@ -1,5 +1,5 @@
 // Stampede2D - single-file amalgamation.
-// Generated from src/ (110 files) by tools/amalgamate.py. Do not edit.
+// Generated from src/ (109 files) by tools/amalgamate.py. Do not edit.
 // Copy this file into another Beef project's src/ folder to use Stampede2D.
 
 using System;
@@ -1545,7 +1545,7 @@ public class BodyStorage
 
 	// Broadphase-level filter: the body collides with a body-level filter derived
 	// from its first shape. Per-shape filters still apply inside narrowphase;
-	// this is the conservative body gate the SAP sweep uses.
+	// this is the conservative body gate the broadphase uses.
 	[Inline]
 	public CollisionFilter GetCollisionFilter(int index)
 	{
@@ -2687,7 +2687,7 @@ public class CommandQueue
 	// Removes every command whose targetTick has arrived and returns them sorted.
 	// The returned list is owned by the queue and stays valid only until the next
 	// ExtractDue call.
-	public List<PhysicsCommand> ExtractDue(uint64 tickCount, bool includeFractures = true)
+	public List<PhysicsCommand> ExtractDue(uint64 tickCount)
 	{
 		due.Clear();
 
@@ -2697,7 +2697,7 @@ public class CommandQueue
 		for (int readIndex = 0; readIndex < pending.Count; readIndex++)
 		{
 			PhysicsCommand command = pending[readIndex];
-			if (command.targetTick <= tickCount && (includeFractures || command.type != .Fracture))
+			if (command.targetTick <= tickCount)
 				due.Add(command);
 			else
 			{
@@ -4468,7 +4468,7 @@ public static class ConvexDecomposition
 	// whose edges cross or touch, or a piece PolygonShape rejects.
 	public static bool Decompose(Span<Vector2D> points, List<PolygonShape> pieces, float restitution = 0.5f, float friction = 0.4f)
 	{
-		List<Vector2D> pts = scope .(points.Length);
+		List<Vector2D> pts = scope .(); // Heap items: the input size is the caller's.
 		for (let point in points)
 		{
 			if (!(Math.Abs(point.x) <= float.MaxValue && Math.Abs(point.y) <= float.MaxValue))
@@ -4856,7 +4856,7 @@ public struct PolygonShape
 				return false;
 		}
 
-		List<Vector2D> sorted = scope .(points.Length);
+		List<Vector2D> sorted = scope .(); // Heap items: the input size is the caller's.
 		for (let point in points)
 			sorted.Add(point);
 		sorted.Sort(scope (a, b) =>
@@ -4868,7 +4868,7 @@ public struct PolygonShape
 			return 0;
 		});
 
-		List<Vector2D> hull = scope .(sorted.Count * 2);
+		List<Vector2D> hull = scope .();
 		for (int pass = 0; pass < 2; pass++)
 		{
 			int floor = pass == 0 ? 2 : hull.Count + 1;
@@ -6587,44 +6587,19 @@ public class AABBTree
 
 
 // ---------------------------------------------------------------------------
-// src/Collision/BroadphaseSAP.bf
+// src/Collision/BroadphaseTree.bf
 // ---------------------------------------------------------------------------
 namespace Stampede2D.Collision;
 
-// One-dimensional sweep-and-prune broadphase. Body AABBs (expanded by
-// BroadphaseMargin) are kept in an insertion-sorted list keyed by the interval's
-// minimum X. Because positions change little between ticks, the list stays
-// almost sorted and each update costs O(n + inversions) instead of a resort.
-//
-// The sweep walks the sorted list, breaks as soon as a later interval starts
-// past the current interval's maximum X, tests Y overlap, applies
-// CollisionFilter.ShouldCollide plus the static/sleeping culling rules, and emits
-// canonical uint64 pairs with the lower body slot index in the high half. The
-// emitted list is insertion-sorted by pair key so the narrowphase input is
-// independent of insertion and X order.
-//
-// Pairs are keyed by slot index rather than BodyId: the caller (PhysicsWorld)
-// resolves the handles for the current tick, so pairs never survive a body
-// destruction long enough to alias a reused slot.
-public class BroadphaseSAP
+// Broadphase over two AABBTrees (static / non-static) keyed by body slot. A
+// proxy stores a fat AABB (the exact interval, BroadphaseMargin around the body,
+// plus FatSlack) and is only reinserted once the exact interval leaves it.
+// Candidates from the tree are re-tested against the exact interval, and the
+// final sort emits ascending canonical pairKeys, independent of tree shape.
+public class BroadphaseTree
 {
-	// Candidate pairs from the last Update(): ascending canonical pair keys.
-	public List<uint64> pairs = new .() ~ delete _;
-
-	// Body slot indices currently tracked, sorted by their expanded minX.
-	private List<int> order = new .() ~ delete _;
-
-	// Per-slot proxies mirrored from BodyStorage. Indexed by body slot index.
-	private List<bool> inOrder = new .() ~ delete _;
-	private List<float> minXs = new .() ~ delete _;
-	private List<float> maxXs = new .() ~ delete _;
-	private List<float> minYs = new .() ~ delete _;
-	private List<float> maxYs = new .() ~ delete _;
-	private List<bool> bodyStatic = new .() ~ delete _;
-	private List<bool> bodySleeping = new .() ~ delete _;
-	private List<CollisionFilter> bodyFilters = new .() ~ delete _;
-
-	public int PairCount => pairs.Count;
+	// Extra room around the exact interval before a proxy must be reinserted.
+	public const float FatSlack = 0.15f;
 
 	// Canonical pair key: lower slot index in the high half, higher in the low
 	// half, matching ContactManifold.ComputePairKey's packing.
@@ -6644,223 +6619,6 @@ public class BroadphaseSAP
 	{
 		return (int)(pairKey & 0xFFFFFFFF);
 	}
-
-	// Rebuilds the sorted interval list from the storage's current AABBs, flags
-	// and collision filters, then emits all candidate pairs. Zero steady-state
-	// allocations: every list keeps its capacity across ticks.
-	public void Update(BodyStorage storage)
-	{
-		Update(storage, null);
-	}
-
-	// With joints, any enabled joint between the two bodies that cleared its
-	// CollideConnected flag drops the pair before narrowphase.
-	public void Update(BodyStorage storage, JointStorage joints)
-	{
-		int slotCount = storage.generations.Count;
-		EnsureCapacity(slotCount);
-
-		float margin = PhysicsSettings.BroadphaseMargin;
-
-		// 1. Drop entries that were destroyed or lost their last shape.
-		int writeIndex = 0;
-		for (int readIndex = 0; readIndex < order.Count; readIndex++)
-		{
-			int index = order[readIndex];
-			if (!IsEligible(storage, index))
-			{
-				inOrder[index] = false;
-				continue;
-			}
-
-			order[writeIndex] = index;
-			writeIndex++;
-		}
-		order.Resize(writeIndex);
-
-		// 2. Append bodies that became eligible since the previous update.
-		for (int index = 0; index < slotCount; index++)
-		{
-			if (inOrder[index] || !IsEligible(storage, index))
-				continue;
-
-			inOrder[index] = true;
-			order.Add(index);
-		}
-
-		// 3. Refresh the per-body proxies from the storage state.
-		for (int i = 0; i < order.Count; i++)
-		{
-			int index = order[i];
-			AABB aabb = storage.bodyAABBs[index];
-
-			minXs[index] = aabb.min.x - margin;
-			maxXs[index] = aabb.max.x + margin;
-			minYs[index] = aabb.min.y - margin;
-			maxYs[index] = aabb.max.y + margin;
-			bodyStatic[index] = storage.flags[index].HasFlag(.IsStatic);
-			bodySleeping[index] = storage.flags[index].HasFlag(.IsSleeping);
-			bodyFilters[index] = storage.GetCollisionFilter(index);
-		}
-
-		// 4. Insertion sort by expanded minX. Ties break on slot index so the
-		// order is a pure function of the simulation state.
-		for (int i = 1; i < order.Count; i++)
-		{
-			int current = order[i];
-			float key = minXs[current];
-			int j = i - 1;
-
-			while (j >= 0)
-			{
-				int other = order[j];
-				if (minXs[other] < key || (minXs[other] == key && other < current))
-					break;
-
-				order[j + 1] = other;
-				j--;
-			}
-
-			order[j + 1] = current;
-		}
-
-		// 5. Sweep the sorted intervals, cull the impossible pairs, emit the rest.
-		pairs.Clear();
-		for (int i = 0; i < order.Count; i++)
-		{
-			int indexA = order[i];
-			float maxXA = maxXs[indexA];
-			float minYA = minYs[indexA];
-			float maxYA = maxYs[indexA];
-			bool staticA = bodyStatic[indexA];
-			bool sleepingA = bodySleeping[indexA];
-			CollisionFilter filterA = bodyFilters[indexA];
-
-			for (int j = i + 1; j < order.Count; j++)
-			{
-				int indexB = order[j];
-
-				// The list is sorted by minX, so every later interval starts at
-				// or after this one and the sweep can stop at the first gap.
-				if (minXs[indexB] > maxXA)
-					break;
-
-				if (minYA > maxYs[indexB] || maxYA < minYs[indexB])
-					continue;
-
-				bool staticB = bodyStatic[indexB];
-				bool sleepingB = bodySleeping[indexB];
-
-				// Static bodies never move relative to each other.
-				if (staticA && staticB)
-					continue;
-
-				// Sleeping bodies only need a pair when an awake dynamic body
-				// could touch them; sleeping-vs-sleeping and sleeping-vs-static
-				// cannot wake either side.
-				if (sleepingA && (sleepingB || staticB))
-					continue;
-				if (sleepingB && staticA)
-					continue;
-
-				if (!filterA.ShouldCollide(bodyFilters[indexB]))
-					continue;
-
-				// Joints with collideConnected == false suppress the pair.
-				if (joints != null && joints.SuppressesContact(indexA, indexB))
-					continue;
-
-				pairs.Add(MakePairKey(indexA, indexB));
-			}
-		}
-
-		// 6. Deterministic output order for the narrowphase consumer.
-		InsertionSortPairs();
-	}
-
-	// Sum of the reusable list capacities, used by the zero-allocation check.
-	public int GetBufferCapacity()
-	{
-		return pairs.Capacity + order.Capacity + inOrder.Capacity
-			+ minXs.Capacity + maxXs.Capacity + minYs.Capacity + maxYs.Capacity
-			+ bodyStatic.Capacity + bodySleeping.Capacity + bodyFilters.Capacity;
-	}
-
-	// Clears the broadphase after a snapshot restore so the next Update rebuilds
-	// from the restored slots instead of trusting stale sorted entries.
-	public void Clear()
-	{
-		pairs.Clear();
-		order.Clear();
-		for (int i = 0; i < inOrder.Count; i++)
-			inOrder[i] = false;
-	}
-
-	private static bool IsEligible(BodyStorage storage, int index)
-	{
-		return index >= 0 && index < storage.generations.Count
-			&& storage.active[index]
-			&& storage.colliderTypes[index] != .None
-			&& !storage.flags[index].HasFlag(.OutOfWorld);
-	}
-
-	private void EnsureCapacity(int slotCount)
-	{
-		while (inOrder.Count < slotCount)
-		{
-			inOrder.Add(false);
-			minXs.Add(0.0f);
-			maxXs.Add(0.0f);
-			minYs.Add(0.0f);
-			maxYs.Add(0.0f);
-			bodyStatic.Add(false);
-			bodySleeping.Add(false);
-			bodyFilters.Add(CollisionFilter.Default);
-		}
-	}
-
-	private void InsertionSortPairs()
-	{
-		for (int i = 1; i < pairs.Count; i++)
-		{
-			uint64 current = pairs[i];
-			int j = i - 1;
-
-			while (j >= 0 && pairs[j] > current)
-			{
-				pairs[j + 1] = pairs[j];
-				j--;
-			}
-
-			pairs[j + 1] = current;
-		}
-	}
-}
-
-
-// ---------------------------------------------------------------------------
-// src/Collision/BroadphaseTree.bf
-// ---------------------------------------------------------------------------
-namespace Stampede2D.Collision;
-
-public enum BroadphaseKind
-{
-	// One-dimensional sweep-and-prune over every body (BroadphaseSAP).
-	SAP,
-	// Separate static and dynamic AABB trees (BroadphaseTree).
-	Tree
-}
-
-// Tree broadphase with the same pair interface as BroadphaseSAP. Bodies live in
-// one of two AABBTrees (static / non-static) keyed by body slot; a proxy stores a
-// fat AABB (the SAP interval, BroadphaseMargin around the body, plus FatSlack)
-// and is only reinserted once the exact interval leaves it. Candidates from the
-// tree are re-tested against the exact interval, so the emitted pair set equals
-// SAP's, and the final heap sort gives the same ascending canonical pairKey order.
-public class BroadphaseTree
-{
-	// Extra room around the SAP interval before a proxy must be reinserted.
-	public const float FatSlack = 0.15f;
 
 	public List<uint64> pairs = new .() ~ delete _;
 	public int PairCount => pairs.Count;
@@ -6920,7 +6678,7 @@ public class BroadphaseTree
 				if (joints != null && joints.SuppressesContact(slot, other))
 					continue;
 
-				pairs.Add(BroadphaseSAP.MakePairKey(slot, other));
+				pairs.Add(MakePairKey(slot, other));
 			}
 		}
 
@@ -7618,8 +7376,26 @@ public static class CollisionDetector
 		int count = 0;
 		int segmentCount = chain.SegmentCount;
 
+		// The other body's bounds in chain space, so far segments cost no rotations.
+		Vector2D localMin = (otherAABB.min - bodyPosition).InvRotate(bodyRotation);
+		Vector2D localMax = localMin;
+		Vector2D[3] corners = .(.(otherAABB.max.x, otherAABB.min.y), otherAABB.max, .(otherAABB.min.x, otherAABB.max.y));
+		for (let corner in corners)
+		{
+			Vector2D local = (corner - bodyPosition).InvRotate(bodyRotation);
+			localMin = Vector2D.Min(localMin, local);
+			localMax = Vector2D.Max(localMax, local);
+		}
+		AABB localBounds = AABB(localMin, localMax).Expanded(PhysicsSettings.LinearSlop); // rounding margin
+
+		// shortcut: still visits every segment, add a per-chain tree if chains reach many thousands.
 		for (int segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++)
 		{
+			Vector2D start = chain.GetSegmentStart(segmentIndex);
+			Vector2D end = chain.GetSegmentEnd(segmentIndex);
+			if (!AABB(Vector2D.Min(start, end), Vector2D.Max(start, end)).Overlaps(localBounds))
+				continue;
+
 			SegmentShape segment = BuildChainSegment(chain, segmentIndex, bodyPosition, bodyRotation);
 
 			AABB segmentAABB = .(Vector2D.Min(segment.p1, segment.p2), Vector2D.Max(segment.p1, segment.p2));
@@ -8575,37 +8351,6 @@ public static class CollisionDetector
 		Vector2D position = storage.positions[polygonIndex.body];
 		WorldPolygon worldPolygon = WorldPolygon.FromPolygon(polygon, position, rotation);
 
-		// Deep overlap: a capsule core endpoint inside the polygon is pushed out
-		// through the closest face.
-		Vector2D localP1 = (p1 - position).InvRotate(rotation);
-		Vector2D localP2 = (p2 - position).InvRotate(rotation);
-		float separation1 = MaxPolygonSeparation(polygon, localP1);
-		float separation2 = MaxPolygonSeparation(polygon, localP2);
-
-		if (separation1 <= 0.0f || separation2 <= 0.0f)
-		{
-			Vector2D localPoint;
-			float separation;
-			if (separation1 <= separation2)
-			{
-				localPoint = localP1;
-				separation = separation1;
-			}
-			else
-			{
-				localPoint = localP2;
-				separation = separation2;
-			}
-
-			int edgeIndex = NearestPolygonEdge(polygon, localPoint);
-			Vector2D worldNormal = polygon.normals[edgeIndex].Rotate(rotation);
-			Vector2D worldPoint = position + localPoint.Rotate(rotation);
-
-			manifold.normal = worldNormal; // polygon -> capsule
-			manifold.AddPoint(worldPoint - worldNormal * capsule.radius, capsule.radius - separation, MakeFeatureId(edgeIndex, 1, 0));
-			return true;
-		}
-
 		float bestDistanceSq = float.MaxValue;
 		int bestEdge = 0;
 		Vector2D bestCapsulePoint = p1;
@@ -8627,13 +8372,17 @@ public static class CollisionDetector
 			}
 		}
 
+		// The core touches the polygon when it crosses an edge or lies inside it;
+		// closest points then give no direction.
+		if (bestDistanceSq <= Epsilon * Epsilon
+			|| MaxPolygonSeparation(polygon, (p1 - position).InvRotate(rotation)) <= 0.0f)
+			return CapsuleCrossingPolygon(worldPolygon, p1, p2, capsule.radius, out manifold);
+
 		if (bestDistanceSq >= capsule.radius * capsule.radius)
 			return false;
 
 		float distance = Math.Sqrt(bestDistanceSq);
-		Vector2D normal = distance > Epsilon
-			? (bestCapsulePoint - bestPolygonPoint) / distance
-			: worldPolygon.normals[bestEdge];
+		Vector2D normal = (bestCapsulePoint - bestPolygonPoint) / distance;
 
 		// Parallel face contact: clip the capsule surface line to the edge.
 		Vector2D coreAxis = p2 - p1;
@@ -8685,6 +8434,88 @@ public static class CollisionDetector
 
 		manifold.normal = normal;
 		manifold.AddPoint(bestCapsulePoint - normal * capsule.radius, penetration, FeaturePoint);
+		return true;
+	}
+
+	// SAT over the polygon faces and the capsule side: the smallest push that
+	// separates them, however far the core reaches through.
+	private static bool CapsuleCrossingPolygon(WorldPolygon polygon, Vector2D p1, Vector2D p2, float radius,
+		out ContactManifold manifold)
+	{
+		manifold = .();
+		float bestPenetration = float.MaxValue;
+		Vector2D bestNormal = .(0.0f, 1.0f); // polygon -> capsule
+		int bestFace = -1;
+		for (int i = 0; i < polygon.count; i++)
+		{
+			Vector2D axis = polygon.normals[i];
+			float penetration = radius + Vector2D.Dot(polygon.vertices[i], axis)
+				- Math.Min(Vector2D.Dot(p1, axis), Vector2D.Dot(p2, axis));
+			if (penetration < bestPenetration - NormalTieTolerance)
+			{
+				bestPenetration = penetration;
+				bestNormal = axis;
+				bestFace = i;
+			}
+		}
+
+		Vector2D core = p2 - p1;
+		if (core.Length > Epsilon)
+		{
+			Vector2D side = core.Normalized.Perp;
+			for (int sign = 0; sign < 2; sign++)
+			{
+				Vector2D axis = sign == 0 ? side : -side;
+				float reach = -float.MaxValue;
+				for (int i = 0; i < polygon.count; i++)
+					reach = Math.Max(reach, Vector2D.Dot(polygon.vertices[i], axis));
+				float penetration = radius + reach - Vector2D.Dot(p1, axis);
+				if (penetration < bestPenetration - NormalTieTolerance)
+				{
+					bestPenetration = penetration;
+					bestNormal = axis;
+					bestFace = -1;
+				}
+			}
+		}
+
+		if (bestPenetration <= 0.0f)
+			return false;
+		manifold.normal = bestNormal;
+
+		// A face axis clips the capsule surface to that face, for up to two points.
+		if (bestFace >= 0)
+		{
+			Vector2D start = polygon.vertices[bestFace];
+			Vector2D end = polygon.vertices[(bestFace + 1) % polygon.count];
+			Vector2D tangent = bestNormal.Perp;
+			Vector2D clippedStart, clippedEnd;
+			int clippedCount = ClipSegmentToSlab(p1 - bestNormal * radius, p2 - bestNormal * radius, tangent,
+				Math.Min(Vector2D.Dot(start, tangent), Vector2D.Dot(end, tangent)),
+				Math.Max(Vector2D.Dot(start, tangent), Vector2D.Dot(end, tangent)),
+				out clippedStart, out clippedEnd);
+			for (int i = 0; i < clippedCount; i++)
+			{
+				Vector2D point = i == 0 ? clippedStart : clippedEnd;
+				float separation = Vector2D.Dot(point - start, bestNormal);
+				if (separation <= 0.0f)
+					manifold.AddPoint(point, -separation, MakeFeatureId(bestFace, 0, i));
+			}
+			if (manifold.pointCount > 0)
+			{
+				OrderPointsAlongTangent(ref manifold, tangent);
+				return true;
+			}
+		}
+
+		// Otherwise the polygon corner reaching furthest into the capsule.
+		int deepest = 0;
+		for (int i = 1; i < polygon.count; i++)
+		{
+			if (Vector2D.Dot(polygon.vertices[i], bestNormal) > Vector2D.Dot(polygon.vertices[deepest], bestNormal))
+				deepest = i;
+		}
+		manifold.AddPoint(polygon.vertices[deepest], bestPenetration, FeaturePoint);
 		return true;
 	}
 
@@ -9014,24 +8845,6 @@ public static class CollisionDetector
 				result = separation;
 		}
 		return result;
-	}
-
-	private static int NearestPolygonEdge(PolygonShape polygon, Vector2D localPoint)
-	{
-		int bestEdge = 0;
-		float bestDistanceSq = float.MaxValue;
-		for (int i = 0; i < polygon.count; i++)
-		{
-			int next = (i + 1) % polygon.count;
-			Vector2D closest = ClosestPointOnSegment(localPoint, polygon.vertices[i], polygon.vertices[next]);
-			float distanceSq = (localPoint - closest).LengthSquared;
-			if (distanceSq < bestDistanceSq)
-			{
-				bestDistanceSq = distanceSq;
-				bestEdge = i;
-			}
-		}
-		return bestEdge;
 	}
 
 	private static uint32 MakePolygonFeatureId(int referenceSource, int referenceFace, int incidentFace, int pointIndex)
@@ -11586,7 +11399,7 @@ public struct PhysicsCounters
 	public int manifolds;
 	public int colors;
 	public int joints;
-	public int treeNodes; // current only with the tree broadphase or after a query
+	public int treeNodes; // current after a step or a query
 	public int queries; // since the last Step() began
 }
 
@@ -11946,7 +11759,7 @@ extension PhysicsWorld
 				if (!storage.flags[i].HasFlag(.IsStatic) && !storage.IsSleeping(i))
 					counters.awakeBodies++;
 			}
-			counters.pairs = ActivePairs.Count;
+			counters.pairs = treeBroadphase.pairs.Count;
 			counters.manifolds = stepManifolds.Count;
 			counters.colors = constraintGraph.ColorCount;
 			counters.joints = GetJointCount();
@@ -11973,7 +11786,6 @@ extension PhysicsWorld
 			shapes.tokens.Reserve(colliders);
 			joints.metas.Reserve(jointCount);
 			joints.tokens.Reserve(jointCount);
-			broadphase.pairs.Reserve(pairs);
 			treeBroadphase.pairs.Reserve(pairs);
 			stepManifolds.Reserve(pairs);
 			coloringItems.Reserve(pairs + jointCount);
@@ -11991,7 +11803,7 @@ extension PhysicsWorld
 			stats.bodyBytes = storage.MemoryBytes();
 			stats.shapeBytes = shapes.MemoryBytes();
 			stats.jointBytes = joints.MemoryBytes() + jointSolver.MemoryBytes() + MemorySize.Of(jointEvents.breakEvents);
-			stats.broadphaseBytes = broadphase.MemoryBytes() + treeBroadphase.MemoryBytes() + MemorySize.Of(queryCandidates);
+			stats.broadphaseBytes = treeBroadphase.MemoryBytes() + MemorySize.Of(queryCandidates);
 			stats.contactBytes = MemorySize.Of(stepManifolds) + MemorySize.Of(warmStartImpulses)
 				+ manifoldCache.Count * (sizeof(uint64) + strideof(ContactManifold))
 				+ MemorySize.Of(pairStates) + MemorySize.Of(nextPairStates) + MemorySize.Of(observedPairs) + MemorySize.Of(sweptSensors)
@@ -12138,13 +11950,6 @@ namespace Stampede2D.Collision
 		public int MemoryBytes() => MemorySize.Of(bodyColorMasks) + MemorySize.Of(colorItems) + MemorySize.Of(colorStarts)
 			+ MemorySize.Of(itemColors) + MemorySize.Of(colorFill) + MemorySize.Of(overflowBodies) + MemorySize.Of(overflowStarts)
 			+ MemorySize.Of(overflowCounts) + MemorySize.Of(validationBodyStamps) + MemorySize.Of(validationItemStamps);
-	}
-
-	extension BroadphaseSAP
-	{
-		public int MemoryBytes() => MemorySize.Of(pairs) + MemorySize.Of(order) + MemorySize.Of(inOrder) + MemorySize.Of(minXs)
-			+ MemorySize.Of(maxXs) + MemorySize.Of(minYs) + MemorySize.Of(maxYs) + MemorySize.Of(bodyStatic)
-			+ MemorySize.Of(bodySleeping) + MemorySize.Of(bodyFilters);
 	}
 
 	extension BroadphaseTree
@@ -12581,15 +12386,17 @@ static class ClothMesh
 			|| vertices.Length > pool.[Friend]freeSlots.Count + stats.reservedCapacity - pool.[Friend]slotCount)
 			return .IdentityExhausted;
 
-		int[] merged = scope int[vertices.Length];
+		// Heap scratch throughout: mesh sizes are the caller's.
+		int[] merged = new int[vertices.Length];
+		defer delete merged;
 		for (int i < vertices.Length)
 		{
 			if (!ParticleStorage.[Friend]Valid(vertices[i]))
 				return .InvalidInput;
 			merged[i] = i;
 		}
-		let mapped = scope List<ClothTriangle>(faces.Length);
-		let edges = scope List<Edge>(3 * faces.Length);
+		let mapped = scope List<ClothTriangle>();
+		let edges = scope List<Edge>();
 		if (!BuildEdges(faces, vertices, edges))
 			return .InvalidInput;
 		for (let seam in seams)
@@ -12610,7 +12417,7 @@ static class ClothMesh
 				if (SameMergedEdge(merged, seams[i], seams[j]))
 					return .InvalidInput;
 
-		let rows = scope List<Row>(remainingRows);
+		let rows = scope List<Row>();
 		for (let edge in edges)
 		{
 			rows.Add(Row { kind = .Stretch, a = edge.a, b = edge.b });
@@ -12752,8 +12559,10 @@ static class ClothMesh
 
 	private static bool BuildEdges(Span<ClothTriangle> faces, Span<ParticleDef> vertices, List<Edge> edges, int[] merged = null)
 	{
-		int[] fans = scope int[3 * faces.Length];
-		int[] firstCorner = scope int[vertices.Length];
+		int[] fans = new int[3 * faces.Length];
+		defer delete fans;
+		int[] firstCorner = new int[vertices.Length];
+		defer delete firstCorner;
 		for (int i < firstCorner.Count)
 			firstCorner[i] = -1;
 		for (int i < faces.Length)
@@ -21513,7 +21322,7 @@ public class JointSolver
 			if (inverseK <= Epsilon)
 				continue;
 
-			float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+			float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 			if (invMassA != 0.0f)
 				storage.positions[indexA] = positionA + axis * (correction * invMassA);
@@ -21581,7 +21390,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+		float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 		float invMassA = storage.invMasses[indexA];
 		float invInertiaA = storage.invInertias[indexA];
@@ -21632,7 +21441,7 @@ public class JointSolver
 			return;
 
 		float corrected = error > 0.0f ? error - slop : error + slop;
-		float correction = Math.Min(jointRecovery * corrected, maxCorrection) / inverseK;
+		float correction = Math.Clamp(jointRecovery * corrected, -maxCorrection, maxCorrection) / inverseK;
 
 		for (int i = 0; i < terms.count; i++)
 		{
@@ -26914,27 +26723,10 @@ public class PhysicsWorld
 
 	private CommandQueue commands = new .() ~ delete _;
 	private List<uint8> snapshotBuffer = new .() ~ delete _;
-	private BroadphaseSAP broadphase = new .() ~ delete _;
 	private BroadphaseTree treeBroadphase = new .() ~ delete _;
 
-	// Selects the pair generator. Both emit identical ascending pairKey lists, so
-	// the choice never changes simulation results. Tree is the default: SAP is far
-	// slower on large worlds (docs/benchmarks.md).
-	public BroadphaseKind broadphaseKind = .Tree;
-
-	// Tree used for AABB/ray/shape candidate queries; maintained while
-	// broadphaseKind == .Tree.
+	// Tree used for AABB/ray/shape candidate queries.
 	public BroadphaseTree BroadphaseQueries => treeBroadphase;
-
-	private List<uint64> ActivePairs => broadphaseKind == .Tree ? treeBroadphase.pairs : broadphase.pairs;
-
-	private void UpdateBroadphase()
-	{
-		if (broadphaseKind == .Tree)
-			treeBroadphase.Update(storage, joints);
-		else
-			broadphase.Update(storage, joints);
-	}
 
 	// Persistent worker pool. It is created in the constructor (or recreated by
 	// SetWorkerCount()) and every parallel stage of Step() dispatches into it.
@@ -26993,6 +26785,7 @@ public class PhysicsWorld
 	// this tick and must not be allowed to wake further neighbours (that is what
 	// walked a whole settled pile awake, one contact ring at a time).
 	private List<bool> awakeAtMerge = new .() ~ delete _;
+	private int awakeRevision;
 
 	private uint64 tickCount = 0;
 
@@ -28779,7 +28572,7 @@ public class PhysicsWorld
 		{
 			int total = 0;
 			total += commands.GetBufferCapacity();
-			total += broadphase.GetBufferCapacity() + treeBroadphase.GetBufferCapacity();
+			total += treeBroadphase.GetBufferCapacity();
 			total += stepManifolds.Capacity;
 			total += solver.GetBufferCapacity() + ccdSolver.GetBufferCapacity();
 			total += ccdBodies.Capacity + ccdCandidates.Capacity + ccdTileCandidates.Capacity + (ccdWitnesses?.Count ?? 0);
@@ -29231,19 +29024,19 @@ public class PhysicsWorld
 		}
 	}
 
-	// Recomputes the sweep-and-prune candidate pairs for the current state and
+	// Recomputes the broadphase candidate pairs for the current state and
 	// copies the deterministically sorted canonical keys into the caller's list.
-	// The headless SAP-vs-brute-force check uses this instead of the pairs from
+	// The headless brute-force check uses this instead of the pairs from
 	// the last Step(), whose sleep flags may have changed during the tick.
 	public int ComputeBroadphasePairs(List<uint64> destination)
 	{
 		using (syncMonitor.Enter())
 		{
 			storage.UpdateAABBs();
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 
 			destination.Clear();
-			List<uint64> active = ActivePairs;
+			List<uint64> active = treeBroadphase.pairs;
 			for (int i = 0; i < active.Count; i++)
 				destination.Add(active[i]);
 			return destination.Count;
@@ -29275,6 +29068,8 @@ public class PhysicsWorld
 		{
 			if (command.type != .Fracture || HasFractureQueueSpace())
 				commands.Enqueue(command);
+			else
+				Report(.InvalidSettings, "command ignored: fracture queue is full", command.body);
 		}
 	}
 
@@ -29447,7 +29242,7 @@ public class PhysicsWorld
 
 	// Advances the simulation by one fixed step:
 	//   1. parallel velocity integration (gravity/forces/damping),
-	//   2. parallel AABB refresh and serial sweep-and-prune broadphase,
+	//   2. parallel AABB refresh and serial tree broadphase,
 	//   3. parallel narrowphase slices merged in pair order,
 	//   4. serial wake propagation, events and greedy constraint-graph coloring,
 	//   5. color-major constraints, serial warm start, parallel per-color velocity
@@ -29497,7 +29292,7 @@ public class PhysicsWorld
 			}
 			BeginTimings();
 			ClearFractureEvents();
-			ApplyPendingCommands(tickCount, coupling: coupling);
+			ApplyPendingCommands(tickCount, coupling);
 			fluids?.CaptureStart();
 			storage.hasNewBodies = false;
 			queryTreeStale = true;
@@ -29532,10 +29327,10 @@ public class PhysicsWorld
 
 			EndStage(.VelocityIntegration);
 
-			// 2. AABB refresh (parallel), then the serial sweep-and-prune pass.
+			// 2. AABB refresh (parallel), then the serial broadphase pass.
 			// Joints with collideConnected == false drop their pair here.
 			RefreshAABBs(&context);
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 
 			EndStage(.Broadphase);
 
@@ -29725,13 +29520,13 @@ public class PhysicsWorld
 	// Narrowphase of the current candidate pairs into workerManifolds; returns the slice count.
 	private int RunNarrowphase(float speculativeDistance = 0.0f)
 	{
-		int pairCount = ActivePairs.Count;
+		int pairCount = treeBroadphase.pairs.Count;
 		int sliceCount = ComputeSliceCount(pairCount);
 		PrepareSlices(pairCount, sliceCount);
 
 		NarrowphaseContext context = .();
 		context.storage = storage;
-		context.pairs = ActivePairs;
+		context.pairs = treeBroadphase.pairs;
 		context.slices = workerManifolds;
 		context.sliceStarts = sliceStarts;
 		context.world = this;
@@ -29792,8 +29587,8 @@ public class PhysicsWorld
 		for (int pairIndex = start; pairIndex < end; pairIndex++)
 		{
 			uint64 pairKey = context.pairs[pairIndex];
-			int indexA = BroadphaseSAP.PairLowIndex(pairKey);
-			int indexB = BroadphaseSAP.PairHighIndex(pairKey);
+			int indexA = BroadphaseTree.PairLowIndex(pairKey);
+			int indexB = BroadphaseTree.PairHighIndex(pairKey);
 			if (NeverCollide(storage, indexA, indexB, context.world.reportFixedPairs))
 				continue;
 			int first = manifolds.Count;
@@ -29805,9 +29600,16 @@ public class PhysicsWorld
 
 	private void CaptureAwake()
 	{
-		int bodyCount = storage.generations.Count;
-		awakeAtMerge.Resize(bodyCount);
-		for (int i = 0; i < bodyCount; i++)
+		// Static and free slots stay false until slot membership changes.
+		if (awakeRevision != storage.staticRevision)
+		{
+			awakeAtMerge.Clear();
+			awakeAtMerge.Count = storage.generations.Count;
+			for (var awake in ref awakeAtMerge)
+				awake = false;
+			awakeRevision = storage.staticRevision;
+		}
+		for (int i in storage.MovingSlots)
 			awakeAtMerge[i] = IsAwakeDynamic(i) || (storage.active[i] && storage.motions[i] == .Kinematic);
 	}
 
@@ -30001,7 +29803,16 @@ public class PhysicsWorld
 			return;
 
 		if (!flags.HasFlag(.FreezeRotation))
-			storage.RotateAboutCom(index, storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime);
+		{
+			float rotation = storage.rotations[index] + storage.angularVelocities[index] * context.deltaTime;
+			// Keeps the last finite angle, like a body past the coordinate limit.
+			if (!IsFinite(rotation))
+			{
+				StopOutOfWorld(storage, index);
+				return;
+			}
+			storage.RotateAboutCom(index, rotation);
+		}
 
 		if (storage.motions[index] == .Kinematic || storage.hasTargets[index])
 		{
@@ -30031,13 +29842,18 @@ public class PhysicsWorld
 		Vector2D p = storage.positions[index];
 		if (!(Math.Abs(p.x) <= limit && Math.Abs(p.y) <= limit))
 		{
-			storage.flags[index] = storage.flags[index] | .OutOfWorld;
 			storage.positions[index] = .(Math.Clamp(p.x == p.x ? p.x : 0.0f, -limit, limit), Math.Clamp(p.y == p.y ? p.y : 0.0f, -limit, limit));
-			storage.velocities[index] = .Zero;
-			storage.angularVelocities[index] = 0.0f;
+			StopOutOfWorld(storage, index);
 			return false;
 		}
 		return true;
+	}
+
+	private static void StopOutOfWorld(BodyStorage storage, int index)
+	{
+		storage.flags[index] = storage.flags[index] | .OutOfWorld;
+		storage.velocities[index] = .Zero;
+		storage.angularVelocities[index] = 0.0f;
 	}
 
 	private static void UpdateAABBBody(void* rawContext, int32 index)
@@ -30061,32 +29877,48 @@ public class PhysicsWorld
 	// actually touches). An island sleeps atomically once every member has been
 	// resting for TimeToSleep, which is what stops a settled pile from waking
 	// itself forever.
-	private void BuildSleepUnions(int count)
+	// carried: join by the saved touching pairs instead of this step's manifolds.
+	private void BuildSleepUnions(int count, bool carried = false)
 	{
-
 		sleepParents.Resize(count);
 		sleepRootTimers.Resize(count);
 		sleepPinnedRoots.Resize(count);
-		for (int i = 0; i < count; i++)
+		// Only moving slots are ever joined or looked up.
+		for (int i in storage.MovingSlots)
 		{
 			sleepParents[i] = i;
 			sleepRootTimers[i] = float.MaxValue;
 			sleepPinnedRoots[i] = false;
 		}
 
-		for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+		if (carried)
 		{
-			ContactManifold manifold = stepManifolds[manifoldIndex];
-			int indexA;
-			int indexB;
-			if (!storage.TryGetIndex(manifold.bodyA, out indexA))
-				continue;
-			if (!storage.TryGetIndex(manifold.bodyB, out indexB))
-				continue;
-			if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
-				continue;
+			for (let pair in pairStates)
+			{
+				int indexA = (int)pair.slotA;
+				int indexB = (int)pair.slotB;
+				if (!pair.isSensor && indexA < count && indexB < count
+					&& storage.generations[indexA] == pair.generationA && storage.generations[indexB] == pair.generationB
+					&& CanAutoSleep(indexA) && CanAutoSleep(indexB))
+					UnionSleep(indexA, indexB);
+			}
+		}
+		else
+		{
+			for (int manifoldIndex = 0; manifoldIndex < stepManifolds.Count; manifoldIndex++)
+			{
+				ContactManifold manifold = stepManifolds[manifoldIndex];
+				int indexA;
+				int indexB;
+				if (!storage.TryGetIndex(manifold.bodyA, out indexA))
+					continue;
+				if (!storage.TryGetIndex(manifold.bodyB, out indexB))
+					continue;
+				if (!CanAutoSleep(indexA) || !CanAutoSleep(indexB))
+					continue;
 
-			UnionSleep(indexA, indexB);
+				UnionSleep(indexA, indexB);
+			}
 		}
 
 		// Joint edges make a jointed pair one island, so half of it can never
@@ -30125,7 +29957,7 @@ public class PhysicsWorld
 
 	// Explicit sleep puts the body's whole contact/joint island to sleep, so
 	// neighbours are never left awake against a frozen body. Bodies with
-	// allowSleep == false refuse. Uses the previous tick's manifolds.
+	// allowSleep == false refuse. Uses the carried touching pairs, which saves keep.
 	private void SleepBodyIsland(BodyId id)
 	{
 		int target;
@@ -30133,7 +29965,7 @@ public class PhysicsWorld
 		if (!storage.TryGetIndex(id, out target) || !CanAutoSleep(target))
 			return;
 
-		BuildSleepUnions(count);
+		BuildSleepUnions(count, true);
 		int root = FindSleepRoot(target);
 		for (int i = 0; i < count; i++)
 		{
@@ -30533,18 +30365,17 @@ public class PhysicsWorld
 	// Local mutations keep the classic "set then read" behavior: the command is
 	// tagged with the current tick and applied immediately outside a step.
 	// Deterministic callers use QueueCommand with explicit (targetTick, sequenceId).
+	// Local calls apply at once and never flush the queue: queued commands wait
+	// for Step(), so their arrival time cannot change the order.
 	private void QueueLocal(PhysicsCommand command)
 	{
-		var queued = command;
-		queued.targetTick = tickCount;
-		queued.sequenceId = commands.NextSequenceId();
-		commands.Enqueue(queued);
-		ApplyPendingCommands(tickCount, includeFractures: false);
+		commands.NextSequenceId(); // Still counted: later queued fractures keep their ids.
+		ApplyCommand(command, null);
 	}
 
-	private void ApplyPendingCommands(uint64 tick, bool includeFractures = true, SoftRigidCoupling coupling = null)
+	private void ApplyPendingCommands(uint64 tick, SoftRigidCoupling coupling = null)
 	{
-		var due = commands.ExtractDue(tick, includeFractures);
+		var due = commands.ExtractDue(tick);
 		for (int i = 0; i < due.Count; i++)
 		{
 			let command = due[i];
@@ -31290,10 +31121,10 @@ extension PhysicsWorld
 	private void CollectStaticNeighbors()
 	{
 		staticNeighbors.Clear();
-		for (uint64 pairKey in ActivePairs)
+		for (uint64 pairKey in treeBroadphase.pairs)
 		{
-			int low = BroadphaseSAP.PairLowIndex(pairKey);
-			int high = BroadphaseSAP.PairHighIndex(pairKey);
+			int low = BroadphaseTree.PairLowIndex(pairKey);
+			int high = BroadphaseTree.PairHighIndex(pairKey);
 			bool lowStatic = storage.flags[low].HasFlag(.IsStatic);
 			if (lowStatic == storage.flags[high].HasFlag(.IsStatic))
 				continue;
@@ -31715,7 +31546,7 @@ extension PhysicsWorld
 				return false;
 
 			storage.UpdateAABBs();
-			UpdateBroadphase();
+			treeBroadphase.Update(storage, joints);
 			queryTreeStale = true;
 			int sliceCount = RunNarrowphase();
 			CaptureAwake();
@@ -31833,7 +31664,7 @@ extension PhysicsWorld
 		for (int read = 0; read < warmStartImpulses.Count; read++)
 		{
 			uint64 pairKey = warmStartImpulses[read].pairKey;
-			if (BroadphaseSAP.PairLowIndex(pairKey) != index && BroadphaseSAP.PairHighIndex(pairKey) != index)
+			if (BroadphaseTree.PairLowIndex(pairKey) != index && BroadphaseTree.PairHighIndex(pairKey) != index)
 				warmStartImpulses[write++] = warmStartImpulses[read];
 		}
 		if (write < warmStartImpulses.Count)
@@ -31984,7 +31815,7 @@ extension PhysicsWorld
 			ccdBodies[i].end = .(storage.positions[i], storage.rotations[i]);
 		MarkCcdJointedBodies();
 
-		bool treeSynced = broadphaseKind == .Tree;
+		bool treeSynced = true; // The broadphase synced the tree this step.
 		double elapsed = 0.0;
 		double remainingFraction = 1.0;
 		int passes = 0;
@@ -34783,7 +34614,7 @@ extension PhysicsWorld
 	// from an address. Not saved or restored.
 	public uint64 hostBehaviorId;
 
-	// FNV-1a64 over little-endian fields. Worker count, executor, broadphase kind
+	// FNV-1a64 over little-endian fields. Worker count, executor, broadphase tree shape
 	// and diagnostics never change results and are left out.
 	public uint64 ComputeConfigFingerprint()
 	{

@@ -7,24 +7,34 @@ using Stampede2D.Joints;
 
 namespace Stampede2D.Collision;
 
-public enum BroadphaseKind
-{
-	// One-dimensional sweep-and-prune over every body (BroadphaseSAP).
-	SAP,
-	// Separate static and dynamic AABB trees (BroadphaseTree).
-	Tree
-}
-
-// Tree broadphase with the same pair interface as BroadphaseSAP. Bodies live in
-// one of two AABBTrees (static / non-static) keyed by body slot; a proxy stores a
-// fat AABB (the SAP interval, BroadphaseMargin around the body, plus FatSlack)
-// and is only reinserted once the exact interval leaves it. Candidates from the
-// tree are re-tested against the exact interval, so the emitted pair set equals
-// SAP's, and the final heap sort gives the same ascending canonical pairKey order.
+// Broadphase over two AABBTrees (static / non-static) keyed by body slot. A
+// proxy stores a fat AABB (the exact interval, BroadphaseMargin around the body,
+// plus FatSlack) and is only reinserted once the exact interval leaves it.
+// Candidates from the tree are re-tested against the exact interval, and the
+// final sort emits ascending canonical pairKeys, independent of tree shape.
 public class BroadphaseTree
 {
-	// Extra room around the SAP interval before a proxy must be reinserted.
+	// Extra room around the exact interval before a proxy must be reinserted.
 	public const float FatSlack = 0.15f;
+
+	// Canonical pair key: lower slot index in the high half, higher in the low
+	// half, matching ContactManifold.ComputePairKey's packing.
+	public static uint64 MakePairKey(int indexA, int indexB)
+	{
+		uint32 lowIndex = indexA <= indexB ? (uint32)indexA : (uint32)indexB;
+		uint32 highIndex = indexA <= indexB ? (uint32)indexB : (uint32)indexA;
+		return ((uint64)lowIndex << 32) | (uint64)highIndex;
+	}
+
+	public static int PairLowIndex(uint64 pairKey)
+	{
+		return (int)(pairKey >> 32);
+	}
+
+	public static int PairHighIndex(uint64 pairKey)
+	{
+		return (int)(pairKey & 0xFFFFFFFF);
+	}
 
 	public List<uint64> pairs = new .() ~ delete _;
 	public int PairCount => pairs.Count;
@@ -84,7 +94,7 @@ public class BroadphaseTree
 				if (joints != null && joints.SuppressesContact(slot, other))
 					continue;
 
-				pairs.Add(BroadphaseSAP.MakePairKey(slot, other));
+				pairs.Add(MakePairKey(slot, other));
 			}
 		}
 

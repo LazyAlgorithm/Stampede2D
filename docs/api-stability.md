@@ -40,7 +40,7 @@ Intended to keep source compatibility from 1.0:
   `ContactForceEvent`, `SensorEvent`, `PairEvent`, `ContactModification`.
 - Replay: `ProviderCapabilities`, `CommandLog`, `SnapshotRing`, `ICheckpointPayload`,
   `CharacterCheckpoint`, `CheckpointInfo`, `CheckpointResult`, `ReplayCaptureInfo`, `StateDiffKind`, `SubsystemHashes`.
-- Helpers: `SolverSettings`, `BroadphaseKind`, `Effector2D`, `EffectorType`, `EffectorFalloff`,
+- Helpers: `SolverSettings`, `Effector2D`, `EffectorType`, `EffectorFalloff`,
   `CharacterController2D`, `FixedStepAccumulator`, `Rope`, `IJobExecutor`, `RangeBodyFunc`.
 - Debugging and reports: `DebugLine2D`, `DebugLineMode`, `PhysicsDiagnostic`, `DiagnosticCode`,
   `PhysicsCounters`, `PhysicsMemoryStats`, `StepTimings`, `StepStage`, `StepDebugStats`, `CcdWitness`, `Version`,
@@ -53,13 +53,17 @@ bit values of the flag enums. Not covered: members that expose an implementation
 `ComputeBroadphasePairs`, the constraint, manifold-cache and buffer-capacity counters, and raw
 struct fields holding accumulated solver impulses.
 
+Removed before 1.0 (breaking): the sweep-and-prune broadphase, so `BroadphaseKind`,
+`BroadphaseSAP` and `PhysicsWorld.broadphaseKind` are gone. The AABB tree, already the default,
+emits the same pairs. `CommandQueue.ExtractDue` lost its `includeFractures` argument.
+
 ### Implementation-public
 
 Free to change in any release: `BodyStorage`, `BodyExtras`, `BodyFlags`, `ShapeStorage`,
 `ShapeMeta`, `JointStorage`, `JointMeta`, `JointSolver`, `JointRowInfo`, `ConstraintBlock`,
 `ConstraintBlockKind`, `ConstraintRow`, `ConstraintItem`, `ConstraintItemKind`, `ConstraintGraph`,
 `ImpulseSolver`, `ContactConstraint`, `ContactManifold`, `ContactPoint`, `WarmStartImpulse`,
-`GearTerms`, `CollisionDetector`, `CombineRules`, `BroadphaseSAP`, `BroadphaseTree`, `AABBTree`,
+`GearTerms`, `CollisionDetector`, `CombineRules`, `BroadphaseTree`, `AABBTree`,
 `PairState`, `PhysicsEventBuffer`, `JointEventBuffer`, `CommandQueue`, `JobSystem`,
 `PhysicsSnapshot`, `StateHasher`, `TokenSource`, `PhysicsMath`, `PhysicsSettings`.
 

@@ -29,7 +29,6 @@ public static class BroadphaseTreeTests
 		checks = 0;
 		failures = 0;
 
-		TestPairParity();
 		TestWorkerParity();
 		TestQueries();
 		TestStaticEdits();
@@ -39,55 +38,10 @@ public static class BroadphaseTreeTests
 		return failures == 0 ? 0 : 1;
 	}
 
-	// SAP and tree worlds run the P5b stress scene in lockstep: identical pair
-	// lists (sleep flags included) and identical state hashes on every sampled tick.
-	private static void TestPairParity()
-	{
-		PhysicsWorld sap = scope .(0);
-		sap.broadphaseKind = .SAP;
-		PhysicsWorld tree = scope .(0);
-		tree.broadphaseKind = .Tree;
-		DeterminismTests.BuildStressScene(sap, scope .(), DeterminismTests.StressBodyCount);
-		DeterminismTests.BuildStressScene(tree, scope .(), DeterminismTests.StressBodyCount);
-
-		List<uint64> pairsSap = scope .();
-		List<uint64> pairsTree = scope .();
-		int samples = 0;
-		int pairMismatches = 0;
-		int hashMismatches = 0;
-		int maxPairs = 0;
-		for (int tick = 1; tick <= DeterminismTests.StressTicks; tick++)
-		{
-			sap.Step();
-			tree.Step();
-			if (sap.ComputeStateHash() != tree.ComputeStateHash())
-				hashMismatches++;
-			if ((tick % 10) != 0)
-				continue;
-
-			samples++;
-			sap.ComputeBroadphasePairs(pairsSap);
-			tree.ComputeBroadphasePairs(pairsTree);
-			maxPairs = Math.Max(maxPairs, pairsSap.Count);
-			bool same = pairsSap.Count == pairsTree.Count;
-			for (int i = 0; same && i < pairsSap.Count; i++)
-				same = pairsSap[i] == pairsTree[i];
-			if (!same)
-				pairMismatches++;
-		}
-
-		Console.WriteLine(scope $"parity: {samples} samples, up to {maxPairs} pairs");
-		Check(maxPairs > 100, "the stress scene produces a meaningful pair count");
-		Check(pairMismatches == 0, scope $"tree pair list equals SAP on every sample ({pairMismatches} mismatches)");
-		Check(hashMismatches == 0, scope $"tree and SAP state hashes match on all {DeterminismTests.StressTicks} ticks ({hashMismatches} mismatches)");
-	}
-
 	private static void TestWorkerParity()
 	{
 		PhysicsWorld single = scope .(0);
 		PhysicsWorld parallel = scope .(4);
-		single.broadphaseKind = .Tree;
-		parallel.broadphaseKind = .Tree;
 		DeterminismTests.BuildStressScene(single, scope .(), DeterminismTests.StressBodyCount);
 		DeterminismTests.BuildStressScene(parallel, scope .(), DeterminismTests.StressBodyCount);
 
@@ -106,7 +60,6 @@ public static class BroadphaseTreeTests
 	private static void TestQueries()
 	{
 		PhysicsWorld world = scope .(0);
-		world.broadphaseKind = .Tree;
 		world.useWorldBounds = false;
 		for (int i = 0; i < 300; i++)
 		{
@@ -203,7 +156,6 @@ public static class BroadphaseTreeTests
 	private static void TestLargeScene()
 	{
 		PhysicsWorld world = scope .(0);
-		world.broadphaseKind = .Tree;
 		world.useWorldBounds = false;
 
 		Stopwatch build = scope .();

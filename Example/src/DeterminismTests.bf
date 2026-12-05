@@ -377,10 +377,9 @@ public static class DeterminismTests
 	// two static side walls. Everyone is created in the same order in every
 	// world so body handles and slot indices line up exactly.
 	// Records one ComputeStateHash() per 100 ticks of the 512-body stress scene.
-	private static void RecordGolden(int32 workerCount, String output, BroadphaseKind kind = .SAP)
+	private static void RecordGolden(int32 workerCount, String output)
 	{
 		PhysicsWorld world = scope .(workerCount);
-		world.broadphaseKind = kind;
 		List<Rigidbody> bodies = scope .();
 		BuildStressScene(world, bodies, StressBodyCount);
 		for (int tick = 1; tick <= StressTicks; tick++)
@@ -418,13 +417,7 @@ public static class DeterminismTests
 			return 1;
 		}
 		stored.Replace("\r\n", "\n");
-		String tree = scope .(extensions);
-		RecordGolden(0, tree, .Tree);
-		String treeParallel = scope .(extensions);
-		RecordGolden(4, treeParallel, .Tree);
-		bool treeMatches = (tree == stored) && (treeParallel == stored);
-		Console.WriteLine(scope $"golden: broadphase tree ST+MT {treeMatches ? "match" : "MISMATCH"}");
-		bool stMatches = (single == stored) && treeMatches;
+		bool stMatches = (single == stored);
 		bool mtMatches = (parallel == stored);
 		Console.WriteLine(scope $"golden: ST {stMatches ? "match" : "MISMATCH"}, MT {mtMatches ? "match" : "MISMATCH"} ({path})");
 		return (stMatches && mtMatches) ? 0 : 1;

@@ -27,11 +27,35 @@ public static class NarrowphaseTests
 		TestBoxVsBox();
 		TestBoxVsCapsule();
 		TestCapsuleVsCapsule();
+		TestCapsuleThroughPolygon();
 		TestSeparatedPairs();
 		TestManifoldMetadata();
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
+	}
+
+	// Both capsule ends are outside, so only the core crosses the polygon.
+	private static void TestCapsuleThroughPolygon()
+	{
+		PhysicsWorld world = scope .();
+		world.useWorldBounds = false;
+
+		Rigidbody post = world.AddBody(.Zero);
+		Vector2D[4] square = .(.(-0.5f, -0.5f), .(0.5f, -0.5f), .(0.5f, 0.5f), .(-0.5f, 0.5f));
+		PolygonShape shape;
+		Check(PolygonShape.TryCreate(square, out shape), "post polygon is valid");
+		post.AddPolygonShape(shape);
+		Rigidbody bar = world.AddBody(.(0.0f, 0.3f));
+		bar.AddCapsuleShape(2.0f, 0.1f);
+
+		ContactManifold manifold;
+		Check(world.TryGetContact(bar.id, post.id, out manifold), "bar through the post touches it");
+		CheckVector(manifold.normal, .(0.0f, 1.0f), 0.0001f, "bar leaves through the near face");
+		CheckNear(manifold.points[0].penetration, 0.3f, 0.0001f, "bar push depth");
+		Check(manifold.pointCount == 2, "bar rests on two points");
+
+		CheckSwapInvariance(world, bar.id, post.id, "bar through polygon");
 	}
 
 	private static void TestCircleVsCircle()

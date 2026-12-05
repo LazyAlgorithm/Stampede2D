@@ -83,15 +83,17 @@ static class ClothMesh
 			|| vertices.Length > pool.[Friend]freeSlots.Count + stats.reservedCapacity - pool.[Friend]slotCount)
 			return .IdentityExhausted;
 
-		int[] merged = scope int[vertices.Length];
+		// Heap scratch throughout: mesh sizes are the caller's.
+		int[] merged = new int[vertices.Length];
+		defer delete merged;
 		for (int i < vertices.Length)
 		{
 			if (!ParticleStorage.[Friend]Valid(vertices[i]))
 				return .InvalidInput;
 			merged[i] = i;
 		}
-		let mapped = scope List<ClothTriangle>(faces.Length);
-		let edges = scope List<Edge>(3 * faces.Length);
+		let mapped = scope List<ClothTriangle>();
+		let edges = scope List<Edge>();
 		if (!BuildEdges(faces, vertices, edges))
 			return .InvalidInput;
 		for (let seam in seams)
@@ -112,7 +114,7 @@ static class ClothMesh
 				if (SameMergedEdge(merged, seams[i], seams[j]))
 					return .InvalidInput;
 
-		let rows = scope List<Row>(remainingRows);
+		let rows = scope List<Row>();
 		for (let edge in edges)
 		{
 			rows.Add(Row { kind = .Stretch, a = edge.a, b = edge.b });
@@ -254,8 +256,10 @@ static class ClothMesh
 
 	private static bool BuildEdges(Span<ClothTriangle> faces, Span<ParticleDef> vertices, List<Edge> edges, int[] merged = null)
 	{
-		int[] fans = scope int[3 * faces.Length];
-		int[] firstCorner = scope int[vertices.Length];
+		int[] fans = new int[3 * faces.Length];
+		defer delete fans;
+		int[] firstCorner = new int[vertices.Length];
+		defer delete firstCorner;
 		for (int i < firstCorner.Count)
 			firstCorner[i] = -1;
 		for (int i < faces.Length)

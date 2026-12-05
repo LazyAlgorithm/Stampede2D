@@ -122,13 +122,6 @@ namespace Stampede2D.Collision
 			+ MemorySize.Of(overflowCounts) + MemorySize.Of(validationBodyStamps) + MemorySize.Of(validationItemStamps);
 	}
 
-	extension BroadphaseSAP
-	{
-		public int MemoryBytes() => MemorySize.Of(pairs) + MemorySize.Of(order) + MemorySize.Of(inOrder) + MemorySize.Of(minXs)
-			+ MemorySize.Of(maxXs) + MemorySize.Of(minYs) + MemorySize.Of(maxYs) + MemorySize.Of(bodyStatic)
-			+ MemorySize.Of(bodySleeping) + MemorySize.Of(bodyFilters);
-	}
-
 	extension BroadphaseTree
 	{
 		public int MemoryBytes() => MemorySize.Of(pairs) + MemorySize.Of(proxies) + MemorySize.Of(kinds) + MemorySize.Of(candidates)

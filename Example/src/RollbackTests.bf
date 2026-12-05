@@ -33,6 +33,7 @@ public static class RollbackTests
 		Resimulation();
 		Incremental();
 		Diagnostics();
+		LocalCallLeavesQueue();
 		for (int bodies in int[](1000, 5000))
 		{
 			Cost(bodies, false);
@@ -41,6 +42,19 @@ public static class RollbackTests
 
 		Console.WriteLine(scope $"{checks - failures}/{checks} checks passed ({failures} failures)");
 		return failures == 0 ? 0 : 1;
+	}
+
+	private static void LocalCallLeavesQueue()
+	{
+		PhysicsWorld world = new .(0);
+		defer delete world;
+		BodyId queued = world.CreateBody(.(0, 0));
+		BodyId local = world.CreateBody(.(5, 0));
+		world.QueueCommand(.SetVelocity(queued, .(5, 0), world.TickCount, 42));
+		world.SetVelocity(local, .(1, 0));
+		Check(world.GetPendingCommandCount() == 1, "a local call leaves queued commands for Step");
+		world.Step();
+		Check(world.GetPendingCommandCount() == 0, "Step applies them");
 	}
 
 	private static void Check(bool condition, StringView message)

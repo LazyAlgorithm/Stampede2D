@@ -829,7 +829,7 @@ public class CommandQueue
 	// Removes every command whose targetTick has arrived and returns them sorted.
 	// The returned list is owned by the queue and stays valid only until the next
 	// ExtractDue call.
-	public List<PhysicsCommand> ExtractDue(uint64 tickCount, bool includeFractures = true)
+	public List<PhysicsCommand> ExtractDue(uint64 tickCount)
 	{
 		due.Clear();
 
@@ -839,7 +839,7 @@ public class CommandQueue
 		for (int readIndex = 0; readIndex < pending.Count; readIndex++)
 		{
 			PhysicsCommand command = pending[readIndex];
-			if (command.targetTick <= tickCount && (includeFractures || command.type != .Fracture))
+			if (command.targetTick <= tickCount)
 				due.Add(command);
 			else
 			{
