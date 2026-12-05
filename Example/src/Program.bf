@@ -293,7 +293,7 @@ class Program
 		return 0;
 	}
 
-	public const int SceneCount = 15;
+	public const int SceneCount = 16;
 
 	public static ShowcaseScene CreateScene(int index)
 	{
@@ -313,6 +313,7 @@ class Program
 		case 12: return new ClothScene();
 		case 13: return new ParticleFluidScene();
 		case 14: return new FractureScene();
+		case 15: return new ClothDrapeScene();
 		default: return new SandboxScene();
 		}
 	}

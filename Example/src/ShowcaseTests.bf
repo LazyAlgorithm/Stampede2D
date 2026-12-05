@@ -257,9 +257,80 @@ public static class ShowcaseTests
 				&& scene.PositionOf(cut.negative.body).x > scene.PositionOf(cut.positive.body).x + 2,
 				"fracture: both fragments separate");
 		}
+		else if (let cloth = scene as ClothDrapeScene)
+			DriveClothDrape(cloth);
 		else
 			Run(scene, Ticks);
 	}
+
+	private static void DriveClothDrape(ClothDrapeScene cloth)
+	{
+		let pin = cloth.Vertex(0);
+		Run(cloth, 90);
+		Check(cloth.world.TryGetSoftBodyStatus(let pinned) && pinned.particles.count == ClothDrapeScene.VertexCount
+			&& pinned.dynamicParticles == ClothDrapeScene.VertexCount - 2 && cloth.Vertex(0) == pin,
+			"cloth drape: the sheet starts on two pins");
+
+		cloth.Press(' ');
+		bool solved = true;
+		bool touchesRoller = false;
+		bool draped = false;
+		for (int i < 210)
+		{
+			cloth.Tick();
+			solved &= cloth.world.TryGetSoftBodyStatus(let status) && status.lastResult == .Success
+				&& status.particles.count == ClothDrapeScene.VertexCount;
+			bool rollerContact = false;
+			for (int j < status.contactCount)
+				if (cloth.world.TryGetSoftContact(j, let contact) && contact.shapeToken == cloth.rollerCollider)
+					rollerContact = true;
+			touchesRoller |= rollerContact;
+			if (rollerContact && !draped)
+			{
+				let center = cloth.PositionOf(cloth.roller);
+				bool left = false;
+				bool right = false;
+				for (int j < ClothDrapeScene.VertexCount)
+				{
+					let offset = cloth.Vertex(j) - center;
+					left |= offset.y < 0.30f && offset.x < -0.3f;
+					right |= offset.y < 0.30f && offset.x > 0.3f;
+				}
+				draped = left && right;
+			}
+		}
+		Check(solved && touchesRoller && draped && cloth.Vertex(0).y < pin.y - 0.5f,
+			scope $"cloth drape: released fabric folds around the roller (contact {touchesRoller}, draped {draped})");
+
+		let rollerStart = cloth.PositionOf(cloth.roller);
+		cloth.move = 1;
+		Run(cloth, 60);
+		cloth.move = 0;
+		Check(cloth.PositionOf(cloth.roller).x > rollerStart.x + 1, "cloth drape: the roller can move under the sheet");
+
+		cloth.mouse = cloth.Vertex(ClothDrapeScene.VertexCount / 2);
+		cloth.BeginGrab();
+		if (cloth.GrabbedVertex >= 0)
+		{
+			int index = cloth.GrabbedVertex;
+			let before = cloth.Vertex(index);
+			cloth.mouse = before + .(0, 0.65f);
+			Run(cloth, 60);
+			Check(cloth.world.TryGetSoftBodyStatus(let held) && held.anchorCount == 1 && cloth.Vertex(index).y > before.y + 0.4f,
+				"cloth drape: a grabbed vertex follows the pointer");
+			cloth.EndGrab();
+			Run(cloth, 180);
+		}
+		else
+		{
+			Check(false, "cloth drape: can grab a vertex");
+			Run(cloth, 240);
+		}
+		Check(cloth.world.TryGetSoftBodyStatus(let released) && released.lastResult == .Success
+			&& released.anchorCount == 0 && released.dynamicParticles == ClothDrapeScene.VertexCount,
+			"cloth drape: mouse release returns the vertex to the simulation");
+	}
+
 	private struct DamRise
 	{
 		public float speed;

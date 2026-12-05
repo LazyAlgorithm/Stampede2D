@@ -142,6 +142,7 @@ Use `Tab` or `Page Down` for the next scene, `Page Up` for the previous scene, a
 | 12 | Tearable cloth | `Space` pulls the right panel and opens the seam |
 | 13 | Particle fluid dam | `Space` opens the dam gate |
 | 14 | Rigid polygon fracture | Mouse places the cut, `Space` slices the panel |
+| 15 | Cloth drape | `Space` releases both pins, `A`/`D` or arrows move the roller, left drag grabs the cloth, `M` toggles the mesh |
 
 Sandbox controls:
 
