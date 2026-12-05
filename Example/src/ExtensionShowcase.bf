@@ -1,4 +1,5 @@
 using System;
+using RaylibBeef;
 using Stampede2D;
 using Stampede2D.Bodies;
 using Stampede2D.Deformables;
@@ -173,42 +174,65 @@ public class ClothScene : ShowcaseScene
 
 public class ParticleFluidScene : ShowcaseScene
 {
-	public const int Columns = 16;
-	public const int Rows = 12;
+	private const int Columns = 19;
+	private const int Rows = 16;
 	public const int ParticleCount = Columns * Rows;
 	public const float GateX = 2.35f;
 	private const float Radius = 0.04f;
 	private const float FloorY = 0.7f;
-	private BodyId gate;
+	private const float TankLeft = 0.7f;
+	private const float TankRight = 5.55f;
+	private const float TankHeight = 2;
+	private const float WallThickness = 0.2f;
+	private const float GateHeight = 1.35f;
+	private const float GateTravel = 1.3f;
+	private const int GateLiftTicks = 60;
+	private const float VelocityRetention = 0.97f;
+	private const float GateWidth = 0.12f;
+
+	// The display field is independent of the solver's pressure kernel.
+	private const int SamplesPerMeter = 60;
+	private const int FieldWidth = (int)((TankRight - TankLeft) * SamplesPerMeter + 0.5f);
+	private const int FieldHeight = (int)(TankHeight * SamplesPerMeter);
+	private const float KernelRadius = 0.15f * SamplesPerMeter;
+	private float[] density = new .[FieldWidth * FieldHeight] ~ delete _;
+	private Color[] pixels = new .[FieldWidth * FieldHeight] ~ delete _;
+	private Texture2D waterTexture;
+
+	private readonly BodyId gate;
+	private bool lifting = false;
+	private int gateTicks = 0;
 
 	public this()
 	{
 		viewScale = 240;
 		world.useWorldBounds = false;
+		world.gravity = .(0, -5.0f);
 		var solver = world.solverSettings;
 		solver.subSteps = 2;
 		world.SetSolverSettings(solver);
 
 		FluidSettings settings = .{ particleCapacity = ParticleCount, pairCapacity = FluidStorage.MaxPairCapacity(ParticleCount),
 			boundaryCapacity = 4, contactCapacity = 512, friction = 0.2f,
-			parameters = .{ particleMass = 0.0064f, particleRadius = Radius, supportRadius = 0.20f, restDensity = 1, viscosity = 0.3f } };
+			parameters = .{ particleMass = 0.0064f, particleRadius = Radius, supportRadius = 0.20f, restDensity = 1, viscosity = 1 } };
 		if (world.EnableFluids(settings) != .Success)
 			Runtime.FatalError("Could not enable the particle fluid.");
-		Boundary(3.125f, FloorY - 0.1f, 5.25f, 0.2f);
-		Boundary(0.6f, FloorY + 1, 0.2f, 2);
-		Boundary(5.65f, FloorY + 1, 0.2f, 2);
-		gate = Boundary(GateX, FloorY + 0.85f, 0.12f, 1.7f);
+		Boundary((TankLeft + TankRight) / 2, FloorY - WallThickness / 2, TankRight - TankLeft + 2 * WallThickness, WallThickness);
+		Boundary(TankLeft - WallThickness / 2, FloorY + TankHeight / 2, WallThickness, TankHeight);
+		Boundary(TankRight + WallThickness / 2, FloorY + TankHeight / 2, WallThickness, TankHeight);
+		gate = Boundary(GateX, FloorY + GateHeight / 2, GateWidth, GateHeight, friction: 0);
+		world.SetMotion(gate, .Kinematic);
 
 		for (int y < Rows)
 			for (int x < Columns)
-				if (world.CreateFluidParticle(.(0.94f + 0.08f * x, FloorY + Radius + 0.08f * y), .Zero, ?) != .Success)
+				if (world.CreateFluidParticle(.(TankLeft + Radius + 0.08f * x, FloorY + Radius + 0.08f * y), .Zero, ?) != .Success)
 					Runtime.FatalError("Could not fill the fluid tank.");
 	}
 
-	private BodyId Boundary(float x, float y, float width, float height)
+	private BodyId Boundary(float x, float y, float width, float height, float friction = 0.6f)
 	{
 		let body = world.AddBody(.(x, y), isStatic: true);
-		let collider = body.AddBoxShape(width, height);
+		let collider = body.AddBoxShape(width, height, friction: friction);
 		if (world.RegisterFluidBoundary(world.GetColliderToken(collider)) != .Success)
 			Runtime.FatalError("Could not register a fluid boundary.");
 		return body.id;
@@ -219,27 +243,114 @@ public class ParticleFluidScene : ShowcaseScene
 
 	public override void Press(char8 key)
 	{
-		if (key == ' ' && gate.IsValid)
-		{
-			world.DestroyBody(gate);
-			gate = .Invalid;
-		}
+		if (key == ' ' && gateTicks == 0)
+			lifting = true;
 	}
+
+	public override void Tick()
+	{
+		if (lifting)
+		{
+			gateTicks++;
+			float lift = GateTravel * gateTicks / GateLiftTicks;
+			world.SetKinematicTarget(gate, .(GateX, FloorY + GateHeight / 2 + lift), 0);
+			lifting = gateTicks < GateLiftTicks;
+		}
+
+		// Damp tank slosh between ticks. The fluid step still resolves pressure and rigid contacts.
+		for (int i < ParticleCount)
+			if (world.TryGetFluidParticleAt(i, let handle, let particle))
+				world.SetFluidParticle(handle, particle.definition.position, particle.definition.velocity * VelocityRetention);
+		base.Tick();
+	}
+
+	public float GateOpening => PositionOf(gate).y - FloorY - GateHeight / 2;
 
 	public override void Status(String output)
 	{
 		world.TryGetFluidStatus(let status);
-		output.AppendF($"Gate {gate.IsValid ? "closed" : "open"}   Particles {status.particles.count}   Wall contacts {status.contactCount}   Fluid solver {status.result}");
+		StringView state = gateTicks == 0 ? "closed" : lifting ? "lifting" : "open";
+		output.AppendF($"Gate {state}   Particles {status.particles.count}   Wall contacts {status.contactCount}   Fluid solver {status.result}");
+	}
+
+	public ~this()
+	{
+		if (waterTexture.id != 0)
+			UnloadTexture(waterTexture);
 	}
 
 	public override void Draw(float alpha)
 	{
+		if (waterTexture.id == 0)
+		{
+			let image = GenImageColor(FieldWidth, FieldHeight, BLANK);
+			waterTexture = LoadTextureFromImage(image);
+			UnloadImage(image);
+			SetTextureFilter(waterTexture, TextureFilter.TEXTURE_FILTER_BILINEAR);
+		}
+
+		let origin = ToScreen(.(TankLeft, FloorY + TankHeight));
+		float scale = viewScale / SamplesPerMeter;
+		DrawRectangleGradientV((.)origin.x, (.)origin.y, (.)(FieldWidth * scale), (.)(FieldHeight * scale),
+			.(244, 249, 253, 255), .(217, 232, 241, 255));
+		UpdateWaterTexture();
+		DrawTextureEx(waterTexture, origin, 0, scale, WHITE);
 		base.Draw(alpha);
+		float gateBottom = FloorY + GateOpening;
+		Line(.(GateX, gateBottom), .(GateX, gateBottom + GateHeight), ORANGE);
+	}
+
+	private void UpdateWaterTexture()
+	{
+		for (int i < density.Count)
+			density[i] = 0;
+
+		// Overlapping particle kernels create a continuous free surface.
 		for (int i < ParticleCount)
-			if (world.TryGetFluidParticleAt(i, ?, let particle))
-				DrawCircleV(ToScreen(particle.definition.position), Radius * viewScale, BLUE);
-		if (gate.IsValid)
-			Line(.(GateX, FloorY), .(GateX, FloorY + 1.7f), ORANGE);
+		{
+			if (!world.TryGetFluidParticleAt(i, ?, let particle))
+				continue;
+			let position = particle.definition.position;
+			float centerX = (position.x - TankLeft) * SamplesPerMeter;
+			float centerY = (FloorY + TankHeight - position.y) * SamplesPerMeter;
+			int minX = Math.Max((int)Math.Floor(centerX - KernelRadius), 0);
+			int maxX = Math.Min((int)Math.Ceiling(centerX + KernelRadius), FieldWidth - 1);
+			int minY = Math.Max((int)Math.Floor(centerY - KernelRadius), 0);
+			int maxY = Math.Min((int)Math.Ceiling(centerY + KernelRadius), FieldHeight - 1);
+			for (int y = minY; y <= maxY; y++)
+			{
+				float dy = y + 0.5f - centerY;
+				for (int x = minX; x <= maxX; x++)
+				{
+					float dx = x + 0.5f - centerX;
+					float weight = Math.Max(1 - (dx * dx + dy * dy) / (KernelRadius * KernelRadius), 0);
+					density[y * FieldWidth + x] += weight * weight;
+				}
+			}
+		}
+
+		int gateLeft = (int)((GateX - GateWidth / 2 - TankLeft) * SamplesPerMeter);
+		int gateRight = (int)Math.Ceiling((GateX + GateWidth / 2 - TankLeft) * SamplesPerMeter);
+		float opening = GateOpening;
+		int gateTop = (int)((TankHeight - opening - GateHeight) * SamplesPerMeter);
+		int gateBottom = (int)((TankHeight - opening) * SamplesPerMeter);
+		for (int x < FieldWidth)
+		{
+			int depth = 0;
+			bool gateColumn = x >= gateLeft && x < gateRight;
+			for (int y < FieldHeight)
+			{
+				int index = y * FieldWidth + x;
+				float value = gateColumn && y >= gateTop && y < gateBottom ? 0 : density[index];
+				float coverage = Math.Clamp((value - 0.58f) / 0.42f, 0, 1);
+				depth = coverage > 0 ? depth + 1 : 0;
+				// The highlighted rim shades into darker water below the surface.
+				float shade = Math.Clamp((depth - 1) / 9.0f, 0, 1);
+				pixels[index] = .((uint8)(135 - 115 * shade), (uint8)(224 - 107 * shade),
+					(uint8)(245 - 57 * shade), (uint8)(232 * coverage));
+			}
+		}
+		UpdateTexture(waterTexture, pixels.Ptr);
 	}
 }
 

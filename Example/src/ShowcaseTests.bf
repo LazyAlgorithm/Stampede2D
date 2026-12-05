@@ -237,7 +237,7 @@ public static class ShowcaseTests
 				&& status.particles.count == 8 && status.anchorCount == 2 && cloth.Tears == 1,
 				"cloth: torn panels retain their vertices and pins");
 		}
-		else if (scene is ParticleFluidScene)
+		else if (let dam = scene as ParticleFluidScene)
 		{
 			Run(scene, 60);
 			Check(scene.world.TryGetFluidStatus(let before) && before.result == .Success && before.boundaryCount == 4
@@ -245,15 +245,31 @@ public static class ShowcaseTests
 			scene.Press(' ');
 			bool solved = true;
 			bool contacted = false;
+			float peakRise = 0;
+			float settledSpeed = 0;
 			for (int i < Ticks - 60)
 			{
 				scene.Tick();
 				solved &= scene.world.TryGetFluidStatus(let status) && status.result == .Success
-					&& status.particles.count == ParticleFluidScene.ParticleCount && status.boundaryCount == 3;
+					&& status.particles.count == ParticleFluidScene.ParticleCount && status.boundaryCount == 4;
 				contacted |= status.contactCount > 0;
+				if (i == 29)
+					Check(dam.GateOpening > 0.5f && dam.GateOpening < 0.8f, "particle fluid: gate rises gradually");
+				if (i < 180)
+					for (int particleIndex < ParticleFluidScene.ParticleCount)
+						if (scene.world.TryGetFluidParticleAt(particleIndex, ?, let particle)
+							&& particle.definition.position.x > ParticleFluidScene.GateX)
+							peakRise = Math.Max(peakRise, particle.definition.velocity.y);
 			}
+			for (int i < ParticleFluidScene.ParticleCount)
+				if (scene.world.TryGetFluidParticleAt(i, ?, let particle))
+					settledSpeed += particle.definition.velocity.LengthSquared;
+			settledSpeed = Math.Sqrt(settledSpeed / ParticleFluidScene.ParticleCount);
+			Check(peakRise < 1.0f && settledSpeed < 0.25f,
+				scope $"particle fluid: controlled splash and settling (rise {peakRise:F2} m/s, settled RMS {settledSpeed:F2} m/s)");
 			int released = FluidParticlesPastGate(scene);
-			Check(solved && contacted && released > 0 && scene.LineCount(.Fluids) > 0,
+			Check(solved && contacted && dam.GateOpening > 1 && released > ParticleFluidScene.ParticleCount / 3
+				&& scene.LineCount(.Fluids) > 0,
 				scope $"particle fluid: water spreads through the open gate ({released} particles past it)");
 		}
 		else if (let fracture = scene as FractureScene)
